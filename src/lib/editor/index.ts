@@ -152,7 +152,8 @@ export class EditorController {
       markdown({ extensions: markdownExtensions, addKeymap: false }),
       // 源码输入不搬移光标；撤销重做必须准确恢复历史，不能再次触发布局整理。
       EditorState.transactionFilter.of(transaction => {
-        if (!transaction.docChanged || transaction.isUserEvent('undo') || transaction.isUserEvent('redo') || transaction.state.facet(modeFacet) === 'source') return transaction;
+        if (!transaction.docChanged || transaction.annotation(Transaction.remote) || transaction.isUserEvent('undo')
+          || transaction.isUserEvent('redo') || transaction.state.facet(modeFacet) === 'source') return transaction;
         const before = transaction.startState.field(documentField);
         const after = transaction.state.field(documentField);
         const checked = new Set(after.tasks.filter(item => taskIsComplete(after, item)).map(item => item.from));

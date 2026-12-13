@@ -57,6 +57,11 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .nav-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:10px 11px;border-radius:var(--nav-radius,5px);font-size:13px;color:var(--ink)}
 .nav-active{background-color:var(--nav-active-background,var(--accent-soft))!important;color:var(--accent);font-weight:550;box-shadow:var(--nav-active-shadow,none)}
 .all-nav{margin-bottom:24px}
+.all-nav:has(+.assignment-nav){margin-bottom:4px}
+.assignment-nav{margin-bottom:24px}
+.sidebar-bottom .notification-button{position:relative;display:grid;place-items:center;margin-left:8px;padding:5px;border-radius:var(--control-radius,5px);color:var(--muted)}
+.notification-button:hover{background:var(--control-hover-background,var(--hover))}
+.notification-button.unread::after{content:"";position:absolute;right:1px;top:2px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
 .shortcut{margin-left:auto;font-size:12px;color:var(--muted)}
 .sidebar-section{position:relative;margin-bottom:6px;padding:0 9px;display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--muted);letter-spacing:1px}
 .project-actions{display:flex;align-items:center}
