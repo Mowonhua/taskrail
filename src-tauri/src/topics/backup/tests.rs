@@ -1,5 +1,6 @@
 use super::*;
-use crate::topics::{CreateTopic, SaveTopic, LOCAL_ACTOR};
+use crate::topics::{rpc::Rpc, CreateTopic, SaveTopic, LOCAL_ACTOR};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 
 const ID: &str = "8473139f-c3a4-4246-9aac-4202c4365368";
@@ -40,7 +41,15 @@ fn edit(store: &LocalStore) {
 }
 
 fn attach_image(store: &LocalStore, bytes: &[u8]) -> (canvas_assets::CanvasAsset, String) {
-    let asset = canvas_assets::put(&store.repo.path, bytes, "image/jpeg").unwrap();
+    let receipt = Rpc::parse(json!({"action":"put_topic_asset","params":{
+        "topic":ID,"id":storage::fingerprint(bytes),"uploadId":uuid::Uuid::new_v4().to_string(),
+        "mimeType":"image/jpeg","size":bytes.len(),"offset":0,"base64":STANDARD.encode(bytes)
+    }}))
+    .unwrap()
+    .execute(&store.repo, store.repo.local())
+    .unwrap();
+    let asset: canvas_assets::CanvasAsset =
+        serde_json::from_value(receipt["asset"].clone()).unwrap();
     let canvas = json!({
         "id":"画布","title":"图片","version":1,"elements":[],"files":{"original":asset}
     });
@@ -48,11 +57,6 @@ fn attach_image(store: &LocalStore, bytes: &[u8]) -> (canvas_assets::CanvasAsset
     let conn = store.repo.connect().unwrap();
     conn.execute("UPDATE topics SET text=?1 WHERE id=?2", [text.as_str(), ID])
         .unwrap();
-    conn.execute(
-        "INSERT INTO topic_asset_uploads(topic_id,asset_id) VALUES(?1,?2)",
-        [ID, &asset.id],
-    )
-    .unwrap();
     (asset, text)
 }
 

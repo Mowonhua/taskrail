@@ -78,23 +78,8 @@ pub(crate) struct LocalStore {
 pub(crate) fn open(root: PathBuf, file_gate: Arc<Mutex<()>>) -> Result<Arc<LocalStore>> {
     let topics = root.join("topics");
     ensure_directory(&topics)?;
-    let database = topics.join("local.sqlite3");
-    let existing = database.try_exists()?;
-    let repo = TopicRepository::open(database)?;
-    // 首次升级后不再从目录推断归属，避免后续恢复或新增正文认领未登记的文件。
-    let migrated = topics.join(".legacy-images-v1");
-    if !migrated.try_exists()? {
-        if existing && topics.join(".assets").is_dir() {
-            assets::register_legacy_images(&repo)?;
-        }
-        match fs::File::create_new(migrated) {
-            Ok(_) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error.into()),
-        }
-    }
     Ok(Arc::new(LocalStore {
-        repo,
+        repo: TopicRepository::open(topics.join("local.sqlite3"))?,
         root,
         file_gate,
         jobs: Mutex::new(()),

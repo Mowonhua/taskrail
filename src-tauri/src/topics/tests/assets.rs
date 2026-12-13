@@ -63,7 +63,6 @@ fn local_backup_requires_upload_and_reference_and_restores_each_topic_grant() {
             .unwrap();
     };
     create(OTHER, &source);
-    crate::topics::assets::register_legacy_images(repo).unwrap();
     let backup = || {
         let id = store.manual().unwrap().id;
         let path = dir.path().join(format!("topics/backups/{id}.sqlite3"));
@@ -110,9 +109,8 @@ fn local_backup_requires_upload_and_reference_and_restores_each_topic_grant() {
 }
 
 #[test]
-fn existing_local_canvas_images_survive_upgrade_and_backup() {
+fn restarting_does_not_grant_directory_images_without_an_actual_upload() {
     let dir = tempfile::tempdir().unwrap();
-    let open_local = || backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
     let original = TopicRepository::open(dir.path().join("topics/local.sqlite3")).unwrap();
     let asset = crate::canvas_assets::put(&original.path, JPEG, "image/jpeg").unwrap();
     let source = canvas(&json!(asset));
@@ -125,12 +123,16 @@ fn existing_local_canvas_images_survive_upgrade_and_backup() {
         })
         .unwrap();
     drop(original);
-    let store = open_local();
+    let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
     let repo = &store.repo;
     let paired = repo
         .pair(&repo.local().pairing_code().unwrap().token)
         .unwrap();
     let image = || read(TOPIC).execute(repo, repo.session(&paired.session.token));
+    assert_eq!(image().unwrap_err().code, "TOPIC_FORBIDDEN");
+    put(TOPIC, 0, JPEG)
+        .embedded(&store, Identity::Local)
+        .unwrap();
     assert_eq!(image().unwrap()["base64"], STANDARD.encode(JPEG));
     let snapshot = store.manual().unwrap();
     std::fs::remove_file(dir.path().join("topics").join(asset.path)).unwrap();
