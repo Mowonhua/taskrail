@@ -47,6 +47,46 @@ fn archive(revision: u64) -> UpdateTopic {
 }
 
 #[test]
+fn update_icon_distinguishes_omission_null_and_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let mut input = twins();
+    input.icon = Some("emoji:🌏".into());
+    repo.create_topic(LOCAL_ACTOR, input).unwrap();
+    let update = |revision, icon| {
+        let mut value = json!({
+            "id": TOPIC, "expectedRevision": revision, "name": "改名", "archived": true
+        });
+        if let Some(icon) = icon {
+            value["icon"] = icon;
+        }
+        repo.update_topic(LOCAL_ACTOR, commands::decode(value)?)
+    };
+    let renamed = update(1, None).unwrap();
+    assert_eq!(renamed.icon.as_deref(), Some("emoji:🌏"));
+    assert_eq!(
+        update(1, Some(json!(null))).unwrap_err().code,
+        "TOPIC_CONFLICT"
+    );
+    assert_eq!(
+        repo.read_topic(LOCAL_ACTOR, TOPIC).unwrap().summary,
+        renamed
+    );
+    assert_eq!(update(2, Some(json!(null))).unwrap().icon, None);
+    assert_eq!(
+        update(3, Some(json!(" "))).unwrap_err().code,
+        "TOPIC_INVALID"
+    );
+    let changed = update(3, Some(json!("lucide:star"))).unwrap();
+    assert_eq!(changed.icon.as_deref(), Some("lucide:star"));
+    assert_eq!(changed.revision, 4);
+    assert_eq!(
+        open(&dir).read_topic(LOCAL_ACTOR, TOPIC).unwrap().summary,
+        changed
+    );
+}
+
+#[test]
 fn identity_only_move_and_retry_survive_restart_and_later_edits() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir);

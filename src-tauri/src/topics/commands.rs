@@ -15,7 +15,7 @@ async fn run<T: Send + 'static>(
         .map_err(TopicError::storage)?
 }
 
-fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
+pub(super) fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
     serde_json::from_value(input).map_err(|_| TopicError::invalid("主题参数格式无效。"))
 }
 
