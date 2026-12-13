@@ -218,6 +218,45 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     expect(await canvasAssets.read(topicResourcePath('topics', roundtripped.id), asset)).toEqual(png);
   });
 
+  it('原生旧文件和 ZIP 必须向各自空白目标上传，裸正文不能借共享目录获取图片', async () => {
+    const dbName = crypto.randomUUID();
+    const topics = new BrowserTopicPort({ dbName });
+    openPorts.push(topics);
+    dbNames.push(dbName);
+    const canvasAssets = createCanvasAssetPort(false);
+    const bytes = samplePng();
+    const sourcePath = 'old/legacy.md';
+    const asset = await canvasAssets.put(sourcePath, bytes, 'image/png');
+    const canvas = serializeCanvasDocument({ version: 1, id: 'old', title: '', elements: [], files: { image: asset } });
+    const text = ['```canvas', canvas, '```'].join('\n');
+    const files = { read: async (path: string) => ({ path, text, revision: '1' }) };
+    const uploads: string[] = [];
+    const options = {
+      topics, canvasAssets, topicsDir: 'native', files, name: '导入',
+      assetsFor: (id: string) => topicAssets({ async rpc<T>(action: string, params: Record<string, unknown>) {
+        expect(action).toBe('put_topic_asset');
+        expect(params.topic).toBe(id);
+        expect((await topics.read(id)).text).toBe('');
+        const uploaded = Uint8Array.from(atob(String(params.base64)), c => c.charCodeAt(0));
+        expect(uploaded).toEqual(bytes);
+        uploads.push(id);
+        const saved = await canvasAssets.put(topicResourcePath('native', id), uploaded, 'image/png');
+        return { nextOffset: bytes.length, asset: saved } as T;
+      } }, id, topicResourcePath('native', id)),
+    };
+    const legacy = await importMarkdownTopic({ ...options, sourcePath, archived: true });
+    expect(legacy.archived).toBe(true);
+    const zip = await exportTopicZip({ ...options, text, topicId: legacy.id });
+    const copy = await importZipTopic({ ...options, bytes: zip });
+    expect(copy.text).toBe(text);
+    expect(uploads).toEqual([legacy.id, copy.id]);
+    await expect(importMarkdownTopic({ ...options, rawText: text })).rejects.toThrow('ZIP');
+    await expect(importMarkdownTopic({ ...options, sourcePath: 'native/forged.md' })).rejects.toThrow('ZIP');
+    const failed = { ...options, assetsFor: () => ({ ...canvasAssets, put: async () => { throw new Error('上传失败'); } }) };
+    await expect(importZipTopic({ ...failed, bytes: zip })).rejects.toThrow('上传失败');
+    expect(await topics.list()).toHaveLength(2);
+  });
+
   it('独立状态勾选聚合待办遵守父子整组确认规则并保持待办 UUID 稳定', () => {
     const text = '- [ ] 父任务\n  - [ ] 子任务\n- [ ] 独立任务\n';
     const baseState = createStandaloneTopicState(text);

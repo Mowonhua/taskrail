@@ -21,6 +21,7 @@ import { BrowserTopicPort, type CreateTopicInput, type SaveTopicInput, type Topi
 import { exportTopicZip } from './topic-transfer';
 
 const canvasBoundary = vi.hoisted(() => ({
+  addImage: null as null | (() => void),
   edit: null as null | ((elements: Record<string, unknown>[]) => void),
   tryEdit: null as null | ((elements: Record<string, unknown>[]) => boolean),
 }));
@@ -33,6 +34,11 @@ vi.mock('../canvas/engine', async () => {
     let elements = [...options.session.document.elements];
     let locked = false;
     const update = () => queue.update({ title, elements, files: {} });
+    canvasBoundary.addImage = () => queue.update({
+      title,
+      elements: [{ id: 'picture', type: 'image', fileId: 'image', x: 0, y: 0, width: 10, height: 10 }],
+      files: { image: { id: 'image', dataURL: 'data:image/jpeg;base64,/9j/AQ==', mimeType: 'image/jpeg', created: 1 } },
+    });
     canvasBoundary.edit = next => { elements = next; update(); };
     // jsdom 不执行 inert 的浏览器输入阻断；在引擎边界复现浏览器对用户输入的准入条件。
     canvasBoundary.tryEdit = next => {
@@ -43,7 +49,7 @@ vi.mock('../canvas/engine', async () => {
     return {
       setTitle(next: string) { title = next; update(); }, setAppearance() {}, canCloseWithEscape: () => true,
       setLocked(value: boolean) { locked = value; }, addImage: async () => {},
-      flush: () => queue.flush(), exportPNG: async () => new Blob(), dispose: () => { queue.dispose(); canvasBoundary.edit = null; canvasBoundary.tryEdit = null; },
+      flush: () => queue.flush(), exportPNG: async () => new Blob(), dispose: () => { queue.dispose(); canvasBoundary.edit = null; canvasBoundary.tryEdit = null; canvasBoundary.addImage = null; },
     };
   } };
 });
@@ -1019,6 +1025,35 @@ describe('App 更多操作菜单', () => {
     const saved = (await topicStore.read(firstTopic.id)).text;
     expect(scanCanvasBlocks(saved)[0].to).toBeLessThan(saved.indexOf('# 归档'));
     expect(saved.slice(saved.indexOf('# 归档'))).toBe('# 归档\n\n- [x] 旧任务\n');
+  });
+
+  it('本机空白草稿首次插入画布图片时先建档，再按主题上传并保存引用', async () => {
+    desktopBoundary.enabled = true;
+    const uploads: string[] = [];
+    desktopBoundary.invoke.mockImplementation(async (command, payload) => {
+      const args = payload as Record<string, unknown>;
+      if (command === 'topic_rpc') {
+        const { action, params } = args.request as { action: string; params: { topic: string; id: string; base64: string } };
+        if (action === 'put_topic_asset') {
+          const doc = await topicStore.read(params.topic);
+          expect(doc.text).not.toContain(params.id);
+          expect(params.base64).toBe('/9j/AQ==');
+          uploads.push(doc.id);
+          return { nextOffset: 4, asset: { id: params.id, path: `.assets/${params.id}.jpg`, mimeType: 'image/jpeg', size: 4, created: 1 } };
+        }
+      }
+      return dispatchNativeInvoke(String(command), args);
+    });
+    await remount();
+    button('更多操作').click(); await tick(); button('插入画布').click(); await tick();
+    await vi.waitFor(() => expect(canvasBoundary.addImage).not.toBeNull());
+    canvasBoundary.addImage!();
+    button('收起画布').click();
+    await vi.waitFor(() => expect(uploads).toHaveLength(1));
+    await vi.waitFor(() => expect(document.querySelector('.canvas-page')).toBeNull());
+    const doc = await topicStore.read(uploads[0]);
+    expect(scanCanvasBlocks(doc.text)[0].document?.files.image.mimeType).toBe('image/jpeg');
+    expect(desktopBoundary.invoke.mock.calls.some(([cmd]) => cmd === 'put_canvas_asset')).toBe(false);
   });
 
   it('首次无配置空白草稿直接插入画布后自动建档并保存，关闭与重启保留图形', async () => {
