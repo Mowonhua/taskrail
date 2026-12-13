@@ -38,7 +38,7 @@ const TABLES: &[&str] = &[
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Backup {
-    id: String,
+    pub(super) id: String,
     created_at: u64,
     size: u64,
     automatic: bool,
@@ -127,7 +127,6 @@ impl LocalStore {
         &self,
         operation: impl FnOnce(&TopicRepository) -> Result<T>,
     ) -> Result<T> {
-        // 恢复会回退版本号，期间到达的旧保存请求不能排队到恢复后执行。
         let _writer = self
             .writers
             .try_read()
@@ -232,9 +231,13 @@ impl LocalStore {
             let tx = conn.transaction()?;
             // 第一次读取固定 WAL 视图。新附件先于正文发布且不可变，可以在事务后半段逐张读。
             let tables = tables(&tx, "main")?;
-            for table in tables {
+            tx.execute_batch(
+                "CREATE TABLE snapshot.topics AS SELECT * FROM main.topics WHERE owner_id='local'",
+            )?;
+            for table in &tables[1..] {
                 tx.execute_batch(&format!(
-                    "CREATE TABLE snapshot.{table} AS SELECT * FROM main.{table}"
+                    "CREATE TABLE snapshot.{table} AS SELECT * FROM main.{table}
+                     WHERE topic_id IN (SELECT id FROM snapshot.topics)"
                 ))?;
             }
             tx.execute_batch(
@@ -341,14 +344,7 @@ impl LocalStore {
         // 持有活跃库写锁期间，另一个连接仍能从 WAL 读取最后一次提交的完整状态。
         self.create(false, now())?;
         tx.pragma_update(None, "defer_foreign_keys", true)?;
-        for table in active_tables.iter().rev() {
-            tx.execute_batch(&format!("DELETE FROM main.{table}"))?;
-        }
-        for table in active_tables {
-            tx.execute_batch(&format!(
-                "INSERT INTO main.{table} SELECT * FROM snapshot.{table}"
-            ))?;
-        }
+        restore_topics(&tx, &active_tables[1..])?;
         if tx.prepare("PRAGMA main.foreign_key_check")?.exists([])? {
             return Err(invalid());
         }
@@ -382,6 +378,67 @@ impl LocalStore {
         }
         Ok(())
     }
+}
+
+fn restore_topics(conn: &Connection, children: &[&str]) -> Result<()> {
+    // 旧备份可能包含其他所有者的数据，恢复时也按所有者筛选。
+    if conn
+        .prepare(
+            "SELECT 1 FROM snapshot.topics s JOIN main.topics t USING(id)
+         WHERE s.owner_id='local' AND t.owner_id<>'local'",
+        )?
+        .exists([])?
+    {
+        return Err(invalid());
+    }
+    for table in children.iter().rev() {
+        if *table == "topic_task_ids" {
+            continue;
+        }
+        conn.execute_batch(&format!(
+            "DELETE FROM main.{table}
+             WHERE topic_id IN (SELECT id FROM main.topics WHERE owner_id='local')"
+        ))?;
+    }
+    // 保留仍存在的主题行及其当前成员。删除的主题保留版本和标识，避免旧请求再次生效。
+    conn.execute_batch(
+        "DELETE FROM main.topic_members WHERE topic_id IN (
+            SELECT id FROM main.topics WHERE owner_id='local' AND
+              (deleted=1 OR id NOT IN (SELECT id FROM snapshot.topics WHERE owner_id='local' AND deleted=0))
+         );
+         UPDATE main.topics SET deleted=1, revision=revision+1, name='', icon=NULL, text='', anchors='[]'
+         WHERE owner_id='local' AND id NOT IN (SELECT id FROM snapshot.topics WHERE owner_id='local');
+         INSERT INTO main.topics(id,owner_id,name,icon,archived,revision,text,anchors,deleted)
+         SELECT id,owner_id,name,icon,archived,revision+1,text,anchors,deleted
+         FROM snapshot.topics WHERE owner_id='local'
+         ON CONFLICT(id) DO UPDATE SET
+             revision=max(topics.revision+1,excluded.revision), name=excluded.name,
+             icon=excluded.icon, archived=excluded.archived, text=excluded.text,
+             anchors=excluded.anchors, deleted=excluded.deleted;",
+    )?;
+    // 备份后移除的待办仍归原主题所有，后续恢复安全副本时不能指向别的主题。
+    conn.execute_batch(
+        "INSERT INTO main.topic_task_ids(id,topic_id)
+         SELECT id,topic_id FROM snapshot.topic_task_ids
+         WHERE topic_id IN (SELECT id FROM snapshot.topics WHERE owner_id='local')
+         EXCEPT SELECT id,topic_id FROM main.topic_task_ids;",
+    )?;
+    for table in children {
+        if *table == "topic_task_ids" {
+            continue;
+        }
+        conn.execute_batch(&format!(
+            "INSERT INTO main.{table} SELECT * FROM snapshot.{table}
+             WHERE topic_id IN (SELECT id FROM snapshot.topics WHERE owner_id='local')"
+        ))?;
+    }
+    conn.execute_batch(
+        "UPDATE main.topic_operations SET summary=NULL, request_hash=NULL
+         WHERE topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');
+         INSERT INTO main.topic_operations(topic_id,revision,actor_id,kind)
+         SELECT id,revision,owner_id,'restore' FROM main.topics WHERE owner_id='local';",
+    )?;
+    Ok(())
 }
 
 fn save_config(path: &Path, value: Option<&Value>) -> Result<()> {

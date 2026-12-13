@@ -59,7 +59,7 @@ enum Source<'a> {
     Session(&'a str),
 }
 
-fn unauthorized() -> TopicError {
+pub(super) fn unauthorized() -> TopicError {
     TopicError::new("UNAUTHORIZED", "请重新登录。")
 }
 

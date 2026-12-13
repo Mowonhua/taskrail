@@ -228,6 +228,7 @@ impl TopicAccess<'_> {
                 "UPDATE topic_operations SET summary=NULL,request_hash=NULL WHERE topic_id=?1",
                 [id],
             )?;
+            tx.execute("DELETE FROM topic_members WHERE topic_id=?1", [id])?;
             record(tx, actor, &summary, "delete", None)
         })
     }

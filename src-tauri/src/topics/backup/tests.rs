@@ -48,11 +48,11 @@ fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
         .unwrap();
     let conn = store.repo.connect().unwrap();
     conn.execute_batch(
-        "CREATE TABLE comments(id TEXT PRIMARY KEY, body TEXT);
-         CREATE TABLE delegations(id TEXT PRIMARY KEY, state TEXT);
+        "CREATE TABLE comments(topic_id TEXT PRIMARY KEY, body TEXT);
+         CREATE TABLE delegations(topic_id TEXT PRIMARY KEY, state TEXT);
          CREATE TABLE sessions(secret TEXT);
-         INSERT INTO comments VALUES ('1','留言');
-         INSERT INTO delegations VALUES ('1','待验收');
+         INSERT INTO comments SELECT id,'留言' FROM topics;
+         INSERT INTO delegations SELECT id,'待验收' FROM topics;
          INSERT INTO sessions VALUES ('private-session');
          UPDATE topics SET name='WAL 修改';",
     )
@@ -104,7 +104,7 @@ fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
             doc.text.as_str(),
             doc.summary.revision
         ),
-        ("WAL 修改", "一", 1)
+        ("WAL 修改", "一", 3)
     );
     assert_eq!(canvas_assets::read(&document, &asset).unwrap(), jpeg);
     assert_eq!(
@@ -171,7 +171,7 @@ fn invalid_id_corruption_and_failed_transaction_keep_live_data() {
 fn changed_columns_and_in_flight_restore_cannot_overwrite_newer_edits() {
     let (_dir, store) = store();
     let conn = store.repo.connect().unwrap();
-    conn.execute_batch("CREATE TABLE comments(id TEXT, body TEXT)")
+    conn.execute_batch("CREATE TABLE comments(topic_id TEXT, body TEXT)")
         .unwrap();
     let backup = store.manual().unwrap();
     edit(&store);
@@ -182,6 +182,38 @@ fn changed_columns_and_in_flight_restore_cannot_overwrite_newer_edits() {
     let stale = store.mutate(|repo| repo.delete_topic(LOCAL_ACTOR, ID, 2));
     assert_eq!(stale.unwrap_err().code, "TOPIC_LOCKED");
     assert_eq!(store.repo.read_topic(LOCAL_ACTOR, ID).unwrap().text, "二");
+}
+
+#[test]
+fn restoring_an_older_snapshot_does_not_release_task_ids_to_other_topics() {
+    let (_dir, store) = store();
+    let snapshot = store.manual().unwrap();
+    let local = store.repo.local();
+    let task = uuid::Uuid::new_v4().to_string();
+    let input = |id| CreateTopic {
+        id,
+        name: "清单".into(),
+        icon: None,
+        text: "- [ ] A".into(),
+        anchors: vec![TaskAnchor {
+            id: task.clone(),
+            from: 0,
+            marker: 2,
+            to: 7,
+            parent_id: None,
+        }],
+    };
+    local
+        .create_topic(input(uuid::Uuid::new_v4().to_string()))
+        .unwrap();
+    store.restore(&snapshot.id).unwrap();
+    assert_eq!(
+        local
+            .create_topic(input(uuid::Uuid::new_v4().to_string()))
+            .unwrap_err()
+            .code,
+        "TOPIC_INVALID"
+    );
 }
 
 #[test]
