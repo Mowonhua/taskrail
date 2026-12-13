@@ -164,6 +164,7 @@ impl TopicAccess<'_> {
             } else {
                 advance(&mut summary, input.expected_revision)?;
                 let json = anchors::validate(&input.text, &input.anchors)?;
+                super::scope::check_save(tx, &input)?;
                 register_tasks(tx, &input.id, &json)?;
                 tx.execute(
                     "UPDATE topics SET revision=?2,text=?3,anchors=?4 WHERE id=?1",
@@ -190,6 +191,7 @@ impl TopicAccess<'_> {
             let (mut summary, role) = authorize(tx, actor, &input.id, TopicRole::Editor)?;
             if input.archived != summary.archived {
                 role.require(TopicRole::Owner)?;
+                super::scope::ensure_idle(tx, &input.id)?;
             }
             advance(&mut summary, input.expected_revision)?;
             validate_name(&input.name)?;
@@ -219,6 +221,7 @@ impl TopicAccess<'_> {
     pub fn delete_topic(&self, id: &str, expected_revision: u64) -> Result<()> {
         self.write_user(|tx, actor| {
             let (mut summary, _) = authorize(tx, actor, id, TopicRole::Owner)?;
+            super::scope::ensure_idle(tx, id)?;
             advance(&mut summary, expected_revision)?;
             tx.execute(
                 "UPDATE topics SET revision=?2,deleted=1,name='',icon=NULL,text='',anchors='[]'
@@ -235,7 +238,7 @@ impl TopicAccess<'_> {
     }
 }
 
-fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {
+pub(super) fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {
     Ok(TopicSummary {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -304,7 +307,7 @@ fn register_tasks(tx: &Transaction<'_>, topic_id: &str, json: &str) -> Result<()
     Ok(())
 }
 
-fn record(
+pub(super) fn record(
     tx: &Transaction<'_>,
     actor: &str,
     summary: &TopicSummary,

@@ -6,6 +6,7 @@ pub(crate) mod commands;
 mod members;
 mod repository;
 mod rpc;
+mod scope;
 #[cfg(test)]
 mod tests;
 
