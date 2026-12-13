@@ -38,6 +38,7 @@ impl TopicRepository {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute_batch(include_str!("assignments.sql"))?;
         super::accounts::initialize_owner(&tx, owner)?;
         tx.commit()?;
         Ok(repo)
