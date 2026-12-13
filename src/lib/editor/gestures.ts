@@ -11,6 +11,7 @@ import type { DragKind } from './types';
 import { paragraphAt, paragraphLayout, replaceParagraphs } from './paragraphs';
 import { hiddenContentRanges } from './visibility';
 import { fencedBlocks } from './fenced-blocks';
+import { setTaskComments } from './task-rows';
 
 /**
  * 结构职责：表示拖动过程中的一个候选插入位置。
@@ -63,7 +64,7 @@ class MarkerGestures {
   private touchFocusFrame = 0;
   constructor(private readonly view: EditorView) {
     view.dom.addEventListener('pointerdown', this.down, true);
-    view.dom.addEventListener('click', this.nativeBlankClick, true);
+    view.dom.addEventListener('click', this.rowClick, true);
     view.scrollDOM.addEventListener('mousedown', this.forwardBottomMouseDown);
     view.dom.addEventListener('contextmenu', this.context, true);
     if (view.state.facet(resourcesFacet).nativeSelection) {
@@ -131,7 +132,7 @@ class MarkerGestures {
     this.closeMenu?.();
     cancelAnimationFrame(this.touchFocusFrame);
     this.view.dom.removeEventListener('pointerdown', this.down, true);
-    this.view.dom.removeEventListener('click', this.nativeBlankClick, true);
+    this.view.dom.removeEventListener('click', this.rowClick, true);
     this.view.scrollDOM.removeEventListener('mousedown', this.forwardBottomMouseDown);
     this.view.dom.removeEventListener('contextmenu', this.context, true);
     this.view.dom.removeEventListener('touchstart', this.panStart, true);
@@ -149,6 +150,7 @@ class MarkerGestures {
    * 这里只记录，等移动超过阈值后再撤销那次聚焦。
    */
   private panStart = (event: TouchEvent): void => {
+    if (event.target instanceof Element && event.target.closest('.fm-task-comments')) return;
     cancelAnimationFrame(this.touchFocusFrame);
     const touch = event.touches[0];
     this.touchPan = event.touches.length === 1 && touch
@@ -188,6 +190,7 @@ class MarkerGestures {
   }
   private down = (event: PointerEvent): void => {
     this.paragraphAnchor = null;
+    if (event.target instanceof Element && event.target.closest('.fm-task-comments, .fm-task-activity')) return;
     if (this.view.state.facet(resourcesFacet).nativeSelection) {
       this.touchStart = event.button === 0 ? { x: event.clientX, y: event.clientY, time: performance.now() } : null;
       return;
@@ -468,8 +471,16 @@ class MarkerGestures {
     document.body.classList.remove('fm-dragging');
   };
   /** 手机轻触结束后再纠正空白落点，避开系统原生选区；滚动、长按及正文点击不接管。 */
-  private nativeBlankClick = (event: MouseEvent): void => {
+  private rowClick = (event: MouseEvent): void => {
     const start = this.touchStart; this.touchStart = null;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('.fm-task-comments, .fm-task-activity')) return;
+    const taskId = target?.closest<HTMLElement>('[data-fold-line][data-task-id]')?.dataset.taskId;
+    if (taskId && !target?.closest('button, a, input') && this.view.state.selection.main.empty &&
+        !this.view.composing && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      setTaskComments(this.view, taskId);
+      return;
+    }
     if (!this.view.state.facet(resourcesFacet).nativeSelection || !start || performance.now() - start.time > 450
       || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) return;
     this.paragraphAnchor = null;

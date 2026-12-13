@@ -2,6 +2,7 @@ import { StateEffect, StateField, Transaction, type EditorState } from '@codemir
 import { getTaskAnchors, setTaskAnchors, type TaskAnchor } from './task-anchors';
 import { documentField } from './state';
 import { taskIsComplete } from '../markdown';
+import type { EditorView } from '@codemirror/view';
 
 export interface TaskRowAgent {
   id: string;
@@ -51,6 +52,36 @@ export const taskRowsField = StateField.define<TaskRowOptions | null>({
     return value;
   },
 });
+
+const changeComments = StateEffect.define<{ taskId: string; open: boolean }>();
+export const openCommentsField = StateField.define<ReadonlySet<string>>({
+  create: () => new Set(),
+  update(value, transaction) {
+    const options = transaction.state.field(taskRowsField);
+    if (!options?.mountComments || options.topicId !== transaction.startState.field(taskRowsField)?.topicId)
+      return value.size ? new Set() : value;
+    for (const effect of transaction.effects) {
+      if (!effect.is(changeComments)) continue;
+      const next = new Set(value);
+      if (effect.value.open) next.add(effect.value.taskId);
+      else next.delete(effect.value.taskId);
+      value = next;
+    }
+    if (value.size && getTaskAnchors(transaction.state) !== getTaskAnchors(transaction.startState)) {
+      const remaining = new Set(getTaskAnchors(transaction.state).map(anchor => anchor.id));
+      return new Set([...value].filter(id => remaining.has(id)));
+    }
+    return value;
+  },
+});
+
+export function setTaskComments(view: EditorView, taskId: string, open = !view.state.field(openCommentsField).has(taskId)): void {
+  const options = view.state.field(taskRowsField);
+  if (!options?.mountComments || view.state.field(openCommentsField).has(taskId) === open ||
+      !getTaskAnchors(view.state).some(anchor => anchor.id === taskId)) return;
+  view.dispatch({ effects: changeComments.of({ taskId, open }), annotations: Transaction.addToHistory.of(false) });
+  options.onCommentsChange?.(taskId, open);
+}
 
 export function lockedTask(meta?: TaskRowMeta): boolean {
   return !!meta?.locked || meta?.state === 'running' || meta?.state === 'delivered' || meta?.state === 'cancelling';

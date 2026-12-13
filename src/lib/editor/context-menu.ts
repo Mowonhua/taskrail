@@ -111,7 +111,7 @@ export class EditorContextMenu {
   /** 列表标记有独立结构菜单；代码语言输入框保留平台文本输入菜单。 */
   private ownsTarget(target: EventTarget | null): boolean {
     return target instanceof Element && this.view.dom.contains(target)
-      && !target.closest('input, textarea, select, [data-list-marker]');
+      && !target.closest('input, textarea, select, [data-list-marker], .fm-task-comments');
   }
   private rightMouseDown = (event: MouseEvent): void => {
     // 在浏览器更新原生选区之前接管右键，选区内点击才能保留完整选区。

@@ -83,3 +83,85 @@ it('同名交换、撤销和无正文身份替换不能移动锁组，兄弟仍�
   editor.undo();
   expect(editor.taskAnchors[0].id).toBe(b.id);
 });
+
+it('折叠箭头与评论独立，刷新活动不丢评论输入，切换主题释放挂载', () => {
+  const { view, taskAnchors: [root] } = create();
+  const unmount = vi.fn();
+  const mountComments = vi.fn((host: HTMLElement) => {
+    host.append(document.createElement('textarea'));
+    return unmount;
+  });
+  const onCommentsChange = vi.fn();
+  const agent = { id: 'bot', name: '小墨', avatar: 'blob:avatar' };
+  bind({ rows: new Map([[root.id, { commentCount: 8, state: 'running', agent }]]), mountComments, onCommentsChange });
+  const row = () => view.dom.querySelector<HTMLElement>('.cm-line[data-task-id="' + root.id + '"]')!;
+  expect(row().querySelector('.fm-task-activity')?.textContent).toBe('小墨执行中8');
+  expect(row().querySelector<HTMLImageElement>('.fm-task-activity img')?.src).toBe(agent.avatar);
+  row().querySelector<HTMLButtonElement>('.fm-fold-button')!.click();
+  expect(mountComments).not.toHaveBeenCalled();
+  row().click();
+  expect(onCommentsChange.mock.calls).toEqual([[root.id, true]]);
+  const input = view.dom.querySelector('textarea')!;
+  input.focus();
+  input.value = '草稿';
+  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  expect(view.composing).toBe(false);
+  const undo = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
+  input.dispatchEvent(undo);
+  expect(undo.defaultPrevented).toBe(false);
+  bind({ mountComments, onCommentsChange });
+  expect(view.dom.querySelector('textarea')).toBe(input);
+  expect(input.value).toBe('草稿');
+  expect(view.dom.querySelector('.fm-task-comments')?.previousElementSibling).toBe(row());
+  expect(row().hasAttribute('data-fold-line')).toBe(true);
+  row().querySelector<HTMLButtonElement>('.fm-task-comment-count')!.click();
+  expect(onCommentsChange.mock.calls.at(-1)).toEqual([root.id, false]);
+  expect(unmount).toHaveBeenCalledTimes(1);
+  row().click();
+  const snapshot = editor.state;
+  editor.restoreState(editor.createState(text, 'todo'));
+  expect(unmount).toHaveBeenCalledTimes(2);
+  editor.restoreState(snapshot);
+  expect(view.dom.querySelector('.fm-task-comments')).toBeNull();
+  expect(editor.text).toBe(text);
+});
+
+it('单行同名待办评论随真实身份移动、归档和回到正文，源码不展示挂载内容', () => {
+  const { view, taskAnchors: [first] } = create('- [ ] 同名\n- [ ] 同名');
+  const mountComments = (host: HTMLElement, id: string) => {
+    host.textContent = id;
+    return () => {};
+  };
+  bind({ mountComments });
+  expect(view.dom.querySelector('.fm-task-activity')).toBeNull();
+  editor.setTaskComments(first.id, true);
+  const host = () => view.dom.querySelector<HTMLElement>('.fm-task-comments');
+  expect(host()?.textContent).toBe(first.id);
+  editor.moveItem(first.from, 'down');
+  expect(host()?.previousElementSibling?.getAttribute('data-task-id')).toBe(first.id);
+  expect(editor.taskAnchors[1].id).toBe(first.id);
+  editor.toggleTask(editor.taskAnchors[1].from);
+  expect(host()).toBeNull();
+  editor.setMode('archive');
+  expect(host()?.textContent).toBe(first.id);
+  editor.setMode('source');
+  expect(host()).toBeNull();
+  editor.setMode('archive');
+  editor.toggleTask(editor.taskAnchors.find(anchor => anchor.id === first.id)!.from);
+  editor.setMode('todo');
+  expect(host()?.textContent).toBe(first.id);
+  expect(editor.text).not.toContain(first.id);
+  bind({ topicId: 'b', mountComments });
+  expect(host()).toBeNull();
+});
+
+it('长正文折叠至文末仍能打开评论，展开原文时评论与子项同时保留', () => {
+  const { view, taskAnchors: [task] } = create('- [ ] 任务\n  - [ ] ' + '长内容'.repeat(3000));
+  bind({ mountComments: host => { host.textContent = '讨论'; return () => {}; } });
+  editor.toggleFold(task.from);
+  view.dom.querySelector<HTMLElement>('[data-fold-line]')!.click();
+  expect(view.dom.querySelector('.fm-task-comments')?.textContent).toBe('讨论');
+  editor.toggleFold(task.from);
+  expect(view.dom.querySelector('.fm-task-comments')?.textContent).toBe('讨论');
+  expect(view.dom.querySelectorAll('.fm-task-checkbox')).toHaveLength(2);
+});

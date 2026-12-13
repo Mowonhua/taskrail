@@ -32,7 +32,7 @@ import { revealViewport } from './reveal';
 import { CanvasEditor, canvasEditing, moveCanvasBlock } from './canvas';
 import { getTaskAnchors, mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsExtension, type TaskAnchor } from './task-anchors';
 import type { DragKind, EditorOptions, ProjectView, ViewMode } from './types';
-import { changesLockedTasks, interceptTaskToggle, lockedGroups, setTaskRows, taskRowsField, type TaskRowOptions } from './task-rows';
+import { changesLockedTasks, interceptTaskToggle, lockedGroups, openCommentsField, setTaskComments, setTaskRows, taskRowsField, type TaskRowOptions } from './task-rows';
 export type { TaskDelegation, TaskRowAgent, TaskRowMeta, TaskRowOptions } from './task-rows';
 import 'katex/dist/katex.min.css';
 import './editor.css';
@@ -113,6 +113,10 @@ export class EditorController {
     this.view.dispatch({ effects: setTaskRows.of(options), annotations: Transaction.addToHistory.of(false) });
   }
 
+  setTaskComments(taskId: string, open: boolean): void {
+    setTaskComments(this.view, taskId, open);
+  }
+
   private get stream(): SyncStream {
     this.streamInstance ??= new SyncStream(this.view, { settled: () => this.settleSynchronizedText() });
     return this.streamInstance;
@@ -172,7 +176,7 @@ export class EditorController {
       resourcesFacet.of(this.options),
       actionsFacet.of({ toggleTask: (from, group) => this.toggleTask(from, group), toggleFold: from => this.toggleFold(from), toggleCompletedGroup: from => this.toggleCompletedGroup(from), moveItem: (from, direction) => this.moveItem(from, direction), moveTo: (from, boundary) => this.moveTo(from, boundary), moveDrag: (kind, from, boundary) => this.moveDrag(kind, from, boundary), focusAt: from => this.focusAt(from), placeCaret: from => this.placeCaret(from), insertTaskAt: position => this.insertTaskAt(position), openCanvas: from => { this.canvasEditor.open(from); } }),
       documentField, taskAnchorsExtension(taskAnchors), canvasEditing, foldsField, expandedCompletedGroupsField, foldHistory, softBreaksField, softBreakHistory, draftFencedBlocksField, draftFencedBlockHistory, sourceScopeExtension, sourceReturnField, sourcePositionHistory, previewWindowField, revealViewport, contentVisibility, previewField, previewComposition, previewWindowPlugin, headingAddHover, markerGestures, foldMotion, syncArrivalExtension,
-      taskRowsField,
+      taskRowsField, openCommentsField,
       keymap.of([...taskKeymap, ...closeBracketsKeymap, ...markdownKeymap, ...historyKeymap, ...defaultKeymap]),
       EditorView.lineWrapping,
       this.language.of(this.languageExtensions()),
@@ -485,7 +489,7 @@ export class EditorController {
   }
   private historyKey = (event: KeyboardEvent): void => {
     // 嵌入语言输入框使用浏览器自己的文本历史，不能把其撤销快捷键送给正文。
-    if (event.target instanceof Element && event.target.closest('.fm-code-language')) return;
+    if (event.target instanceof Element && event.target.closest('.fm-code-language, .fm-task-comments')) return;
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || this.view.composing) return;
     const key = event.key.toLowerCase();
     if (key !== 'z' && key !== 'y') return;
