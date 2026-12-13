@@ -41,7 +41,7 @@ fn archive(revision: u64) -> UpdateTopic {
         id: TOPIC.into(),
         expected_revision: revision,
         name: "新名".into(),
-        icon: Some("emoji:🌏".into()),
+        icon: Some(Some("emoji:🌏".into())),
         archived: true,
     }
 }
