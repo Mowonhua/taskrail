@@ -237,12 +237,17 @@ export const taskAnchorsField = StateField.define<readonly TaskAnchor[]>({
   },
 });
 
-/** 文本编辑与显式身份映射随历史一起反演，保证撤销恢复原 UUID、重做恢复新布局身份。 */
-export const taskAnchorHistory: Extension = invertedEffects.of(transaction =>
-  transaction.docChanged || transaction.effects.some(effect => effect.is(setTaskAnchors))
-    ? [setTaskAnchors.of(transaction.startState.field(taskAnchorsField))]
-    : [],
-);
+export const taskAnchorHistory: Extension = invertedEffects.of(transaction => {
+  const explicit = transaction.effects.some(effect => effect.is(setTaskAnchors));
+  if (!transaction.docChanged && !explicit) return [];
+  const before = transaction.startState.field(taskAnchorsField);
+  if (!explicit) {
+    // 身份顺序不变时，撤销文本即可还原坐标，避免 CodeMirror 合并连续输入时为每个字符保留整张锚点表。
+    const after = transaction.state.field(taskAnchorsField);
+    if (before.length === after.length && before.every((anchor, index) => anchor.id === after[index].id)) return [];
+  }
+  return [setTaskAnchors.of(before)];
+});
 
 /** 挂载待办锚点字段、历史反演及可选持久化初始身份。 */
 export function taskAnchorsExtension(taskAnchors?: readonly TaskAnchor[]): Extension {
