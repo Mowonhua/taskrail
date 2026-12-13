@@ -1,9 +1,16 @@
+mod accounts;
+mod agents;
 mod anchors;
+pub(crate) mod backup;
 pub(crate) mod commands;
+mod members;
 mod repository;
 #[cfg(test)]
 mod tests;
 
+pub use accounts::{AccountKind, Credential, CredentialInfo, Profile, SignedIn, TopicAccess};
+pub use agents::{AgentGrant, AgentRights};
+pub use members::{Member, TopicRole};
 pub use repository::TopicRepository;
 use serde::{Deserialize, Serialize};
 
@@ -62,8 +69,15 @@ pub struct UpdateTopic {
     pub id: String,
     pub expected_revision: u64,
     pub name: String,
-    pub icon: Option<String>,
+    #[serde(default, deserialize_with = "decode_icon_change")]
+    pub icon: Option<Option<String>>,
     pub archived: bool,
+}
+
+fn decode_icon_change<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,6 +112,12 @@ impl From<rusqlite::Error> for TopicError {
             }
             _ => Self::storage(error),
         }
+    }
+}
+
+impl From<std::io::Error> for TopicError {
+    fn from(error: std::io::Error) -> Self {
+        Self::storage(error)
     }
 }
 

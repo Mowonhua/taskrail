@@ -2313,6 +2313,43 @@ describe('完整搜索结果、恢复草稿、冲突和退出保存', () => {
 });
 
 
+it('原生设置取消恢复不触发写入，备份等待正文与配置保存并阻断退出回写', async () => {
+  desktopBoundary.enabled = true;
+  const snapshot = { id: 'snapshot', createdAt: Date.now(), automatic: false, size: 120 };
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const createBackup = vi.fn(async () => { await pending; return snapshot; });
+  desktopBoundary.invoke.mockImplementation(async (command, args) => {
+    if (command === 'list_topic_backups') return [snapshot];
+    if (command === 'create_topic_backup') return createBackup();
+    return dispatchNativeInvoke(String(command), args as Record<string, unknown>);
+  });
+  await start(['原文']);
+  await paste('本地编辑');
+  button('设置').click(); await tick();
+  document.querySelector<HTMLElement>('.settings-backups summary')!.click();
+  await vi.waitFor(() => expect(button(/^恢复 .* 的备份/)).toBeDefined());
+  button(/^恢复 .* 的备份/).click(); await tick();
+  button('取消').click(); await tick();
+  expect(desktopBoundary.invoke.mock.calls.some(([command]) => command === 'restore_topic_backup')).toBe(false);
+  const saveConfig = vi.spyOn(BrowserFilePort.prototype, 'saveConfig');
+  button('立即备份').click();
+  try {
+    await vi.waitFor(() => expect(createBackup).toHaveBeenCalledOnce());
+    expect((await topicStore.read(firstTopic.id)).text).toContain('本地编辑');
+    expect(saveConfig).toHaveBeenCalled();
+    saveConfig.mockClear();
+    expect(button('关闭对话框').disabled).toBe(true);
+    await desktopBoundary.close!({ preventDefault: vi.fn() });
+    window.dispatchEvent(new Event('beforeunload'));
+    await tick();
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(desktopBoundary.destroy).not.toHaveBeenCalled();
+  } finally { release(); }
+  await vi.waitFor(() => expect(button('关闭对话框').disabled).toBe(false));
+  expect(document.querySelector('.settings-backup-status')?.textContent).toBe('已创建备份');
+});
+
 describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量迁入', () => {
   it('首次打开直接聚焦空编辑器无弹窗，首个输入自动创建未命名主题且不写入 localStorage，空白新建切走直接丢弃', async () => {
     await remount();

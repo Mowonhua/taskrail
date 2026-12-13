@@ -54,7 +54,6 @@ export type DocumentSearchKind = 'topic' | 'heading' | 'task' | 'list' | 'text';
 export interface DocumentSearchOptions {
   /** 主题名称；非空且未限定只搜待办时参与匹配，定位到文档起点。 */
   topicName?: string;
-  /** 为 true 时仅检索待办条目。 */
   tasksOnly?: boolean;
   /** 为 true 时包含文档内归档分区、已完成根任务以及已归档主题。 */
   includeArchived?: boolean;

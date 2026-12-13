@@ -130,14 +130,12 @@ describe('全文检索 searchDocument', () => {
     ].join('\n');
     const model = parseDocument(source);
 
-    // 默认排除归档分区与已归档任务。
     expect(searchDocument(model, '共用词', { topicName: '共用词主题' }).map(hit => [hit.kind, hit.title, hit.partition])).toEqual([
       ['topic', '共用词主题', 'todo'],
       ['text', '普通正文共用词', 'todo'],
       ['task', '活跃待办共用词', 'todo'],
     ]);
 
-    // 只搜待办仅返回待办命中，同时保留任务附属普通子列表的可搜性。
     expect(searchDocument(model, '共用词', { topicName: '共用词主题', tasksOnly: true }).map(hit => hit.title)).toEqual([
       '活跃待办共用词',
     ]);
@@ -145,7 +143,6 @@ describe('全文检索 searchDocument', () => {
       ['task', '活跃待办共用词'],
     ]);
 
-    // 开启包含归档后可检索归档分区内的标题、备注和任务，且归档分区保持 archive。
     expect(searchDocument(model, '共用词', { includeArchived: true }).map(hit => [hit.kind, hit.title, hit.partition, hit.archived])).toEqual([
       ['text', '普通正文共用词', 'todo', false],
       ['task', '活跃待办共用词', 'todo', false],
