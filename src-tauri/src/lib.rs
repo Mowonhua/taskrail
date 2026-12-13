@@ -346,7 +346,22 @@ pub fn run() {
     // 互斥锁已先于 Tauri 初始化获取，并保持到事件循环退出。
     let builder = tauri::Builder::default().setup(move |app| {
         let gate = app.state::<FileState>().gate.clone();
-        app.manage(topics::backup::open(app.path().app_data_dir()?, gate));
+        let root = app.path().app_data_dir()?;
+        let service = topics::server::ServiceState::default();
+        let store = tauri::async_runtime::block_on(async {
+            let store =
+                tauri::async_runtime::spawn_blocking(move || topics::backup::open(root, gate))
+                    .await?;
+            #[cfg(target_os = "windows")]
+            if let Ok(store) = &store {
+                if let Err(error) = service.lock().await.start(store.clone(), false).await {
+                    eprintln!("主题回环服务启动失败：{}", error.message);
+                }
+            }
+            Ok::<_, tauri::Error>(store)
+        })?;
+        app.manage(store);
+        app.manage(service);
         #[cfg(target_os = "windows")]
         single_instance::mark_window(app, &window_key)?;
         // 窗口此时尚未显示，恢复上次几何不会露出移动过程。
@@ -369,6 +384,10 @@ pub fn run() {
         .manage(FileState::default())
         .manage(sync::SyncState::default())
         .invoke_handler(tauri::generate_handler![
+            topics::client::topic_rpc,
+            topics::server::topic_service_info,
+            topics::server::start_topic_service,
+            topics::server::stop_topic_service,
             topics::commands::list_topics,
             topics::commands::read_topic,
             topics::commands::create_topic,

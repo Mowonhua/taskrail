@@ -2,10 +2,12 @@ mod accounts;
 mod agents;
 mod anchors;
 pub(crate) mod backup;
+pub(crate) mod client;
 pub(crate) mod commands;
 mod members;
 mod repository;
 mod rpc;
+pub mod server;
 #[cfg(test)]
 mod tests;
 

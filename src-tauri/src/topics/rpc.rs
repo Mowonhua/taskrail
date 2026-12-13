@@ -98,9 +98,10 @@ pub(super) enum Rpc {
     },
 }
 
-pub(super) enum Identity<'a> {
+pub(super) enum Identity {
     Local,
-    Session(&'a str),
+    #[cfg(any(test, not(target_os = "android")))]
+    Session(String),
 }
 
 fn data(value: impl Serialize) -> Result<Value> {
@@ -122,7 +123,7 @@ impl Rpc {
         decode(value)
     }
 
-    pub(super) fn embedded(self, store: &Arc<LocalStore>, identity: Identity<'_>) -> Result<Value> {
+    pub(super) fn embedded(self, store: &Arc<LocalStore>, identity: Identity) -> Result<Value> {
         let changed = matches!(
             self,
             Self::CreateTopic { .. }
@@ -131,8 +132,9 @@ impl Rpc {
                 | Self::DeleteTopic { .. }
         );
         let result = store.mutate(|repo| {
-            let access = match identity {
+            let access = match &identity {
                 Identity::Local => repo.local(),
+                #[cfg(any(test, not(target_os = "android")))]
                 Identity::Session(token) => repo.session(token),
             };
             self.execute(repo, access)
@@ -239,7 +241,7 @@ mod tests {
         for token in ["", "local"] {
             assert_eq!(
                 profile()
-                    .embedded(&store, Identity::Session(token))
+                    .embedded(&store, Identity::Session(token.into()))
                     .unwrap_err()
                     .code,
                 "UNAUTHORIZED"
