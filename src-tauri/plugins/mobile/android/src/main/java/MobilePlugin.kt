@@ -26,6 +26,11 @@ import app.tauri.plugin.Plugin
 class MobilePlugin(private val activity: Activity) : Plugin(activity) {
     private var multicast: WifiManager.MulticastLock? = null
     private val updater = AndroidUpdater(activity) { trigger("updateProgress", it) }
+    private val connections = ConnectionVault(activity.applicationContext)
+
+    @Command fun loadConnections(invoke: Invoke) { connections.load(invoke) }
+    @Command fun saveConnections(invoke: Invoke) { connections.save(invoke) }
+    @Command fun clearConnections(invoke: Invoke) { connections.clear(invoke) }
 
     @Command fun checkUpdate(invoke: Invoke) { updater.check(invoke) }
     @Command fun downloadUpdate(invoke: Invoke) { updater.download(invoke) }

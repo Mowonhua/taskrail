@@ -99,6 +99,7 @@ impl TopicAccess<'_> {
                 return Err(forbidden());
             }
             require_user(tx, account)?;
+            super::collab::touch(tx, topic)?;
             let role = match role {
                 Some(TopicRole::Owner) => return Err(forbidden()),
                 Some(TopicRole::Editor) => "editor",
@@ -113,11 +114,18 @@ impl TopicAccess<'_> {
                 }
             };
             tx.execute(
-                "INSERT INTO topic_members(topic_id,account_id,role) VALUES (?1,?2,?3)
-                 ON CONFLICT(topic_id,account_id) DO UPDATE SET role=excluded.role",
+                "INSERT INTO topic_members(topic_id,account_id,role,grant_id)
+                 VALUES (?1,?2,?3,lower(hex(randomblob(16))))
+                 ON CONFLICT(topic_id,account_id) DO UPDATE
+                 SET role=excluded.role, grant_id=excluded.grant_id
+                 WHERE topic_members.role<>excluded.role",
                 params![topic, account, role],
             )?;
             Ok(())
-        })
+        })?;
+        if role.is_none() {
+            self.repo.collab.forget(topic, account);
+        }
+        Ok(())
     }
 }

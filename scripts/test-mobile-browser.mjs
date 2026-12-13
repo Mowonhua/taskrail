@@ -1,29 +1,87 @@
-/** 在真实浏览器中验证触屏布局与编辑入口；Android 生命周期另由真机验收。 */
+/** 在真实浏览器中验证触屏布局、IndexedDB 主题持久化与编辑入口；Android 生命周期另由真机验收。 */
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-const browser = await chromium.launch({ channel: process.env.TASKRAIL_BROWSER ?? 'msedge', headless: true });
-const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+const launchOptions = process.env.TASKRAIL_CHROMIUM
+  ? { executablePath: process.env.TASKRAIL_CHROMIUM, headless: true }
+  : { channel: process.env.TASKRAIL_BROWSER ?? 'msedge', headless: true };
+const browser = await chromium.launch(launchOptions);
+const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN', isMobile: true, hasTouch: true });
 const failures = [];
 page.on('pageerror', error => failures.push(error.message));
+
 const source = '# 手机验收\n\n- [ ] 任务一\n\n  任务说明\n\n- [ ] 任务二\n\n' + Array.from({ length: 40 }, (_, i) => `- [ ] 后续任务 ${i + 1}\n\n`).join('');
-await page.addInitScript(source => {
-  localStorage.setItem('taskrail:file:mobile.md', JSON.stringify({ path: 'mobile.md', text: source, revision: 'initial' }));
-  localStorage.setItem('taskrail:config', JSON.stringify({ projects: [{ id: 'mobile-test', name: '手机验收', path: 'mobile.md' }], activeProjectId: 'mobile-test', preferences: { theme: 'light', fontFamily: 'sans-serif', fontSize: 16, contentWidth: 800 }, projectViews: {} }));
-}, source);
+
+async function readTopicFromIdb(id) {
+  return page.evaluate(async topicId => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('taskrail-topics', 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(['summaries', 'bodies'], 'readonly');
+    const summary = await new Promise(resolve => {
+      const req = tx.objectStore('summaries').get(topicId);
+      req.onsuccess = () => resolve(req.result ?? null);
+    });
+    const body = await new Promise(resolve => {
+      const req = tx.objectStore('bodies').get(topicId);
+      req.onsuccess = () => resolve(req.result ?? null);
+    });
+    db.close();
+    return summary && body ? { ...summary, ...body } : null;
+  }, id);
+}
+
+async function listTopicsFromIdb() {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('taskrail-topics', 1);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(['summaries'], 'readonly');
+    const list = await new Promise(resolve => {
+      const req = tx.objectStore('summaries').getAll();
+      req.onsuccess = () => resolve(req.result ?? []);
+    });
+    db.close();
+    return list;
+  });
+}
+
+async function waitForSave() {
+  await page.locator('.unsaved-mark').waitFor({ state: 'detached' });
+}
+
 try {
   await page.goto(`${process.env.TASKRAIL_URL ?? 'http://127.0.0.1:1420'}/?mobile-preview`);
   await page.waitForFunction(() => document.querySelector('.app-shell.booted') && !document.querySelector('.sidebar'));
   assert.equal(await page.getByRole('button', { name: '进入卡片模式' }).count(), 0);
+  assert(await page.locator('.cm-content').evaluate(node => node.contains(document.activeElement)));
+  assert.deepEqual(await listTopicsFromIdb(), []);
+  await page.keyboard.insertText(source);
+  await waitForSave();
+  const [{ id: topicId }] = await listTopicsFromIdb();
+  const first = await readTopicFromIdb(topicId);
+  assert.equal(first.text.trim(), source.trim());
+  assert.equal(first.anchors.length, 42);
+  await page.reload();
+  await page.locator('.app-shell.booted .cm-content').waitFor();
   const toolbar = page.getByRole('toolbar', { name: '编辑操作' });
   const before = await toolbar.boundingBox();
   await page.locator('.cm-scroller').evaluate(node => { node.scrollTop = node.scrollHeight; });
   await page.waitForFunction(() => document.querySelector('.cm-scroller').scrollTop > 100);
   const after = await toolbar.boundingBox();
   assert.equal(before.y, after.y, '正文滚动不移动编辑辅助栏');
+  await page.mouse.move(190, 420);
+  await page.mouse.wheel(0, -3000);
   await page.locator('.cm-scroller').evaluate(node => { node.scrollTop = 0; });
+  await page.waitForFunction(() => document.querySelector('.cm-scroller').scrollTop === 0);
   await page.locator('.cm-line').filter({ hasText: '任务一' }).getByRole('checkbox', { name: '完成任务', exact: true }).tap();
-  await page.waitForFunction(() => JSON.parse(localStorage.getItem('taskrail:file:mobile.md')).text.includes('- [x] 任务一'));
+  await waitForSave();
+  assert((await readTopicFromIdb(topicId)).text.includes('- [x] 任务一'));
   await page.setViewportSize({ width: 320, height: 640 });
   const notification = await page.locator('.toast').evaluate(node => {
     const text = node.querySelector('span'), box = text.getBoundingClientRect();
@@ -31,13 +89,15 @@ try {
   });
   assert(notification.textHeight <= notification.lineHeight + 1, '短通知在窄屏保持单行，不能被操作按钮挤成一团');
   assert(notification.right <= 320, '通知不能超出视口');
+  await mkdir('test-results', { recursive: true });
   await page.screenshot({ path: 'test-results/mobile-toast-icons.png' });
   await page.setViewportSize({ width: 390, height: 844 });
   await toolbar.getByRole('button', { name: '撤销', exact: true }).tap();
-  await page.waitForFunction(() => !JSON.parse(localStorage.getItem('taskrail:file:mobile.md')).text.includes('- [x] 任务一'));
-  await page.getByRole('button', { name: '展开项目导航' }).tap();
+  await waitForSave();
+  assert.equal((await readTopicFromIdb(topicId)).text, first.text);
+  await page.getByRole('button', { name: '展开主题导航' }).tap();
   await page.waitForSelector('.drawer-scrim');
-  await page.getByRole('button', { name: '关闭项目导航' }).tap({ position: { x: 375, y: 400 } });
+  await page.getByRole('button', { name: '关闭主题导航' }).tap({ position: { x: 375, y: 400 } });
   await page.waitForFunction(() => !document.querySelector('.sidebar'));
   const nativeContext = await page.locator('.cm-content').evaluate(node => {
     const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true }); node.dispatchEvent(event); return !event.defaultPrevented;
@@ -48,22 +108,19 @@ try {
   await page.getByRole('button', { name: '返回预览', exact: true }).tap();
   await page.setViewportSize({ width: 320, height: 640 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '窄屏不能横向溢出');
-  await mkdir('test-results', { recursive: true });
   await page.screenshot({ path: 'test-results/mobile-browser.png' });
-  await page.getByRole('button', { name: '展开项目导航' }).tap();
-  await page.getByRole('button', { name: '新增项目', exact: true }).tap();
-  await page.getByRole('textbox', { name: '项目名称', exact: true }).fill('手机直接新建');
-  await page.getByRole('button', { name: '创建项目', exact: true }).tap();
-  await page.waitForFunction(() => {
-    const config = JSON.parse(localStorage.getItem('taskrail:config'));
-    const project = config.projects.find(project => project.name === '手机直接新建');
-    return project && config.activeProjectId === project.id && JSON.parse(localStorage.getItem(`taskrail:file:${project.path}`)).text.includes('# 手机直接新建');
-  });
-  assert.equal(await page.getByRole('dialog').count(), 0, '手机无需选择路径即可创建项目');
-  assert(await page.evaluate(() => !document.querySelector('.cm-content')?.contains(document.activeElement)), '手机切换项目不主动聚焦编辑器，避免切换瞬间弹出输入法');
+  await page.getByRole('button', { name: '展开主题导航' }).tap();
+  await page.getByRole('button', { name: '新建主题', exact: true }).tap();
+  assert.equal(await page.getByRole('dialog').count(), 0, '手机新建主题无弹窗直接进入空白编辑器');
+  assert(await page.locator('.cm-content').evaluate(node => node.contains(document.activeElement)), '新建主题直接聚焦');
+  assert.equal((await listTopicsFromIdb()).length, 1);
+  await page.keyboard.insertText('手机直写主题');
+  await waitForSave();
+  const created = (await listTopicsFromIdb()).find(item => item.id !== topicId);
+  assert(created && created.name === '未命名主题');
+  assert((await readTopicFromIdb(created.id)).text.includes('手机直写主题'));
   await page.getByRole('button', { name: '更多操作' }).tap();
   await page.waitForSelector('.dropdown[data-more-menu]');
-  // 更多菜单受窗口剩余高度约束：底边不越过窗口，条目再多也只在菜单内部滚动。
   await page.setViewportSize({ width: 320, height: 420 });
   await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--mobile-height').trim() === '420px');
   const moreMenu = await page.locator('.dropdown[data-more-menu]').evaluate(node => {
@@ -92,7 +149,6 @@ try {
   await page.touchscreen.tap(blank.x, blank.y);
   await page.waitForFunction(() => !document.querySelector('.dropdown[data-more-menu]'));
   assert(await page.evaluate(() => !document.querySelector('.cm-content')?.contains(document.activeElement)), '点击空白处只关闭浮层，不把焦点交给编辑器');
-  // 全页画布是与主界面并列的固定覆盖层，必须自行避让系统状态栏和导航栏。
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 28, bottom: 24, left: 0, right: 0 } });
   await page.getByRole('button', { name: '更多操作' }).tap();
@@ -108,5 +164,5 @@ try {
   await page.getByRole('button', { name: '收起画布' }).tap();
   await page.waitForFunction(() => !document.querySelector('.canvas-page'));
   assert.deepEqual(failures, []);
-  console.log('移动浏览器验收通过：触屏勾选、撤销、导航抽屉、原生菜单、源码切换、固定辅助栏、窄屏布局、更多菜单限高滚动、浮层焦点与画布系统栏避让。');
+  console.log('移动浏览器验收通过：触屏勾选、撤销、导航抽屉、原生菜单、源码切换、固定辅助栏、窄屏布局、直写新建、更多菜单限高滚动、浮层焦点与画布系统栏避让。');
 } finally { await browser.close(); }

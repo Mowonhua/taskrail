@@ -337,7 +337,7 @@ export class SyncStream {
       effects,
       // 接收内容不进入撤销历史；跳过分段写入时的事务过滤：
       // 归档整理会搬移正文，使后续批次按原坐标计算的位置失效。
-      annotations: [Transaction.addToHistory.of(false), syncStreamTransaction.of(true)],
+      annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(false), syncStreamTransaction.of(true)],
       filter: false,
     };
     this.view.dispatch(spec);

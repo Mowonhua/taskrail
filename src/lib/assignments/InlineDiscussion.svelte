@@ -1,0 +1,302 @@
+<script lang="ts">
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { errorMessage } from '../errors';
+  import { topicErrorCode } from '../topics/errors';
+  import Avatar from './Avatar.svelte';
+  import Composer from './Composer.svelte';
+  import Timeline from './Timeline.svelte';
+  import { taskDrafts } from './drafts.svelte';
+  import type { Discussion } from './discussion.svelte';
+  import { recipients, type Draft } from './mentions';
+  import { language as t, timestamp } from './messages';
+  import type { Assignment, Profile, TaskComment } from './types';
+
+  let { discussion, task, close }: { discussion: Discussion; task: string; close: () => void } = $props();
+  const options = untrack(() => discussion.options);
+  const { topic, rpc, profile } = options;
+  const drafts = untrack(() => taskDrafts(options, task));
+  const writable = $derived(discussion.role !== 'viewer' && profile.kind === 'user');
+  let people = $state.raw<Profile[]>([]);
+  let history = $state.raw<Assignment[]>([]);
+  let comments = $state.raw<TaskComment[]>([]);
+  let loaded = $state(false);
+  let loadError = $state('');
+  let actionError = $state('');
+  let highlighted = $state('');
+  let deleting = $state('');
+  let composer = $state<Composer>();
+  let container: HTMLElement;
+  let request = 0;
+  let disposed = false;
+  const byId = $derived(new Map(comments.map(comment => [comment.id, comment])));
+  const threads = $derived.by(() => {
+    const roots = new Map<string, TaskComment[]>();
+    for (const comment of comments) {
+      if (comment.id === comment.rootId) roots.set(comment.id, [comment]);
+      else roots.get(comment.rootId)?.push(comment);
+    }
+    return [...roots.values()];
+  });
+
+  onDestroy(() => { disposed = true; });
+
+  $effect(() => {
+    discussion.version;
+    drafts.version;
+    untrack(() => void refresh());
+  });
+
+  $effect(() => {
+    const focus = discussion.focus;
+    if (focus?.task !== task || !loaded) return;
+    if (!byId.has(focus.commentId)) {
+      if (untrack(() => !drafts.busy)) untrack(() => void refresh());
+      return;
+    }
+    discussion.focus = null;
+    highlighted = focus.commentId;
+    void tick().then(() => {
+      if (disposed) return;
+      const target = [...container.querySelectorAll<HTMLElement>('[data-comment-id]')]
+        .find(element => element.dataset.commentId === focus.commentId);
+      target?.scrollIntoView({ block: 'center' });
+    });
+  });
+
+  async function refresh() {
+    const current = ++request;
+    try {
+      const [entries, context] = await Promise.all([
+        rpc<TaskComment[]>('comments', { topic, task }), discussion.context(task),
+      ]);
+      if (disposed || current !== request) return;
+      people = context.people;
+      if (history.length !== context.history.length || history.some((item, index) => {
+        const next = context.history[index];
+        return item.id !== next.id || item.updatedAt !== next.updatedAt || item.timedOut !== next.timedOut;
+      })) history = context.history;
+      const countChanged = !loaded || comments.length !== entries.length;
+      comments = entries;
+      loaded = true;
+      loadError = '';
+      const focus = discussion.focus;
+      if (focus?.task === task && !entries.some(comment => comment.id === focus.commentId)) {
+        discussion.focus = null;
+        loadError = $t('未找到该评论。', 'Comment not found.');
+      }
+      if (countChanged) options.onCommentCount?.(task, entries.length);
+    } catch (error) {
+      if (disposed || current !== request) return;
+      if (['UNAUTHORIZED', 'TOPIC_FORBIDDEN', 'TOPIC_NOT_FOUND', 'TASK_NOT_FOUND'].includes(topicErrorCode(error) ?? '')) {
+        comments = [];
+        people = [];
+        history = [];
+        loaded = false;
+      }
+      loadError = errorMessage(error);
+    }
+  }
+
+  async function begin(comment: TaskComment, action: 'reply' | 'edit') {
+    const previous = drafts.target;
+    if (previous?.id !== comment.id || previous.action !== action) {
+      if (previous && previous.draft.body !== previous.original) {
+        actionError = $t('请先发送、保存或取消当前草稿。', 'Send, save or cancel the current draft first.');
+        composer?.focus();
+        return;
+      }
+      const original = action === 'edit' ? comment.body : '';
+      drafts.target = { action, id: comment.id, author: comment.author.name, original, draft: { body: original, mentions: [] } };
+    }
+    deleting = '';
+    actionError = '';
+    await tick();
+    composer?.focus();
+  }
+
+  async function mutate(operation: () => Promise<void>) {
+    if (!writable || drafts.busy || disposed) return;
+    drafts.busy = true;
+    actionError = '';
+    try {
+      await operation();
+      deleting = '';
+      drafts.version++;
+    } catch (error) {
+      actionError = errorMessage(error);
+    } finally {
+      drafts.busy = false;
+    }
+  }
+
+  function send(draft: Draft, target: typeof drafts.target = null) {
+    return mutate(async () => {
+      const body = draft.body;
+      if (target?.action === 'edit') {
+        if (byId.get(target.id)?.body !== target.original) {
+          throw new Error($t('评论已被修改，请先复制草稿再重新编辑。', 'Comment changed. Copy your draft before editing again.'));
+        }
+        await rpc('edit_comment', { id: target.id, body });
+      } else {
+        const result = await rpc<TaskComment>('post_comment', {
+          topic, task, body, mentions: recipients(draft, people), ...(target && { replyTo: target.id }),
+        });
+        if (!disposed) discussion.focusComment(task, result.id);
+      }
+      if (target) drafts.target = null;
+      else drafts.root = { body: '', mentions: [] };
+    });
+  }
+</script>
+
+{#snippet inlineForm()}
+  {@const target = drafts.target}
+  {#if target && writable}
+    <Composer bind:this={composer} draft={target.draft} change={draft => { target.draft = draft; }}
+      {people} busy={drafts.busy} editing={target.action === 'edit'}
+      placeholder={target.action === 'edit' ? $t('编辑评论', 'Edit comment') : $t('回复 @', 'Reply to @') + target.author}
+      submit={() => send(target.draft, target)}
+      cancel={() => { drafts.target = null; actionError = ''; }} />
+  {/if}
+{/snippet}
+
+{#snippet entry(comment: TaskComment)}
+  {@const parent = comment.replyTo && byId.get(comment.replyTo)}
+  <div class="detail-comment-header">
+    <strong title={comment.author.id}>{comment.author.name}</strong>
+    {#if parent}
+      <span>{$t('回复', 'replied to')}</span>
+      <button type="button" class="mention" title={parent.author.id}
+        onclick={() => discussion.focusComment(task, parent.id)}>@{parent.author.name}</button>
+    {/if}
+  </div>
+  {#if writable && drafts.target?.id === comment.id && drafts.target.action === 'edit'}
+    {@render inlineForm()}
+  {:else}
+    <div class="detail-comment-body">{comment.body}</div>
+    <div class="detail-comment-footer">
+      <time datetime={new Date(comment.createdAt).toISOString()}>{$timestamp.format(comment.createdAt)}</time>
+      {#if comment.updatedAt !== comment.createdAt}<span>{$t('已编辑', 'Edited')}</span>{/if}
+      {#if writable}
+        <button type="button" aria-pressed={comment.liked} disabled={drafts.busy}
+          onclick={() => mutate(async () => { await rpc('like_comment', { id: comment.id, liked: !comment.liked }); })}>
+          {$t('赞', 'Like')}{comment.likes ? ' ' + comment.likes : ''}
+        </button>
+        <button type="button" disabled={drafts.busy} onclick={() => begin(comment, 'reply')}>{$t('回复', 'Reply')}</button>
+        {#if comment.author.id === profile.id}
+          {#if deleting === comment.id}
+            <button type="button" disabled={drafts.busy} class="danger"
+              onclick={() => mutate(async () => { await rpc('delete_comment', { id: comment.id }); })}>
+              {comment.rootId === comment.id ? $t('确认删除整楼', 'Delete entire thread') : $t('确认删除', 'Confirm deletion')}
+            </button>
+            <button type="button" onclick={() => deleting = ''}>{$t('取消', 'Cancel')}</button>
+          {:else}
+            <div class="detail-comment-hover-actions">
+              <button type="button" disabled={drafts.busy} onclick={() => begin(comment, 'edit')}>{$t('编辑', 'Edit')}</button>
+              <button type="button" disabled={drafts.busy} onclick={() => deleting = comment.id}>{$t('删除', 'Delete')}</button>
+            </div>
+          {/if}
+        {/if}
+      {:else if comment.likes}
+        <span>{$t('赞', 'Likes')} {comment.likes}</span>
+      {/if}
+    </div>
+    {#if drafts.target?.id === comment.id && drafts.target.action === 'reply'}{@render inlineForm()}{/if}
+  {/if}
+{/snippet}
+
+<div class="discussion" bind:this={container}>
+  <div class="layout" class:split={history.length > 0}>
+    <section>
+      <div class="heading">
+        <strong>{$t('评论', 'Comments')} {loaded ? comments.length : ''}</strong>
+        <button type="button" onclick={close} aria-label={$t('收起评论', 'Close comments')}>×</button>
+      </div>
+      {#if loadError}
+        <div role="alert">{loadError} <button type="button" onclick={refresh}>{$t('重试', 'Retry')}</button></div>
+      {/if}
+      {#if loaded && writable}
+        <div class="detail-comment-composer-row">
+          <Avatar {profile} />
+          <Composer draft={drafts.root} change={value => { drafts.root = value; }} {people} busy={drafts.busy}
+            placeholder={$t('发表评论…', 'Add a comment…')} submit={() => send(drafts.root)} />
+        </div>
+        {#if drafts.target && !byId.has(drafts.target.id)}
+          <div role="alert">{$t('原评论已删除，请复制草稿。', 'The comment was deleted. Copy your draft.')}</div>
+          {@render inlineForm()}
+        {/if}
+        {#if actionError}<div role="alert">{actionError}</div>{/if}
+      {/if}
+      <ol class="detail-comments-list">
+        {#each threads as thread (thread[0].id)}
+          {@const root = thread[0]}
+          <li class="detail-comment-item" data-comment-id={root.id}>
+            <Avatar profile={root.author} />
+            <div class="detail-comment-content">
+              <div class:highlighted={highlighted === root.id}>{@render entry(root)}</div>
+              {#if thread.length > 1}
+                <ol class="detail-comment-replies">
+                  {#each thread.slice(1) as reply (reply.id)}
+                    <li class="detail-subreply-item" data-comment-id={reply.id}>
+                      <Avatar profile={reply.author} small />
+                      <div class:highlighted={highlighted === reply.id}>{@render entry(reply)}</div>
+                    </li>
+                  {/each}
+                </ol>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ol>
+    </section>
+    {#if history.length}
+      <Timeline {history} {discussion} {task} />
+    {/if}
+  </div>
+</div>
+
+<style>
+  .discussion {
+    container-type: inline-size;
+    color: var(--ink);
+    font: 14px/1.6 var(--document-font);
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    user-select: text;
+    padding: 8px 0;
+  }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .heading, .detail-comment-header, .detail-comment-footer, .detail-comment-hover-actions {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  }
+  .heading { justify-content: space-between; margin-bottom: 10px; }
+  button { padding: 0 4px; min-height: 24px; border-radius: var(--control-radius, 4px); color: var(--muted); }
+  .heading button { font-size: 19px; width: 28px; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  .detail-comment-item, .detail-comment-composer-row {
+    display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 12px;
+  }
+  .detail-comment-item { padding: 14px 0; border-bottom: 1px solid var(--divider-color, var(--line)); }
+  .detail-comment-item:last-child { border-bottom: 0; }
+  .detail-comment-header { color: var(--muted); font-size: 13px; margin-bottom: 3px; }
+  strong { color: var(--ink); font-weight: 600; }
+  .detail-comment-body { white-space: pre-wrap; }
+  .detail-comment-footer { margin-top: 2px; color: var(--muted); font-size: 12px; }
+  .detail-comment-hover-actions { margin-left: auto; }
+  .detail-comment-replies { display: grid; gap: 9px; margin-top: 9px; }
+  .detail-subreply-item { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; font-size: 13.5px; }
+  .mention, button[aria-pressed=true] { color: var(--accent); font-weight: 600; }
+  .highlighted { background: var(--accent-soft); border-radius: var(--control-radius, 4px); }
+  .danger, [role=alert] { color: var(--danger); font-size: 13px; }
+  @media (hover: hover) {
+    .detail-comment-footer:not(:hover):not(:focus-within) .detail-comment-hover-actions { opacity: 0; }
+  }
+  @container (min-width: 580px) {
+    .split { grid-template-columns: minmax(0, 1fr) minmax(165px, 27%); }
+  }
+  @container (max-width: 380px) {
+    .detail-comment-item, .detail-comment-composer-row { gap: 6px; }
+    .detail-subreply-item { gap: 5px; }
+  }
+</style>

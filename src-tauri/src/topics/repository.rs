@@ -1,18 +1,29 @@
 use super::{
-    anchors, validate_id, CreateTopic, Result, SaveTopic, TopicAccess, TopicDocument, TopicError,
-    TopicRole, TopicSummary, UpdateTopic,
+    anchors, validate_id, CreateTopic, GrantedTopic, Result, SaveTopic, TopicAccess, TopicDocument,
+    TopicError, TopicRole, TopicSummary, UpdateTopic,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 /// 每次请求独立连接。原生调用传入受信主体，网络请求使用 session 入口。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TopicRepository {
-    path: PathBuf,
+    pub(super) path: PathBuf,
+    pub(super) collab: Arc<super::collab::Collaboration>,
+    pub(super) uploads: Arc<super::assets::Uploads>,
+}
+
+impl std::fmt::Debug for TopicRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopicRepository")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TopicRepository {
@@ -33,11 +44,16 @@ impl TopicRepository {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(TopicError::storage)?;
         }
-        let repo = Self { path };
+        let repo = Self {
+            path,
+            collab: Arc::default(),
+            uploads: Arc::default(),
+        };
         let mut conn = repo.connect()?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute_batch(include_str!("assignments.sql"))?;
         super::accounts::initialize_owner(&tx, owner)?;
         tx.commit()?;
         Ok(repo)
@@ -55,6 +71,7 @@ impl TopicRepository {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = op(&tx)?;
         tx.commit()?;
+        self.collab.notify();
         Ok(value)
     }
 
@@ -97,17 +114,16 @@ impl TopicAccess<'_> {
     }
 
     pub fn read_topic(&self, id: &str) -> Result<TopicDocument> {
+        Ok(self.read_with_grant(id)?.document)
+    }
+
+    pub(super) fn read_with_grant(&self, id: &str) -> Result<GrantedTopic> {
         self.read_user(|tx, actor| {
-            let (summary, _) = authorize(tx, actor, id, TopicRole::Viewer)?;
-            let (text, json): (String, String) =
-                tx.query_row("SELECT text,anchors FROM topics WHERE id=?1", [id], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            let anchors = serde_json::from_str(&json).map_err(TopicError::storage)?;
-            Ok(TopicDocument {
-                summary,
-                text,
-                anchors,
+            let (summary, role, grant_id) = authorize_with_grant(tx, actor, id, TopicRole::Viewer)?;
+            Ok(GrantedTopic {
+                document: document(tx, summary)?,
+                role,
+                grant_id,
             })
         })
     }
@@ -143,12 +159,30 @@ impl TopicAccess<'_> {
     }
 
     pub fn save_topic(&self, input: SaveTopic) -> Result<TopicDocument> {
+        self.save_with_grant(input, None)
+    }
+
+    pub(super) fn save_with_grant(
+        &self,
+        input: SaveTopic,
+        expected_grant_id: Option<&str>,
+    ) -> Result<TopicDocument> {
         validate_id(&input.operation_id)?;
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, &input).map_err(TopicError::storage)?;
+        if let Some(grant) = expected_grant_id {
+            hash.update(grant.as_bytes());
+        }
         let digest = format!("{:x}", hash.finalize());
         self.write_user(|tx, actor| {
-            let (mut summary, _) = authorize(tx, actor, &input.id, TopicRole::Editor)?;
+            let (mut summary, _, grant) =
+                authorize_with_grant(tx, actor, &input.id, TopicRole::Editor)?;
+            if expected_grant_id.is_some_and(|expected| expected != grant) {
+                return Err(TopicError::new(
+                    "TOPIC_CONFLICT",
+                    "主题权限已变化，请确认草稿。",
+                ));
+            }
             // 先核对权限，再重放同一请求。正文由匹配的请求提供，日志仅保存当时的元数据。
             let previous: Option<Option<String>> = tx.query_row(
                 "SELECT CASE WHEN topic_id=?2 AND actor_id=?3 AND request_hash=?4 THEN summary END
@@ -163,6 +197,7 @@ impl TopicAccess<'_> {
             } else {
                 advance(&mut summary, input.expected_revision)?;
                 let json = anchors::validate(&input.text, &input.anchors)?;
+                super::scope::check_save(tx, &input)?;
                 register_tasks(tx, &input.id, &json)?;
                 tx.execute(
                     "UPDATE topics SET revision=?2,text=?3,anchors=?4 WHERE id=?1",
@@ -189,6 +224,7 @@ impl TopicAccess<'_> {
             let (mut summary, role) = authorize(tx, actor, &input.id, TopicRole::Editor)?;
             if input.archived != summary.archived {
                 role.require(TopicRole::Owner)?;
+                super::scope::ensure_idle(tx, &input.id)?;
             }
             advance(&mut summary, input.expected_revision)?;
             validate_name(&input.name)?;
@@ -218,6 +254,7 @@ impl TopicAccess<'_> {
     pub fn delete_topic(&self, id: &str, expected_revision: u64) -> Result<()> {
         self.write_user(|tx, actor| {
             let (mut summary, _) = authorize(tx, actor, id, TopicRole::Owner)?;
+            super::scope::ensure_idle(tx, id)?;
             advance(&mut summary, expected_revision)?;
             tx.execute(
                 "UPDATE topics SET revision=?2,deleted=1,name='',icon=NULL,text='',anchors='[]'
@@ -228,12 +265,27 @@ impl TopicAccess<'_> {
                 "UPDATE topic_operations SET summary=NULL,request_hash=NULL WHERE topic_id=?1",
                 [id],
             )?;
+            tx.execute("DELETE FROM topic_members WHERE topic_id=?1", [id])?;
             record(tx, actor, &summary, "delete", None)
         })
     }
 }
 
-fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {
+pub(super) fn document(tx: &Transaction<'_>, summary: TopicSummary) -> Result<TopicDocument> {
+    let (text, json): (String, String) = tx.query_row(
+        "SELECT text,anchors FROM topics WHERE id=?1",
+        [&summary.id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let anchors = serde_json::from_str(&json).map_err(TopicError::storage)?;
+    Ok(TopicDocument {
+        summary,
+        text,
+        anchors,
+    })
+}
+
+pub(super) fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {
     Ok(TopicSummary {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -256,21 +308,32 @@ pub(super) fn authorize(
     id: &str,
     required: TopicRole,
 ) -> Result<(TopicSummary, TopicRole)> {
+    let (topic, role, _) = authorize_with_grant(tx, actor, id, required)?;
+    Ok((topic, role))
+}
+
+fn authorize_with_grant(
+    tx: &Transaction<'_>,
+    actor: &str,
+    id: &str,
+    required: TopicRole,
+) -> Result<(TopicSummary, TopicRole, String)> {
     validate_id(id)?;
-    let (topic, role): (TopicSummary, Option<String>) = tx
+    let (topic, role, grant): (TopicSummary, Option<String>, Option<String>) = tx
         .query_row(
             "SELECT t.id,t.name,t.icon,t.archived,t.revision,
-                    CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.role END
+                    CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.role END,
+                    CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.grant_id END
              FROM topics t LEFT JOIN topic_members m ON m.topic_id=t.id AND m.account_id=?2
              WHERE t.id=?1 AND t.deleted=0",
             params![id, actor],
-            |row| Ok((summary(row)?, row.get(5)?)),
+            |row| Ok((summary(row)?, row.get(5)?, row.get(6)?)),
         )
         .optional()?
         .ok_or_else(|| TopicError::new("TOPIC_NOT_FOUND", "主题不存在。"))?;
     let role = TopicRole::parse(role.as_deref())?;
     role.require(required)?;
-    Ok((topic, role))
+    Ok((topic, role, grant.ok_or_else(super::accounts::forbidden)?))
 }
 
 fn advance(summary: &mut TopicSummary, expected: u64) -> Result<()> {
@@ -302,7 +365,7 @@ fn register_tasks(tx: &Transaction<'_>, topic_id: &str, json: &str) -> Result<()
     Ok(())
 }
 
-fn record(
+pub(super) fn record(
     tx: &Transaction<'_>,
     actor: &str,
     summary: &TopicSummary,

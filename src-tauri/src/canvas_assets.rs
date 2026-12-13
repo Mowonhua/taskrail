@@ -204,7 +204,7 @@ fn extension(mime_type: &str) -> Result<&'static str, FileError> {
     }
 }
 
-fn validate_asset(asset: &CanvasAsset) -> Result<(), FileError> {
+pub(crate) fn validate_asset(asset: &CanvasAsset) -> Result<(), FileError> {
     let ext = extension(&asset.mime_type)?;
     let valid_id = asset.id.len() == 64
         && asset

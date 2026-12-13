@@ -190,29 +190,144 @@ fn membership_applies_to_both_sections_and_revocation_blocks_replay() {
 }
 
 #[test]
-fn replacing_topics_drops_memberships_and_keeps_live_sessions() {
+fn member_grant_fences_offline_writes_across_role_changes_and_reinvites() {
+    use TopicRole::*;
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir);
     let owner = repo.local();
-    let signed = register(&repo, "成员");
+    let signed = register(&repo, "编辑者");
+    let other = register(&repo, "旁观者");
+    let member = &signed.profile.id;
+    owner.create_topic(twins()).unwrap();
+    let set = |role| owner.set_member(TOPIC, member, role).unwrap();
+    let call = |action: &str, params| {
+        rpc::Rpc::parse(json!({"action":action,"params":params}))?
+            .execute(&repo, repo.session(&signed.session.token))
+    };
+    let read = || call("read_topic", json!({"id":TOPIC})).unwrap();
+    let write = |grant: &serde_json::Value| {
+        call(
+            "save_topic",
+            json!({"input":save(1, OP, "修改"),"expectedGrantId":grant}),
+        )
+    };
+    set(Some(Editor));
+    let first = read();
+    assert_eq!(first["role"], "editor");
+    assert_eq!(call("role", json!({"topic":TOPIC})).unwrap(), "editor");
+    assert!(!first["grantId"].as_str().unwrap().is_empty());
+    set(Some(Viewer));
+    denied(write(&first["grantId"]));
+    set(Some(Editor));
+    let second = read();
+    assert_ne!(first["grantId"], second["grantId"]);
+    assert_eq!(write(&first["grantId"]).unwrap_err().code, "TOPIC_CONFLICT");
+    set(None);
+    denied(write(&second["grantId"]));
+    set(Some(Editor));
+    let third = read();
+    assert_ne!(second["grantId"], third["grantId"]);
+    assert_eq!(
+        write(&second["grantId"]).unwrap_err().code,
+        "TOPIC_CONFLICT"
+    );
+    assert_eq!(read()["revision"], 1);
+    set(Some(Editor));
+    owner
+        .set_member(TOPIC, &other.profile.id, Some(Viewer))
+        .unwrap();
+    assert_eq!(read(), third);
+    let reopened = open(&dir);
+    let reader = reopened.session(&signed.session.token);
+    assert_eq!(
+        reader.read_with_grant(TOPIC).unwrap().grant_id,
+        third["grantId"]
+    );
+    let saved = write(&third["grantId"]).unwrap();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(write(&third["grantId"]).unwrap(), saved);
+    assert_eq!(read()["revision"], 2);
+}
+
+#[test]
+fn local_restore_keeps_current_roles_and_other_owners_and_rejects_stale_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = backup::open(dir.path().into(), Arc::new(std::sync::Mutex::new(()))).unwrap();
+    let repo = &store.repo;
+    let owner = repo.local();
+    let signed = register(repo, "成员");
     let user = repo.session(&signed.session.token);
+    let member = &signed.profile.id;
     owner.create_topic(twins()).unwrap();
     owner
-        .set_member(TOPIC, &signed.profile.id, Some(TopicRole::Editor))
+        .set_member(TOPIC, member, Some(TopicRole::Editor))
         .unwrap();
-    user.read_topic(TOPIC).unwrap();
-    repo.write(|tx| {
-        tx.pragma_update(None, "defer_foreign_keys", true)?;
-        tx.execute_batch(
-            "CREATE TEMP TABLE restored AS SELECT * FROM topics;
-             DELETE FROM topics;
-             INSERT INTO topics SELECT * FROM restored;",
-        )?;
-        assert!(!tx.prepare("PRAGMA main.foreign_key_check")?.exists([])?);
-        Ok(())
+    user.create_topic(CreateTopic {
+        id: OTHER.into(),
+        text: "私人内容".into(),
+        anchors: vec![],
+        ..twins()
     })
     .unwrap();
-    assert_eq!(user.profile().unwrap(), signed.profile);
+    user.set_member(OTHER, LOCAL_ACTOR, Some(TopicRole::Viewer))
+        .unwrap();
+    let first = store.manual().unwrap();
+    let bytes = std::fs::read(
+        dir.path()
+            .join(format!("topics/backups/{}.sqlite3", first.id)),
+    )
+    .unwrap();
+    let raw = String::from_utf8_lossy(&bytes);
+    for secret in [
+        "私人内容",
+        OTHER,
+        "argon2",
+        "account_tokens",
+        &signed.session.token,
+    ] {
+        assert!(!raw.contains(secret));
+    }
+
+    let mut private = save(1, OP, "保留更新");
+    private.id = OTHER.into();
+    user.save_topic(private).unwrap();
+    owner
+        .set_member(TOPIC, member, Some(TopicRole::Viewer))
+        .unwrap();
+    owner.save_topic(save(1, NEXT, "新正文")).unwrap();
+    let extra = uuid::Uuid::new_v4().to_string();
+    owner
+        .create_topic(CreateTopic {
+            id: extra.clone(),
+            text: String::new(),
+            anchors: vec![],
+            ..twins()
+        })
+        .unwrap();
+    owner
+        .set_member(&extra, member, Some(TopicRole::Viewer))
+        .unwrap();
+    let second = store.manual().unwrap();
+    store.restore(&first.id).unwrap();
+    assert_eq!(user.role(TOPIC).unwrap(), TopicRole::Viewer);
+    assert_eq!(owner.role(OTHER).unwrap(), TopicRole::Viewer);
+    assert_eq!(user.read_topic(OTHER).unwrap().text, "保留更新");
+    assert_eq!(user.read_topic(TOPIC).unwrap().summary.revision, 3);
+    assert!(owner.read_topic(&extra).is_err());
+    for stale in [1, 2] {
+        let edit = save(stale, &uuid::Uuid::new_v4().to_string(), "旧客户端");
+        assert_eq!(owner.save_topic(edit).unwrap_err().code, "TOPIC_CONFLICT");
+    }
+    owner.set_member(TOPIC, member, None).unwrap();
+    store.restore(&second.id).unwrap();
+    denied(user.read_topic(TOPIC));
+    denied(user.read_topic(&extra));
+    assert_eq!(owner.read_topic(&extra).unwrap().summary.revision, 3);
+    owner
+        .set_member(TOPIC, member, Some(TopicRole::Viewer))
+        .unwrap();
+    owner.delete_topic(TOPIC, 4).unwrap();
+    store.restore(&first.id).unwrap();
     denied(user.read_topic(TOPIC));
     assert_eq!(owner.members(TOPIC).unwrap().len(), 1);
 }
@@ -239,6 +354,14 @@ fn agent_grants_are_independent_of_membership_and_of_each_other() {
         can_manage: false,
         can_use: true,
     };
+    assert_eq!(
+        owner.agents().unwrap()[0].rights,
+        AgentRights {
+            can_manage: true,
+            can_use: true
+        }
+    );
+    owner.set_agent_rights(id, LOCAL_ACTOR, manage).unwrap();
     assert_eq!(owner.agents().unwrap()[0].rights, manage);
     assert!(owner.set_agent_rights(id, LOCAL_ACTOR, use_only).is_err());
     assert!(owner.set_agent_rights(id, id, manage).is_err());

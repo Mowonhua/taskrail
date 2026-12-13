@@ -2,16 +2,14 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
-use super::{anchors, validate_id, Result, TaskAnchor, TopicError, TopicRepository};
-use crate::{
-    canvas_assets::{self, CanvasAsset},
-    storage,
-};
+use super::{anchors, assets, validate_id, Result, TaskAnchor, TopicError, TopicRepository};
+use crate::{canvas_assets, storage};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -30,6 +28,7 @@ const TABLES: &[&str] = &[
     "topic_operations",
     "comments",
     "topic_comments",
+    "topic_comment_likes",
     "delegations",
     "topic_delegations",
     "delegation_events",
@@ -38,7 +37,7 @@ const TABLES: &[&str] = &[
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Backup {
-    id: String,
+    pub(super) id: String,
     created_at: u64,
     size: u64,
     automatic: bool,
@@ -127,7 +126,6 @@ impl LocalStore {
         &self,
         operation: impl FnOnce(&TopicRepository) -> Result<T>,
     ) -> Result<T> {
-        // 恢复会回退版本号，期间到达的旧保存请求不能排队到恢复后执行。
         let _writer = self
             .writers
             .try_read()
@@ -232,14 +230,19 @@ impl LocalStore {
             let tx = conn.transaction()?;
             // 第一次读取固定 WAL 视图。新附件先于正文发布且不可变，可以在事务后半段逐张读。
             let tables = tables(&tx, "main")?;
-            for table in tables {
+            tx.execute_batch(
+                "CREATE TABLE snapshot.topics AS SELECT * FROM main.topics WHERE owner_id='local'",
+            )?;
+            for table in &tables[1..] {
                 tx.execute_batch(&format!(
-                    "CREATE TABLE snapshot.{table} AS SELECT * FROM main.{table}"
+                    "CREATE TABLE snapshot.{table} AS SELECT * FROM main.{table}
+                     WHERE topic_id IN (SELECT id FROM snapshot.topics)"
                 ))?;
             }
             tx.execute_batch(
                 "CREATE TABLE snapshot.metadata(version INTEGER, settings TEXT);
-                 CREATE TABLE snapshot.images(id TEXT, mime TEXT, bytes BLOB);",
+                 CREATE TABLE snapshot.images(id TEXT, mime TEXT, bytes BLOB);
+                 CREATE TABLE snapshot.image_topics(topic_id TEXT, asset_id TEXT);",
             )?;
             let preferences = settings::project(self.config()?.as_ref())?;
             tx.execute(
@@ -274,32 +277,34 @@ impl LocalStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         }
+        let mut topics = conn.prepare(
+            "SELECT id,text FROM snapshot.topics WHERE deleted=0 AND instr(text,'canvas')>0",
+        )?;
+        let mut uploaded = conn
+            .prepare("SELECT 1 FROM main.topic_asset_uploads WHERE topic_id=?1 AND asset_id=?2")?;
         let mut insert = conn.prepare("INSERT INTO snapshot.images VALUES(?1, ?2, ?3)")?;
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some((id, extension)) = name.to_str().and_then(|s| s.split_once('.')) else {
-                continue;
-            };
-            if !is_digest(id) {
-                continue;
+        let mut link = conn.prepare("INSERT INTO snapshot.image_topics VALUES(?1, ?2)")?;
+        let mut copied = HashSet::new();
+        let mut rows = topics.query([])?;
+        while let Some(row) = rows.next()? {
+            let topic: String = row.get(0)?;
+            let mut linked = HashSet::new();
+            for asset in assets::referenced_assets(&row.get::<_, String>(1)?) {
+                if !linked.insert(asset.id.clone()) || !uploaded.exists([&topic, &asset.id])? {
+                    continue;
+                }
+                if !copied.contains(&asset.id) {
+                    let bytes = match canvas_assets::read(&document, &asset) {
+                        Ok(bytes) => bytes,
+                        // 丢失的图片不妨碍创建恢复前的安全副本，现存文件损坏仍须报错。
+                        Err(error) if error.code == "FILE_NOT_FOUND" => continue,
+                        Err(error) => return Err(TopicError::storage(error.message)),
+                    };
+                    insert.execute(rusqlite::params![asset.id, asset.mime_type, bytes])?;
+                    copied.insert(asset.id.clone());
+                }
+                link.execute([&topic, &asset.id])?;
             }
-            let mime = match extension {
-                "png" => "image/png",
-                "jpg" => "image/jpeg",
-                "webp" => "image/webp",
-                _ => continue,
-            };
-            let asset = CanvasAsset {
-                id: id.into(),
-                path: format!(".assets/{id}.{extension}"),
-                mime_type: mime.into(),
-                size: entry.metadata()?.len() as usize,
-                created: 0.0,
-            };
-            let bytes = canvas_assets::read(&document, &asset)
-                .map_err(|e| TopicError::storage(e.message))?;
-            insert.execute(rusqlite::params![id, mime, bytes])?;
         }
         Ok(())
     }
@@ -322,10 +327,11 @@ impl LocalStore {
         let _files = self.file_gate.lock().map_err(TopicError::storage)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active_tables = tables(&tx, "main")?;
-        if active_tables != tables(&tx, "snapshot")? {
+        let snapshot_tables = tables(&tx, "snapshot")?;
+        if active_tables != snapshot_tables && snapshot_tables != TABLES[..3] {
             return Err(invalid());
         }
-        for table in &active_tables {
+        for table in &snapshot_tables {
             let compatible: bool = tx.query_row(
                 "SELECT (SELECT json_group_array(name) FROM pragma_table_info(?1, 'main')) =
                         (SELECT json_group_array(name) FROM pragma_table_info(?1, 'snapshot'))",
@@ -341,14 +347,7 @@ impl LocalStore {
         // 持有活跃库写锁期间，另一个连接仍能从 WAL 读取最后一次提交的完整状态。
         self.create(false, now())?;
         tx.pragma_update(None, "defer_foreign_keys", true)?;
-        for table in active_tables.iter().rev() {
-            tx.execute_batch(&format!("DELETE FROM main.{table}"))?;
-        }
-        for table in active_tables {
-            tx.execute_batch(&format!(
-                "INSERT INTO main.{table} SELECT * FROM snapshot.{table}"
-            ))?;
-        }
+        restore_topics(&tx, &active_tables[1..], &snapshot_tables[1..])?;
         if tx.prepare("PRAGMA main.foreign_key_check")?.exists([])? {
             return Err(invalid());
         }
@@ -380,8 +379,96 @@ impl LocalStore {
             canvas_assets::put(&document, bytes, &mime)
                 .map_err(|e| TopicError::storage(e.message))?;
         }
+        // 旧快照没有逐主题上传凭证，保留活跃库原有授权。新凭证必须有同一快照的实物图片。
+        if conn
+            .prepare(
+                "SELECT 1 FROM snapshot.sqlite_schema WHERE type='table' AND name='image_topics'",
+            )?
+            .exists([])?
+        {
+            conn.execute_batch(
+                "INSERT OR IGNORE INTO main.topic_asset_uploads(topic_id,asset_id)
+                 SELECT l.topic_id,l.asset_id FROM snapshot.image_topics l
+                 JOIN snapshot.topics t ON t.id=l.topic_id
+                 JOIN snapshot.images i ON i.id=l.asset_id
+                 WHERE t.owner_id='local' AND t.deleted=0",
+            )?;
+        }
         Ok(())
     }
+}
+
+fn restore_topics(conn: &Connection, children: &[&str], snapshot: &[&str]) -> Result<()> {
+    // 旧备份可能包含其他所有者的数据，恢复时也按所有者筛选。
+    if conn
+        .prepare(
+            "SELECT 1 FROM snapshot.topics s JOIN main.topics t USING(id)
+         WHERE s.owner_id='local' AND t.owner_id<>'local'",
+        )?
+        .exists([])?
+    {
+        return Err(invalid());
+    }
+    conn.execute(
+        "DELETE FROM topic_inbox WHERE topic_id IN
+        (SELECT id FROM main.topics WHERE owner_id='local')",
+        [],
+    )?;
+    for table in children.iter().rev() {
+        if *table == "topic_task_ids" {
+            continue;
+        }
+        conn.execute_batch(&format!(
+            "DELETE FROM main.{table}
+             WHERE topic_id IN (SELECT id FROM main.topics WHERE owner_id='local')"
+        ))?;
+    }
+    // 保留仍存在的主题行及其当前成员。删除的主题保留版本和标识，避免旧请求再次生效。
+    conn.execute_batch(
+        "DELETE FROM main.topic_members WHERE topic_id IN (
+            SELECT id FROM main.topics WHERE owner_id='local' AND
+              (deleted=1 OR id NOT IN (SELECT id FROM snapshot.topics WHERE owner_id='local' AND deleted=0))
+         );
+         UPDATE main.topics SET deleted=1, revision=revision+1, name='', icon=NULL, text='', anchors='[]'
+         WHERE owner_id='local' AND id NOT IN (SELECT id FROM snapshot.topics WHERE owner_id='local');
+         INSERT INTO main.topics(id,owner_id,name,icon,archived,revision,text,anchors,deleted)
+         SELECT id,owner_id,name,icon,archived,revision+1,text,anchors,deleted
+         FROM snapshot.topics WHERE owner_id='local'
+         ON CONFLICT(id) DO UPDATE SET
+             revision=max(topics.revision+1,excluded.revision), name=excluded.name,
+             icon=excluded.icon, archived=excluded.archived, text=excluded.text,
+             anchors=excluded.anchors, deleted=excluded.deleted;",
+    )?;
+    // 备份后移除的待办仍归原主题所有，后续恢复安全副本时不能指向别的主题。
+    conn.execute_batch(
+        "INSERT INTO main.topic_task_ids(id,topic_id)
+         SELECT id,topic_id FROM snapshot.topic_task_ids
+         WHERE topic_id IN (SELECT id FROM snapshot.topics WHERE owner_id='local')
+         EXCEPT SELECT id,topic_id FROM main.topic_task_ids;",
+    )?;
+    for table in snapshot {
+        if *table == "topic_task_ids" {
+            continue;
+        }
+        conn.execute_batch(&format!(
+            "INSERT INTO main.{table} SELECT * FROM snapshot.{table}
+             WHERE topic_id IN (SELECT id FROM snapshot.topics WHERE owner_id='local')"
+        ))?;
+    }
+    conn.execute_batch(
+        "INSERT INTO delegation_events(topic_id,assignment_id,actor,state,created_at,reason)
+         SELECT topic_id,id,'local','force_ended',unixepoch()*1000,'备份恢复，未确认停止'
+         FROM topic_delegations WHERE state IN ('pending','running','cancelling','delivered')
+           AND topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');
+         UPDATE topic_delegations SET state='force_ended', fence=fence+1, updated_at=unixepoch()*1000
+         WHERE state IN ('pending','running','cancelling','delivered')
+           AND topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');
+         UPDATE main.topic_operations SET summary=NULL, request_hash=NULL
+         WHERE topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');
+         INSERT INTO main.topic_operations(topic_id,revision,actor_id,kind)
+         SELECT id,revision,owner_id,'restore' FROM main.topics WHERE owner_id='local';",
+    )?;
+    Ok(())
 }
 
 fn save_config(path: &Path, value: Option<&Value>) -> Result<()> {

@@ -5,7 +5,7 @@ use argon2::{
 };
 use rand::rngs::OsRng;
 use rusqlite::{params, OptionalExtension, Row, Transaction};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use uuid::Uuid;
@@ -14,14 +14,15 @@ const SESSION_SECONDS: i64 = 30 * 24 * 3600;
 const INVITE_SECONDS: i64 = 24 * 3600;
 const PAIR_SECONDS: i64 = 300;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccountKind {
     User,
     Agent,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     pub id: String,
     pub kind: AccountKind,
@@ -29,20 +30,20 @@ pub struct Profile {
     pub avatar: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct SignedIn {
     pub profile: Profile,
     pub session: Credential,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Credential {
     pub token: String,
     #[serde(flatten)]
     pub info: CredentialInfo,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CredentialInfo {
     pub id: String,
     pub purpose: String,
@@ -50,7 +51,7 @@ pub struct CredentialInfo {
 }
 
 pub struct TopicAccess<'a> {
-    repo: &'a TopicRepository,
+    pub(super) repo: &'a TopicRepository,
     source: Source<'a>,
 }
 
@@ -59,7 +60,7 @@ enum Source<'a> {
     Session(&'a str),
 }
 
-fn unauthorized() -> TopicError {
+pub(super) fn unauthorized() -> TopicError {
     TopicError::new("UNAUTHORIZED", "请重新登录。")
 }
 
@@ -368,6 +369,13 @@ impl TopicRepository {
 }
 
 impl TopicAccess<'_> {
+    pub(super) fn session_hash(&self) -> Option<[u8; 32]> {
+        match self.source {
+            Source::Trusted(_) => None,
+            Source::Session(token) => Some(token_hash(token)),
+        }
+    }
+
     pub(super) fn identity(&self, tx: &Transaction<'_>) -> Result<(String, AccountKind)> {
         match self.source {
             Source::Trusted(actor) => {

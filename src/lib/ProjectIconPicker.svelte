@@ -229,7 +229,7 @@
 </script>
 
 <div class="project-icon-picker">
-  <h2 id="dialog-title">{$t('项目图标')}</h2>
+  <h2 id="dialog-title">{$t('主题图标')}</h2>
   <div class="icon-picker-current">
     <ProjectIcon {icon} large/>
     <span class="icon-picker-project" title={projectName}>{projectName}</span>

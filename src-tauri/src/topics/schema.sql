@@ -59,9 +59,22 @@ CREATE TABLE IF NOT EXISTS topic_members (
     topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
     account_id TEXT NOT NULL REFERENCES accounts(id),
     role TEXT NOT NULL CHECK (role IN ('viewer', 'commenter', 'editor')),
+    grant_id TEXT NOT NULL,
     PRIMARY KEY (topic_id, account_id)
 );
 CREATE INDEX IF NOT EXISTS members_account ON topic_members(account_id, topic_id);
+
+CREATE TABLE IF NOT EXISTS topic_activity (
+    topic_id TEXT PRIMARY KEY NOT NULL REFERENCES topics(id),
+    version INTEGER NOT NULL
+);
+
+-- 同一目录的文件按摘要去重，只有向该主题实际上传过的图片才可被正文引用后下载。
+CREATE TABLE IF NOT EXISTS topic_asset_uploads (
+    topic_id TEXT NOT NULL REFERENCES topics(id),
+    asset_id TEXT NOT NULL,
+    PRIMARY KEY (topic_id, asset_id)
+);
 
 CREATE TABLE IF NOT EXISTS agent_grants (
     agent_id TEXT NOT NULL REFERENCES accounts(id),

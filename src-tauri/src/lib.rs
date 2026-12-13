@@ -1,5 +1,11 @@
 //! 文件职责：连接桌面命令与文件基础设施。
 //! 定义范围：Tauri 启动入口和平台命令适配。
+#[cfg(not(target_os = "android"))]
+pub mod agent_cli;
+#[cfg(not(target_os = "android"))]
+pub mod agent_mcp;
+#[cfg(not(target_os = "android"))]
+mod agent_tools;
 mod canvas_assets;
 #[cfg(not(target_os = "android"))]
 mod desktop_update;
@@ -8,7 +14,6 @@ mod recovery;
 #[cfg(target_os = "windows")]
 mod single_instance;
 mod storage;
-mod sync;
 mod system_fonts;
 pub mod topics;
 mod window_material;
@@ -346,7 +351,22 @@ pub fn run() {
     // 互斥锁已先于 Tauri 初始化获取，并保持到事件循环退出。
     let builder = tauri::Builder::default().setup(move |app| {
         let gate = app.state::<FileState>().gate.clone();
-        app.manage(topics::backup::open(app.path().app_data_dir()?, gate));
+        let root = app.path().app_data_dir()?;
+        let service = topics::server::ServiceState::default();
+        let store = tauri::async_runtime::block_on(async {
+            let store =
+                tauri::async_runtime::spawn_blocking(move || topics::backup::open(root, gate))
+                    .await?;
+            #[cfg(target_os = "windows")]
+            if let Ok(store) = &store {
+                if let Err(error) = service.lock().await.start(store.clone(), false).await {
+                    eprintln!("主题回环服务启动失败：{}", error.message);
+                }
+            }
+            Ok::<_, tauri::Error>(store)
+        })?;
+        app.manage(store);
+        app.manage(service);
         #[cfg(target_os = "windows")]
         single_instance::mark_window(app, &window_key)?;
         // 窗口此时尚未显示，恢复上次几何不会露出移动过程。
@@ -367,8 +387,14 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_fs::init())
         .manage(FileState::default())
-        .manage(sync::SyncState::default())
+        .manage(topics::client::vault::PendingSessions::default())
         .invoke_handler(tauri::generate_handler![
+            topics::client::topic_rpc,
+            topics::client::vault::read_topic_connections,
+            topics::client::vault::write_topic_connections,
+            topics::server::topic_service_info,
+            topics::server::start_topic_service,
+            topics::server::stop_topic_service,
             topics::commands::list_topics,
             topics::commands::read_topic,
             topics::commands::create_topic,
@@ -396,10 +422,6 @@ pub fn run() {
             delete_managed_file,
             watch_file,
             unwatch_file,
-            sync::sync_status, sync::sync_offer, sync::sync_pair, sync::sync_approve,
-            sync::sync_unpair, sync::sync_address, sync::sync_exchange, sync::sync_respond,
-            sync::sync_probe, sync::sync_notify, sync::sync_disconnect,
-            sync::sync_load_state, sync::sync_save_state,
             #[cfg(not(target_os = "android"))] desktop_update::desktop_update_check,
             #[cfg(not(target_os = "android"))] desktop_update::desktop_update_download,
             #[cfg(not(target_os = "android"))] desktop_update::desktop_update_install,
