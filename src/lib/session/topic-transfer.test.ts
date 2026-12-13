@@ -97,6 +97,29 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     }
   });
 
+  it('重复复制与回迁均重建待办身份，保留父子层级、归档和原件', async () => {
+    const dbName = crypto.randomUUID();
+    const topics = new BrowserTopicPort({ dbName });
+    dbNames.push(dbName);
+    openPorts.push(topics);
+    const assets = createCanvasAssetPort(false);
+    const text = '- [ ] 父任务\n  - [ ] 子任务\n\n# 归档\n\n- [x] 已完成';
+    const anchors = [...getTaskAnchors(createStandaloneTopicState(text))];
+    const original = await topics.create({ id: crypto.randomUUID(), text, name: '原件', icon: 'emoji:📝', anchors });
+    const copy = (doc: typeof original) => migrateTopicCopy(doc, assets, topics, assets, 'topics', crypto.randomUUID());
+    const first = await copy(original);
+    const second = await copy(original);
+    const returned = await copy(first);
+    const all = [original, first, second, returned];
+    const ids = all.flatMap(doc => doc.anchors.map(anchor => anchor.id));
+    expect(new Set(ids).size).toBe(12);
+    for (const doc of all) {
+      expect(doc).toMatchObject({ text, name: original.name, icon: original.icon });
+      expect(doc.anchors.map(anchor => anchor.parentId)).toEqual([null, doc.anchors[0].id, null]);
+    }
+    expect(await topics.read(original.id)).toEqual(original);
+  });
+
   it('跨服务迁移先上传图片再发布正文，按目标主题读回校验，上传失败保留原件', async () => {
     const dbName = crypto.randomUUID();
     const target = new BrowserTopicPort({ dbName });
@@ -110,8 +133,9 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     const json = serializeCanvasDocument({
       version: 1, id: 'board', title: '画布', elements: [], files: { image: asset },
     });
-    const text = ['```canvas', json, '```'].join('\n');
-    const doc = { id: sourceId, text, name: '原件', anchors: [], revision: 1, archived: false };
+    const text = ['- [ ] 待办', '', '```canvas', json, '```'].join('\n');
+    const anchors = [...getTaskAnchors(createStandaloneTopicState(text))];
+    const doc = { id: sourceId, text, name: '原件', anchors, revision: 1, archived: true };
     const id = crypto.randomUUID();
     const chunks: string[] = [];
     const remote = topicAssets({ async rpc<T>(action: string, params: Record<string, unknown>) {
@@ -128,6 +152,8 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     } }, id, topicResourcePath('topics', id));
     const copy = await migrateTopicCopy(doc, assets, target, remote, 'topics', id);
     expect(copy.text).toBe(text);
+    expect(copy.archived).toBe(true);
+    expect(copy.anchors[0].id).not.toBe(anchors[0].id);
     expect(chunks).toHaveLength(1);
     await expect(migrateTopicCopy(doc, assets, target, remote, 'topics', crypto.randomUUID())).rejects.toMatchObject({ code: 'TOPIC_FORBIDDEN' });
     expect(await target.list()).toHaveLength(1);

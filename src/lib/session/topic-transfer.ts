@@ -230,17 +230,18 @@ export async function importMarkdownTopic(options: ImportMarkdownTopicOptions): 
     text,
     anchors,
   });
-  if (options.archived) {
-    const archivedSummary = await options.topics.update({
-      id: created.id,
-      expectedRevision: created.revision,
-      name: created.name,
-      icon: created.icon ?? null,
-      archived: true,
-    });
-    return { ...archivedSummary, text: created.text, anchors: created.anchors };
-  }
-  return created;
+  return options.archived ? archiveImportedTopic(options.topics, created) : created;
+}
+
+export async function archiveImportedTopic(topics: TopicPort, created: TopicDocument): Promise<TopicDocument> {
+  const summary = await topics.update({
+    id: created.id,
+    expectedRevision: created.revision,
+    name: created.name,
+    icon: created.icon ?? null,
+    archived: true,
+  });
+  return { ...created, ...summary };
 }
 
 export interface ImportZipTopicOptions {

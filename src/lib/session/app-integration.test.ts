@@ -2677,7 +2677,7 @@ describe('主界面多服务接线', () => {
     expect(documentInput().textContent).not.toContain('远端');
   });
 
-  it('主动选择迁移目标后才复制正文和任务身份，保留本机原件', async () => {
+  it('主动选择迁移目标后才复制正文并分配新任务身份，保留本机原件', async () => {
     await connect();
     const original = await topicStore.read(firstTopic.id);
     button('更多操作').click(); await tick();
@@ -2689,7 +2689,10 @@ describe('主界面多服务接线', () => {
     button('迁移主题').click();
     await vi.waitFor(async () => expect(await remote.list()).toHaveLength(2));
     const created = (await remote.list()).find(item => item.id !== firstTopic.id)!;
-    expect(await remote.read(created.id)).toMatchObject({ text: original.text, anchors: original.anchors });
+    const copy = await remote.read(created.id);
+    expect(copy.text).toBe(original.text);
+    expect(copy.anchors).toHaveLength(1);
+    expect(copy.anchors[0].id).not.toBe(original.anchors[0].id);
     expect(await topicStore.read(firstTopic.id)).toEqual(original);
     expect(requests.filter(name => name === 'create_topic')).toHaveLength(1);
   });
