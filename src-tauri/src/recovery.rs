@@ -14,6 +14,9 @@ pub struct RecoveryDraft {
     pub text: String,
     pub base_revision: String,
     pub saved_at: u64,
+    // 草稿保留编辑器的身份快照，正文尚未完成时不执行主题提交校验。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchors: Option<Vec<crate::topics::TaskAnchor>>,
 }
 
 /// 函数职责：验证恢复数据的类型、字段边界和所属文档。
@@ -152,6 +155,7 @@ mod tests {
             text: "尚未保存\n".into(),
             base_revision: "baseline".into(),
             saved_at: 123,
+            anchors: None,
         }
     }
     fn backups(directory: &Path) -> Vec<std::path::PathBuf> {
@@ -165,6 +169,29 @@ mod tests {
                     .contains(".corrupt-")
             })
             .collect()
+    }
+    #[test]
+    fn recovery_preserves_editor_anchors_and_accepts_legacy_drafts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("draft.json");
+        let mut value = serde_json::to_value(draft()).unwrap();
+        assert!(value.get("anchors").is_none());
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(load(&path, &draft().path).unwrap(), Some(draft()));
+        for anchors in [
+            serde_json::json!([{
+                "id": "0deb9d15-8453-49d6-8168-3f16ea3c27fc",
+                "from": 0, "marker": 2, "to": 5, "parentId": null
+            }]),
+            serde_json::json!([]),
+        ] {
+            value["text"] = serde_json::json!("- [ ]");
+            value["anchors"] = anchors;
+            let draft = validate(value.clone(), &draft().path).unwrap();
+            save(&path, &draft).unwrap();
+            let restored = load(&path, &draft.path).unwrap().unwrap();
+            assert_eq!(serde_json::to_value(restored).unwrap(), value);
+        }
     }
     #[test]
     fn invalid_json_is_backed_up_verbatim_before_new_draft_and_clear() {
@@ -189,6 +216,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("draft.json");
         let cases = [
+            serde_json::json!({"path": "D:/测试清单.md", "text": "草稿", "baseRevision": "base", "savedAt": 1, "anchors": [{}]}),
             serde_json::json!({"path": "D:/测试清单.md", "text": 7, "baseRevision": "base", "savedAt": 1}),
             serde_json::json!({"path": "D:/测试清单.md", "text": "text", "baseRevision": "", "savedAt": 1}),
             serde_json::json!({"path": "D:/测试清单.md", "text": "text", "baseRevision": "base", "savedAt": -1}),

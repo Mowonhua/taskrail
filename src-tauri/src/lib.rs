@@ -418,7 +418,7 @@ mod tests {
         let path = root.join("owned.md"); let external = directory.path().join("original.md");
         let draft = directory.path().join("recovery.json");
         storage::create(&path, "副本").unwrap(); storage::create(&external, "原文").unwrap();
-        recovery::save(&draft, &recovery::RecoveryDraft { path: path.to_string_lossy().into_owned(), text: "副本".into(), base_revision: "base".into(), saved_at: 1 }).unwrap();
+        recovery::save(&draft, &recovery::RecoveryDraft { path: path.to_string_lossy().into_owned(), text: "副本".into(), base_revision: "base".into(), saved_at: 1, anchors: None }).unwrap();
         assert!(delete_managed_document(&external, &root, &draft).is_err());
         assert!(draft.exists()); assert_eq!(storage::read(&external).unwrap().text, "原文");
         delete_managed_document(&path, &root, &draft).unwrap();
