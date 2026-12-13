@@ -27,3 +27,38 @@ CREATE TABLE IF NOT EXISTS topic_operations (
     summary TEXT,
     PRIMARY KEY (topic_id, revision)
 );
+
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('user', 'agent')),
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    avatar TEXT,
+    service_owner INTEGER NOT NULL DEFAULT 0 CHECK (service_owner IN (0, 1)),
+    CHECK (kind = 'user' OR service_owner = 0),
+    CHECK (id <> 'local' OR service_owner = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(service_owner) WHERE service_owner = 1;
+
+CREATE TABLE IF NOT EXISTS account_passwords (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id),
+    password_hash TEXT NOT NULL,
+    CHECK (account_id <> 'local')
+);
+
+CREATE TABLE IF NOT EXISTS account_tokens (
+    id TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    purpose TEXT NOT NULL CHECK (purpose IN ('session', 'invite', 'pair')),
+    token_hash BLOB UNIQUE NOT NULL,
+    expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tokens_account ON account_tokens(account_id);
+CREATE INDEX IF NOT EXISTS tokens_expiry ON account_tokens(expires);
+
+CREATE TABLE IF NOT EXISTS topic_members (
+    topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    role TEXT NOT NULL CHECK (role IN ('viewer', 'commenter', 'editor')),
+    PRIMARY KEY (topic_id, account_id)
+);
+CREATE INDEX IF NOT EXISTS members_account ON topic_members(account_id, topic_id);

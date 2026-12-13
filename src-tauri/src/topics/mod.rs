@@ -1,9 +1,13 @@
+mod accounts;
 mod anchors;
 pub(crate) mod commands;
+mod members;
 mod repository;
 #[cfg(test)]
 mod tests;
 
+pub use accounts::{AccountKind, Credential, CredentialInfo, Profile, SignedIn, TopicAccess};
+pub use members::{Member, TopicRole};
 pub use repository::TopicRepository;
 use serde::{Deserialize, Serialize};
 
