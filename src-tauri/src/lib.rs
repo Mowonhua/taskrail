@@ -10,6 +10,7 @@ mod single_instance;
 mod storage;
 mod sync;
 mod system_fonts;
+pub mod topics;
 mod window_material;
 #[cfg(not(target_os = "android"))]
 mod window_state;
@@ -344,6 +345,8 @@ pub fn run() {
     let window_key = _instance.window_key();
     // 互斥锁已先于 Tauri 初始化获取，并保持到事件循环退出。
     let builder = tauri::Builder::default().setup(move |app| {
+        let database = app.path().app_data_dir()?.join("topics").join("local.sqlite3");
+        app.manage(topics::TopicRepository::open(database));
         #[cfg(target_os = "windows")]
         single_instance::mark_window(app, &window_key)?;
         // 窗口此时尚未显示，恢复上次几何不会露出移动过程。
@@ -366,6 +369,12 @@ pub fn run() {
         .manage(FileState::default())
         .manage(sync::SyncState::default())
         .invoke_handler(tauri::generate_handler![
+            topics::commands::list_topics,
+            topics::commands::read_topic,
+            topics::commands::create_topic,
+            topics::commands::save_topic,
+            topics::commands::update_topic,
+            topics::commands::delete_topic,
             read_file,
             canonical_file_path,
             open_external_link,
