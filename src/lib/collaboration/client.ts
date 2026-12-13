@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { normalizeServiceUrl, validateCertificate } from './connections';
 import { translate } from '../i18n';
 import { normalizeTopicError, TopicError } from '../topics/errors';
+import type { GrantedSave, LiveDocument } from '../live/protocol';
 import type {
   CreateTopicInput,
   SaveTopicInput,
@@ -183,8 +184,8 @@ export class RemoteTopicPort implements TopicPort {
     return rpc<TopicSummary[]>('list_topics', {}, this.remote);
   }
 
-  read(id: string): Promise<TopicDocument> {
-    return rpc<TopicDocument>('read_topic', { id }, this.remote);
+  read(id: string): Promise<LiveDocument> {
+    return rpc<LiveDocument>('read_topic', { id }, this.remote);
   }
 
   create(input: CreateTopicInput): Promise<TopicDocument> {
@@ -198,8 +199,9 @@ export class RemoteTopicPort implements TopicPort {
     return rpc<TopicDocument>('create_topic', { input: payload }, this.remote);
   }
 
-  save(input: SaveTopicInput): Promise<TopicDocument> {
+  save(input: SaveTopicInput | GrantedSave): Promise<TopicDocument> {
     return rpc<TopicDocument>('save_topic', {
+      ...('expectedGrantId' in input ? { expectedGrantId: input.expectedGrantId } : {}),
       input: {
         id: input.id,
         expectedRevision: input.expectedRevision,

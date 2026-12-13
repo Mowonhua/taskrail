@@ -1,21 +1,24 @@
-import type { SaveTopicInput, TopicDocument, TopicSummary } from '../topics/types';
-import type { LiveRole } from './protocol';
+import type { TopicDocument, TopicSummary } from '../topics/types';
+import type { GrantedSave, LiveRole } from './protocol';
 
 export interface Draft {
   local: TopicDocument;
+  grantId?: string;
   origin?: TopicDocument;
   request?: { operationId: string; digest: string };
   operationId: string;
-  sent?: { input: SaveTopicInput; local: TopicDocument };
+  sent?: { input: GrantedSave; local: TopicDocument };
   blocked?: boolean;
 }
 
 export interface Entry {
   id: string;
   remote?: TopicDocument;
+  grantId?: string;
   role?: LiveRole;
   draft?: Draft;
   previous?: TopicDocument;
+  previousGrantId?: string;
 }
 
 export interface Receipt {

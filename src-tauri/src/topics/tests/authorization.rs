@@ -190,6 +190,66 @@ fn membership_applies_to_both_sections_and_revocation_blocks_replay() {
 }
 
 #[test]
+fn member_grant_fences_offline_writes_across_role_changes_and_reinvites() {
+    use TopicRole::*;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let owner = repo.local();
+    let signed = register(&repo, "编辑者");
+    let other = register(&repo, "旁观者");
+    let member = &signed.profile.id;
+    owner.create_topic(twins()).unwrap();
+    let set = |role| owner.set_member(TOPIC, member, role).unwrap();
+    let call = |action: &str, params| {
+        rpc::Rpc::parse(json!({"action":action,"params":params}))?
+            .execute(&repo, repo.session(&signed.session.token))
+    };
+    let read = || call("read_topic", json!({"id":TOPIC})).unwrap();
+    let write = |grant: &serde_json::Value| {
+        call(
+            "save_topic",
+            json!({"input":save(1, OP, "修改"),"expectedGrantId":grant}),
+        )
+    };
+    set(Some(Editor));
+    let first = read();
+    assert_eq!(first["role"], "editor");
+    assert_eq!(call("role", json!({"topic":TOPIC})).unwrap(), "editor");
+    assert!(!first["grantId"].as_str().unwrap().is_empty());
+    set(Some(Viewer));
+    denied(write(&first["grantId"]));
+    set(Some(Editor));
+    let second = read();
+    assert_ne!(first["grantId"], second["grantId"]);
+    assert_eq!(write(&first["grantId"]).unwrap_err().code, "TOPIC_CONFLICT");
+    set(None);
+    denied(write(&second["grantId"]));
+    set(Some(Editor));
+    let third = read();
+    assert_ne!(second["grantId"], third["grantId"]);
+    assert_eq!(
+        write(&second["grantId"]).unwrap_err().code,
+        "TOPIC_CONFLICT"
+    );
+    assert_eq!(read()["revision"], 1);
+    set(Some(Editor));
+    owner
+        .set_member(TOPIC, &other.profile.id, Some(Viewer))
+        .unwrap();
+    assert_eq!(read(), third);
+    let reopened = open(&dir);
+    let reader = reopened.session(&signed.session.token);
+    assert_eq!(
+        reader.read_with_grant(TOPIC).unwrap().grant_id,
+        third["grantId"]
+    );
+    let saved = write(&third["grantId"]).unwrap();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(write(&third["grantId"]).unwrap(), saved);
+    assert_eq!(read()["revision"], 2);
+}
+
+#[test]
 fn local_restore_keeps_current_roles_and_other_owners_and_rejects_stale_writes() {
     let dir = tempfile::tempdir().unwrap();
     let store = backup::open(dir.path().into(), Arc::new(std::sync::Mutex::new(()))).unwrap();

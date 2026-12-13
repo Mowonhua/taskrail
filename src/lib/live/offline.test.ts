@@ -4,7 +4,8 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createTaskAnchors } from '../editor/task-anchors';
 import { parseDocument } from '../markdown';
 import { BrowserTopicPort } from '../topics/browser';
-import type { TopicDocument } from '../topics/types';
+import type { TopicDocument, TopicPort } from '../topics/types';
+import { TopicCache } from './cache';
 import { OfflineTopicPort } from './offline';
 
 beforeAll(() => vi.stubGlobal('crypto', webcrypto));
@@ -20,16 +21,97 @@ async function fixture(text = '甲\n\n乙') {
   const port = new BrowserTopicPort({ dbName: 'server-' + id });
   const base = await port.create({ id, name: '主题', text, anchors: createTaskAnchors(parseDocument(text)) });
   const rpc = vi.fn().mockResolvedValue('editor');
+  const access = { grantId: 'first' };
+  const remote: TopicPort = {
+    read: async topic => ({ role: await rpc(), ...access, ...await port.read(topic) }),
+    save: input => port.save(input),
+    list: () => port.list(),
+    create: input => port.create(input),
+    remove: (topic, revision) => port.remove(topic, revision),
+    update: input => port.update(input),
+  };
   const options = {
-    port, client: { rpc }, scope: id + ':account', onDraft: vi.fn(), onSaved: vi.fn(),
+    port: remote, client: { rpc }, scope: id + ':account', onDraft: vi.fn(), onSaved: vi.fn(),
     onConflict: vi.fn(), onRevoked: vi.fn(), onOffline: vi.fn(),
   };
   const topics = new OfflineTopicPort(options);
   await topics.read(id);
-  return { id, port, base, rpc, options, topics };
+  return { id, port, base, rpc, options, topics, access };
 }
 
 describe('远端主题缓存', () => {
+  it('离线期间恢复编辑权，同版本也要确认本机草稿，断网重开可见两份', async () => {
+    const { topics, base, port, id, rpc, options, access } = await fixture();
+    rpc.mockRejectedValueOnce(network);
+    await topics.save(edit(base, '离线输入'));
+    access.grantId = 'restored';
+    const restart = new OfflineTopicPort(options);
+    await restart.syncPending();
+    expect(await port.read(id)).toEqual(base);
+    expect(await restart.draft(id)).toMatchObject({ text: '离线输入' });
+    expect(options.onConflict).toHaveBeenCalledOnce();
+    rpc.mockRejectedValueOnce(network);
+    await new OfflineTopicPort(options).read(id);
+    expect(options.onConflict).toHaveBeenCalledTimes(2);
+    const saved = vi.spyOn(port, 'save');
+    expect(await restart.resolve(id, 1, 'local')).toMatchObject({ text: '离线输入', revision: 2 });
+    expect(saved.mock.calls[0][0]).toMatchObject({ expectedGrantId: 'restored' });
+  });
+
+  it.each([false, true])('其他窗口刷新同版本授权，旧窗口输入仍绑定原授权（随后读到新版本=%s）', async newer => {
+    const { topics, base, port, id, options, access } = await fixture();
+    access.grantId = 'restored';
+    await new OfflineTopicPort(options).read(id);
+    await topics.read(id);
+    const latest = newer ? await port.save(edit(base, '甲\n\n新段落')) : base;
+    if (newer) await topics.read(id);
+    await expect(topics.save(edit(base, '旧窗口输入\n\n乙'))).rejects.toMatchObject({ code: 'TOPIC_CONFLICT' });
+    expect(await port.read(id)).toEqual(latest);
+    expect(await topics.draft(id)).toMatchObject({ text: '旧窗口输入\n\n乙' });
+  });
+
+  it('读不到授权代次时不报告保存成功，也不丢掉本地草稿', async () => {
+    const { topics, base, id, port, access } = await fixture();
+    access.grantId = '';
+    await expect(topics.save(edit(base, '本地输入'))).rejects.toMatchObject({ code: 'TOPIC_CONFLICT' });
+    await expect(topics.resolve(id, 1, 'local')).rejects.toMatchObject({ code: 'TOPIC_CONFLICT' });
+    expect(await topics.draft(id)).toMatchObject({ text: '本地输入' });
+    expect(await port.read(id)).toEqual(base);
+  });
+
+  it('旧缓存的草稿缺少授权代次时保留双方，手动选择后再保存', async () => {
+    const { topics, base, port, id, options, rpc } = await fixture();
+    rpc.mockRejectedValueOnce(network);
+    await topics.save(edit(base, '旧稿'));
+    const cache = new TopicCache(options.scope);
+    const entry = (await cache.get(id))!;
+    delete entry.draft!.grantId;
+    delete entry.grantId;
+    await cache.put(entry);
+    const restart = new OfflineTopicPort(options);
+    await restart.syncPending();
+    expect(await port.read(id)).toEqual(base);
+    expect(options.onConflict).toHaveBeenCalledWith(expect.objectContaining({ text: '旧稿' }), base);
+    await restart.resolve(id, 1, 'local');
+    expect(await port.read(id)).toMatchObject({ text: '旧稿' });
+  });
+
+  it('读写间授权变化，事务拒绝后重读并保留草稿，不换用新授权重试', async () => {
+    const { topics, base, port, id, options, access } = await fixture();
+    const save = vi.spyOn(port, 'save').mockImplementationOnce(async input => {
+      expect(input).toMatchObject({ expectedGrantId: 'first' });
+      access.grantId = 'restored';
+      throw { code: 'TOPIC_CONFLICT' };
+    });
+    await expect(topics.save(edit(base, '交错输入'))).rejects.toMatchObject({ code: 'TOPIC_CONFLICT' });
+    expect(save).toHaveBeenCalledOnce();
+    expect(await port.read(id)).toEqual(base);
+    expect(options.onConflict).toHaveBeenCalledWith(expect.objectContaining({ text: '交错输入' }), base);
+    access.grantId = 'restored-again';
+    await expect(topics.resolve(id, 1, 'local')).rejects.toMatchObject({ code: 'TOPIC_CONFLICT' });
+    expect(save).toHaveBeenCalledOnce();
+  });
+
   it('离线连续输入和重启后自动合并异段，服务及账户隔离', async () => {
     const { topics, options, base, id, rpc, port } = await fixture();
     rpc.mockRejectedValue(network);
@@ -100,7 +182,8 @@ describe('远端主题缓存', () => {
     const latest = await write(edit(await port.read(id), '后续编辑'));
     const restart = new OfflineTopicPort(options);
     expect(await restart.read(id)).toEqual(latest);
-    expect(save.mock.calls[1][0]).toEqual(request);
+    expect(save.mock.calls[1][0]).toEqual({ ...request, expectedGrantId: 'first' });
+    expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
     expect(await restart.draft(id)).toBeNull();
   });
 

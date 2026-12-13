@@ -71,6 +71,8 @@ pub(super) enum Rpc {
     },
     SaveTopic {
         input: SaveTopic,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expected_grant_id: Option<String>,
     },
     UpdateTopic {
         input: UpdateTopic,
@@ -281,7 +283,7 @@ impl Rpc {
             Self::Logout {} => data(access.logout()?),
             Self::FindUser { name } => data(access.find_user(&name)?),
             Self::ListTopics {} => data(access.list_topics()?),
-            Self::ReadTopic { id } => data(access.read_topic(&id)?),
+            Self::ReadTopic { id } => data(access.read_with_grant(&id)?),
             Self::CollabPull(input) => data(access.collab_pull(input)?),
             Self::CollabPresence(input) => data(access.collab_presence(input)?),
             Self::CollabLeave { topic, device_id } => {
@@ -290,7 +292,10 @@ impl Rpc {
             Self::PutTopicAsset(input) => data(access.put_topic_asset(input)?),
             Self::ReadTopicAsset { topic, id } => data(access.read_topic_asset(&topic, &id)?),
             Self::CreateTopic { input } => data(access.create_topic(input)?),
-            Self::SaveTopic { input } => data(access.save_topic(input)?),
+            Self::SaveTopic {
+                input,
+                expected_grant_id,
+            } => data(access.save_with_grant(input, expected_grant_id.as_deref())?),
             Self::UpdateTopic { input } => data(access.update_topic(input)?),
             Self::DeleteTopic {
                 id,

@@ -2468,6 +2468,7 @@ describe('主界面多服务接线', () => {
   const token = 'device-token';
   let remote: BrowserTopicPort;
   let role: string;
+  let grantId: string;
   let delayRead: Promise<void> | undefined;
   let offline: boolean;
   let stored: unknown[];
@@ -2479,6 +2480,7 @@ describe('主界面多服务接线', () => {
     desktopBoundary.enabled = true;
     requests.length = 0;
     role = 'owner';
+    grantId = 'owner';
     delayRead = undefined;
     offline = false;
     stored = [];
@@ -2504,8 +2506,14 @@ describe('主界面多服务接线', () => {
       if (action === 'role') return role;
       if (action === 'profile') return profile;
       if (action === 'members') return [{ profile, role }];
-      if (action === 'read_topic') { await delayRead; return remote.read(String(params.id)); }
-      if (action === 'save_topic') return remote.save(params.input as SaveTopicInput);
+      if (action === 'read_topic') {
+        await delayRead;
+        return { ...await remote.read(String(params.id)), role, grantId };
+      }
+      if (action === 'save_topic') {
+        expect(params.expectedGrantId).toBe(grantId);
+        return remote.save(params.input as SaveTopicInput);
+      }
       if (action === 'create_topic') return remote.create(params.input as CreateTopicInput);
       throw new Error(action);
     });
@@ -2615,6 +2623,34 @@ describe('主界面多服务接线', () => {
     window.dispatchEvent(new Event('online'));
     await vi.waitFor(async () => expect((await remote.read(firstTopic.id)).text).toBe('离线添加\n' + before.text + '\n另一端'));
     await vi.waitFor(() => expect(documentInput().textContent).toContain('另一端'));
+  });
+
+  it('离线编辑期间权限恢复，重开后显示两份异段修改，确认保留当前编辑才提交', async () => {
+    role = 'editor';
+    grantId = 'initial';
+    const topic = await connect();
+    await switchTopic(topic);
+    await vi.waitFor(async () => expect((await files.loadConfig())?.activeTopicId).toBe(topic.id));
+    offline = true;
+    await paste('我的离线改动\n');
+    await shortcut('s');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('等待同步'));
+    const before = await remote.read(firstTopic.id);
+    const changed = await remote.save({
+      ...before, text: before.text + '\n团队补充', expectedRevision: before.revision, operationId: crypto.randomUUID(),
+    });
+    grantId = 'restored';
+    offline = false;
+    await remount();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('比较并处理'));
+    expect(await remote.read(firstTopic.id)).toEqual(changed);
+    expect(requests).not.toContain('save_topic');
+    button('比较并处理').click(); await tick();
+    const versions = [...document.querySelectorAll<HTMLTextAreaElement>('.compare textarea')].map(input => input.value);
+    expect(versions[0]).toContain('我的离线改动');
+    expect(versions[1]).toContain('团队补充');
+    button('保留当前编辑').click();
+    await vi.waitFor(async () => expect((await remote.read(firstTopic.id)).text).toBe(versions[0]));
   });
 
   it('断网期间同处改动保留双方，经明确选择采用远端', async () => {

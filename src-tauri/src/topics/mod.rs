@@ -52,6 +52,15 @@ pub struct TopicDocument {
     pub anchors: Vec<TaskAnchor>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GrantedTopic {
+    #[serde(flatten)]
+    document: TopicDocument,
+    role: TopicRole,
+    grant_id: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTopic {

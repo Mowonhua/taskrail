@@ -1,6 +1,6 @@
 use super::{
-    anchors, validate_id, CreateTopic, Result, SaveTopic, TopicAccess, TopicDocument, TopicError,
-    TopicRole, TopicSummary, UpdateTopic,
+    anchors, validate_id, CreateTopic, GrantedTopic, Result, SaveTopic, TopicAccess, TopicDocument,
+    TopicError, TopicRole, TopicSummary, UpdateTopic,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -114,9 +114,17 @@ impl TopicAccess<'_> {
     }
 
     pub fn read_topic(&self, id: &str) -> Result<TopicDocument> {
+        Ok(self.read_with_grant(id)?.document)
+    }
+
+    pub(super) fn read_with_grant(&self, id: &str) -> Result<GrantedTopic> {
         self.read_user(|tx, actor| {
-            let (summary, _) = authorize(tx, actor, id, TopicRole::Viewer)?;
-            document(tx, summary)
+            let (summary, role, grant_id) = authorize_with_grant(tx, actor, id, TopicRole::Viewer)?;
+            Ok(GrantedTopic {
+                document: document(tx, summary)?,
+                role,
+                grant_id,
+            })
         })
     }
 
@@ -151,12 +159,30 @@ impl TopicAccess<'_> {
     }
 
     pub fn save_topic(&self, input: SaveTopic) -> Result<TopicDocument> {
+        self.save_with_grant(input, None)
+    }
+
+    pub(super) fn save_with_grant(
+        &self,
+        input: SaveTopic,
+        expected_grant_id: Option<&str>,
+    ) -> Result<TopicDocument> {
         validate_id(&input.operation_id)?;
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, &input).map_err(TopicError::storage)?;
+        if let Some(grant) = expected_grant_id {
+            hash.update(grant.as_bytes());
+        }
         let digest = format!("{:x}", hash.finalize());
         self.write_user(|tx, actor| {
-            let (mut summary, _) = authorize(tx, actor, &input.id, TopicRole::Editor)?;
+            let (mut summary, _, grant) =
+                authorize_with_grant(tx, actor, &input.id, TopicRole::Editor)?;
+            if expected_grant_id.is_some_and(|expected| expected != grant) {
+                return Err(TopicError::new(
+                    "TOPIC_CONFLICT",
+                    "主题权限已变化，请确认草稿。",
+                ));
+            }
             // 先核对权限，再重放同一请求。正文由匹配的请求提供，日志仅保存当时的元数据。
             let previous: Option<Option<String>> = tx.query_row(
                 "SELECT CASE WHEN topic_id=?2 AND actor_id=?3 AND request_hash=?4 THEN summary END
@@ -282,21 +308,32 @@ pub(super) fn authorize(
     id: &str,
     required: TopicRole,
 ) -> Result<(TopicSummary, TopicRole)> {
+    let (topic, role, _) = authorize_with_grant(tx, actor, id, required)?;
+    Ok((topic, role))
+}
+
+fn authorize_with_grant(
+    tx: &Transaction<'_>,
+    actor: &str,
+    id: &str,
+    required: TopicRole,
+) -> Result<(TopicSummary, TopicRole, String)> {
     validate_id(id)?;
-    let (topic, role): (TopicSummary, Option<String>) = tx
+    let (topic, role, grant): (TopicSummary, Option<String>, Option<String>) = tx
         .query_row(
             "SELECT t.id,t.name,t.icon,t.archived,t.revision,
-                    CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.role END
+                    CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.role END,
+                    CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.grant_id END
              FROM topics t LEFT JOIN topic_members m ON m.topic_id=t.id AND m.account_id=?2
              WHERE t.id=?1 AND t.deleted=0",
             params![id, actor],
-            |row| Ok((summary(row)?, row.get(5)?)),
+            |row| Ok((summary(row)?, row.get(5)?, row.get(6)?)),
         )
         .optional()?
         .ok_or_else(|| TopicError::new("TOPIC_NOT_FOUND", "主题不存在。"))?;
     let role = TopicRole::parse(role.as_deref())?;
     role.require(required)?;
-    Ok((topic, role))
+    Ok((topic, role, grant.ok_or_else(super::accounts::forbidden)?))
 }
 
 fn advance(summary: &mut TopicSummary, expected: u64) -> Result<()> {
