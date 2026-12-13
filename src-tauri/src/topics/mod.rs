@@ -3,6 +3,8 @@ mod agents;
 mod anchors;
 pub(crate) mod backup;
 pub(crate) mod commands;
+mod comments;
+mod delegation;
 mod members;
 mod repository;
 mod rpc;
