@@ -16,6 +16,19 @@ const cursor = {
 };
 
 describe('活动主题', () => {
+  it.each(['本机', '本地的输入超过三个字符', ''])('撤销本人输入「%s」保留远端同文换位', insert => {
+    const editor = new EditorController(document.body, { text: '正文\n\n- [ ] 甲\n- [ ] 甲', mode: 'source', onChange() {} });
+    const view = editor.view;
+    try {
+      view.dispatch({ changes: insert ? { from: 0, insert } : { from: 0, to: 1, insert: '原' } });
+      const [a, b] = getTaskAnchors(view.state);
+      applyRemoteDocument(view, { text: view.state.doc.toString(), anchors: [{ ...a, id: b.id }, { ...b, id: a.id }] });
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe('正文\n\n- [ ] 甲\n- [ ] 甲');
+      expect(getTaskAnchors(view.state).map(item => item.id)).toEqual([b.id, a.id]);
+    } finally { editor.destroy(); }
+  });
+
   it('仅本人输入进入撤销，保留同文换位的身份与反向选区', () => {
     const editor = new EditorController(document.body, { text: '😀原文\n- [ ] 甲\n- [ ] 甲', mode: 'source', onChange() {} });
     const view = editor.view;
@@ -26,7 +39,7 @@ describe('活动主题', () => {
       expect(applyRemoteDocument(view, { text, anchors }, () => false)).toBe(false);
       const dispatch = vi.spyOn(view, 'dispatch');
       expect(applyRemoteDocument(view, { text, anchors })).toBe(true);
-      expect(dispatch.mock.calls[0][0]).toMatchObject({ changes: [{ from: text.length - 3, to: text.length - 3, insert: '\n对端' }] });
+      expect(dispatch.mock.calls.at(-1)?.[0]).toMatchObject({ changes: [{ from: text.length - 3, to: text.length - 3, insert: '\n对端' }] });
       expect(undo(view)).toBe(true);
       expect(view.state.doc.toString()).toBe('😀原文\n- [ ] 甲\n- [ ] 甲\n对端');
       const [a, b] = getTaskAnchors(view.state);

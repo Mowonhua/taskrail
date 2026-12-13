@@ -1,8 +1,35 @@
-import { StateEffect, StateField, Transaction, type Range, type Text } from '@codemirror/state';
+import { EditorState, StateEffect, StateField, Transaction, type Range, type Text } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import { diffEdits, syncStreamTransaction } from '../editor/sync-stream';
-import { setTaskAnchors, type TaskAnchor } from '../editor/task-anchors';
+import { mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsField, type TaskAnchor } from '../editor/task-anchors';
 import type { LiveCursor } from './subscription';
+
+// 历史里的 setTaskAnchors 含整份旧身份表。撤销本人输入时，已被协作者换位的待办仍按当前左括号映射。
+const remoteIdentities = StateField.define<ReadonlySet<string>>({
+  create: () => new Set(),
+  update(ids, tr) {
+    const explicit = tr.effects.find(effect => effect.is(setTaskAnchors));
+    if (!explicit || tr.isUserEvent('undo') || tr.isUserEvent('redo')) return ids;
+    const current = tr.startState.field(taskAnchorsField, false) ?? [];
+    const mapped = mapTaskAnchors(current, pos => mapTaskMarker(tr.changes, pos));
+    const byMarker = new Map(mapped.map(a => [a.marker, a.id]));
+    const next = new Set<string>();
+    for (const anchor of explicit.value) {
+      const changed = byMarker.get(anchor.marker) !== anchor.id;
+      if (changed ? tr.annotation(Transaction.remote) : ids.has(anchor.id)) next.add(anchor.id);
+    }
+    return next;
+  },
+  provide: field => EditorState.transactionExtender.of(tr => {
+    if (!tr.isUserEvent('undo') && !tr.isUserEvent('redo')) return null;
+    const ids = tr.startState.field(field);
+    const explicit = tr.effects.find(effect => effect.is(setTaskAnchors));
+    if (!ids.size || !explicit) return null;
+    const current = tr.startState.field(taskAnchorsField, false) ?? [];
+    const retained = mapTaskAnchors(current.filter(a => ids.has(a.id)), pos => mapTaskMarker(tr.changes, pos));
+    return { effects: setTaskAnchors.of([...retained, ...explicit.value]) };
+  }),
+});
 
 export function applyRemoteDocument(
   view: EditorView,
@@ -10,6 +37,9 @@ export function applyRemoteDocument(
   canReload: () => boolean = () => true,
 ): boolean {
   if (view.composing || !canReload()) return false;
+  if (doc.anchors.length && !view.state.field(remoteIdentities, false)) {
+    view.dispatch({ effects: StateEffect.appendConfig.of(remoteIdentities) });
+  }
   view.dispatch({
     changes: diffEdits(view.state.doc.toString(), doc.text),
     effects: setTaskAnchors.of(doc.anchors),
