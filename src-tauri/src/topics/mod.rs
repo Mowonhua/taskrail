@@ -1,4 +1,5 @@
 mod anchors;
+pub(crate) mod backup;
 pub(crate) mod commands;
 mod repository;
 #[cfg(test)]
@@ -105,6 +106,12 @@ impl From<rusqlite::Error> for TopicError {
             }
             _ => Self::storage(error),
         }
+    }
+}
+
+impl From<std::io::Error> for TopicError {
+    fn from(error: std::io::Error) -> Self {
+        Self::storage(error)
     }
 }
 

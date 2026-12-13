@@ -1,0 +1,441 @@
+mod settings;
+#[cfg(test)]
+mod tests;
+
+use super::{anchors, validate_id, Result, TaskAnchor, TopicError, TopicRepository};
+use crate::{
+    canvas_assets::{self, CanvasAsset},
+    storage,
+};
+use rusqlite::{Connection, TransactionBehavior};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, RwLock,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const DAY: u64 = 86_400_000;
+const KEEP_AUTOMATIC: usize = 7;
+// 按本机业务表选择数据。认证、同步及其他服务表留在活跃库。
+const TABLES: &[&str] = &[
+    "topics",
+    "topic_task_ids",
+    "topic_operations",
+    "comments",
+    "topic_comments",
+    "delegations",
+    "topic_delegations",
+    "delegation_events",
+];
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Backup {
+    id: String,
+    created_at: u64,
+    size: u64,
+    automatic: bool,
+}
+
+impl Backup {
+    fn parse(id: &str, size: u64) -> Option<Self> {
+        let mut fields = id.split('-');
+        let automatic = match fields.next()? {
+            "a" => true,
+            "m" => false,
+            _ => return None,
+        };
+        let timestamp = fields.next()?;
+        let created_at = timestamp.parse::<u64>().ok()?;
+        let hash = fields.next()?;
+        if created_at.to_string() != timestamp || !is_digest(hash) || fields.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            id: id.into(),
+            created_at,
+            size,
+            automatic,
+        })
+    }
+}
+
+pub(crate) struct LocalStore {
+    pub(super) repo: TopicRepository,
+    root: PathBuf,
+    file_gate: Arc<Mutex<()>>,
+    jobs: Mutex<()>,
+    writers: RwLock<()>,
+    next_check: AtomicU64,
+}
+
+pub(crate) fn open(root: PathBuf, file_gate: Arc<Mutex<()>>) -> Result<Arc<LocalStore>> {
+    let topics = root.join("topics");
+    ensure_directory(&topics)?;
+    Ok(Arc::new(LocalStore {
+        repo: TopicRepository::open(topics.join("local.sqlite3"))?,
+        root,
+        file_gate,
+        jobs: Mutex::new(()),
+        writers: RwLock::new(()),
+        next_check: AtomicU64::new(0),
+    }))
+}
+
+fn ensure_directory(path: &Path) -> Result<()> {
+    fs::create_dir_all(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || canvas_assets::is_link(&metadata) {
+        return Err(TopicError::invalid("主题存储目录不能是链接。"));
+    }
+    Ok(())
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn invalid() -> TopicError {
+    TopicError::invalid("主题备份损坏或与当前版本不兼容。")
+}
+
+fn is_digest(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn digest(path: &Path) -> Result<String> {
+    let mut hash = Sha256::new();
+    io::copy(&mut fs::File::open(path)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+impl LocalStore {
+    pub(super) fn mutate<T>(
+        &self,
+        operation: impl FnOnce(&TopicRepository) -> Result<T>,
+    ) -> Result<T> {
+        // 恢复会回退版本号，期间到达的旧保存请求不能排队到恢复后执行。
+        let _writer = self
+            .writers
+            .try_read()
+            .map_err(|_| TopicError::new("TOPIC_LOCKED", "正在恢复主题，请稍后重新加载。"))?;
+        operation(&self.repo)
+    }
+
+    fn directory(&self) -> Result<PathBuf> {
+        let topics = self.root.join("topics");
+        ensure_directory(&topics)?;
+        let directory = topics.join("backups");
+        ensure_directory(&directory)?;
+        Ok(directory)
+    }
+
+    pub(super) fn list(&self) -> Result<Vec<Backup>> {
+        let mut backups = Vec::new();
+        for entry in fs::read_dir(self.directory()?)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".sqlite3")) else {
+                continue;
+            };
+            let metadata = entry.metadata()?;
+            if metadata.is_file() && !canvas_assets::is_link(&metadata) {
+                if let Some(backup) = Backup::parse(id, metadata.len()) {
+                    backups.push(backup);
+                }
+            }
+        }
+        backups.sort_by_key(|item| std::cmp::Reverse(item.created_at));
+        Ok(backups)
+    }
+
+    pub(super) fn schedule(self: &Arc<Self>) {
+        let time = now();
+        let next = self.next_check.load(Ordering::Relaxed);
+        if time < next
+            || self
+                .next_check
+                .compare_exchange(next, u64::MAX, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        let store = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            let next = match store.automatic(time) {
+                Ok(()) => (time / DAY + 1) * DAY,
+                Err(error) => {
+                    eprintln!("主题自动备份失败：{}", error.message);
+                    time + 3_600_000
+                }
+            };
+            store.next_check.store(next, Ordering::Relaxed);
+        });
+    }
+
+    fn automatic(&self, time: u64) -> Result<()> {
+        let _job = self.jobs.lock().map_err(TopicError::storage)?;
+        let backups = self.list()?;
+        let automatic = backups.iter().filter(|item| item.automatic);
+        if automatic
+            .clone()
+            .any(|item| item.created_at / DAY == time / DAY)
+        {
+            return Ok(());
+        }
+        self.create(true, time)?;
+        let directory = self.directory()?;
+        for old in automatic.skip(KEEP_AUTOMATIC - 1) {
+            fs::remove_file(directory.join(format!("{}.sqlite3", old.id)))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn manual(&self) -> Result<Backup> {
+        let _job = self.jobs.lock().map_err(TopicError::storage)?;
+        self.create(false, now())
+    }
+
+    fn config(&self) -> Result<Option<Value>> {
+        let path = self.root.join("config.json");
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if canvas_assets::is_link(&meta) || !meta.is_file() => return Err(invalid()),
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        storage::load_json(&path).map_err(|e| TopicError::storage(e.message))
+    }
+
+    fn create(&self, automatic: bool, time: u64) -> Result<Backup> {
+        let directory = self.directory()?;
+        let file = tempfile::NamedTempFile::new_in(&directory)?;
+        {
+            let mut conn = self.repo.connect()?;
+            conn.execute(
+                "ATTACH DATABASE ? AS snapshot",
+                [file.path().to_str().ok_or_else(invalid)?],
+            )?;
+            let tx = conn.transaction()?;
+            // 第一次读取固定 WAL 视图。新附件先于正文发布且不可变，可以在事务后半段逐张读。
+            let tables = tables(&tx, "main")?;
+            for table in tables {
+                tx.execute_batch(&format!(
+                    "CREATE TABLE snapshot.{table} AS SELECT * FROM main.{table}"
+                ))?;
+            }
+            tx.execute_batch(
+                "CREATE TABLE snapshot.metadata(version INTEGER, settings TEXT);
+                 CREATE TABLE snapshot.images(id TEXT, mime TEXT, bytes BLOB);",
+            )?;
+            let preferences = settings::project(self.config()?.as_ref())?;
+            tx.execute(
+                "INSERT INTO snapshot.metadata VALUES(1, ?)",
+                [preferences.to_string()],
+            )?;
+            self.copy_images(&tx)?;
+            validate(&tx)?;
+            tx.commit()?;
+        }
+        file.as_file().sync_all()?;
+        let size = file.as_file().metadata()?.len();
+        let kind = if automatic { "a" } else { "m" };
+        let id = format!("{kind}-{time}-{}", digest(file.path())?);
+        let path = directory.join(format!("{id}.sqlite3"));
+        file.persist_noclobber(&path).map_err(|e| e.error)?;
+        storage::sync_parent(&path).map_err(|e| TopicError::storage(e.message))?;
+        Ok(Backup {
+            id,
+            created_at: time,
+            size,
+            automatic,
+        })
+    }
+
+    fn copy_images(&self, conn: &Connection) -> Result<()> {
+        let document = self.root.join("topics/local.sqlite3");
+        let directory = document.with_file_name(".assets");
+        match fs::symlink_metadata(&directory) {
+            Ok(meta) if canvas_assets::is_link(&meta) || !meta.is_dir() => return Err(invalid()),
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let mut insert = conn.prepare("INSERT INTO snapshot.images VALUES(?1, ?2, ?3)")?;
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((id, extension)) = name.to_str().and_then(|s| s.split_once('.')) else {
+                continue;
+            };
+            if !is_digest(id) {
+                continue;
+            }
+            let mime = match extension {
+                "png" => "image/png",
+                "jpg" => "image/jpeg",
+                "webp" => "image/webp",
+                _ => continue,
+            };
+            let asset = CanvasAsset {
+                id: id.into(),
+                path: format!(".assets/{id}.{extension}"),
+                mime_type: mime.into(),
+                size: entry.metadata()?.len() as usize,
+                created: 0.0,
+            };
+            let bytes = canvas_assets::read(&document, &asset)
+                .map_err(|e| TopicError::storage(e.message))?;
+            insert.execute(rusqlite::params![id, mime, bytes])?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore(&self, id: &str) -> Result<()> {
+        let _job = self.jobs.lock().map_err(TopicError::storage)?;
+        Backup::parse(id, 0).ok_or_else(invalid)?;
+        let path = self.directory()?.join(format!("{id}.sqlite3"));
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_file() || canvas_assets::is_link(&meta) || !id.ends_with(&digest(&path)?) {
+            return Err(invalid());
+        }
+        let mut conn = self.repo.connect()?;
+        let mut uri = url::Url::from_file_path(&path).map_err(|_| invalid())?;
+        uri.set_query(Some("mode=ro&immutable=1"));
+        conn.execute("ATTACH DATABASE ? AS snapshot", [uri.as_str()])?;
+        conn.pragma_update(None, "trusted_schema", false)?;
+        let settings = validate(&conn)?;
+        let _exclusive = self.writers.write().map_err(TopicError::storage)?;
+        let _files = self.file_gate.lock().map_err(TopicError::storage)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active_tables = tables(&tx, "main")?;
+        if active_tables != tables(&tx, "snapshot")? {
+            return Err(invalid());
+        }
+        for table in &active_tables {
+            let compatible: bool = tx.query_row(
+                "SELECT (SELECT json_group_array(name) FROM pragma_table_info(?1, 'main')) =
+                        (SELECT json_group_array(name) FROM pragma_table_info(?1, 'snapshot'))",
+                [table],
+                |r| r.get(0),
+            )?;
+            if !compatible {
+                return Err(invalid());
+            }
+        }
+        let previous = self.config()?;
+        let merged = settings::merge(previous.as_ref(), settings)?;
+        // 持有活跃库写锁期间，另一个连接仍能从 WAL 读取最后一次提交的完整状态。
+        self.create(false, now())?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        for table in active_tables.iter().rev() {
+            tx.execute_batch(&format!("DELETE FROM main.{table}"))?;
+        }
+        for table in active_tables {
+            tx.execute_batch(&format!(
+                "INSERT INTO main.{table} SELECT * FROM snapshot.{table}"
+            ))?;
+        }
+        if tx.prepare("PRAGMA main.foreign_key_check")?.exists([])? {
+            return Err(invalid());
+        }
+        self.restore_images(&tx)?;
+        let config = self.root.join("config.json");
+        if previous == merged {
+            tx.commit()?;
+            return Ok(());
+        }
+        let result = save_config(&config, merged.as_ref())
+            .and_then(|_| tx.commit().map_err(TopicError::from));
+        if result.is_err() {
+            save_config(&config, previous.as_ref())?;
+        }
+        result
+    }
+
+    fn restore_images(&self, conn: &Connection) -> Result<()> {
+        let document = self.root.join("topics/local.sqlite3");
+        let mut stmt = conn.prepare("SELECT id, mime, bytes FROM snapshot.images")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let mime: String = row.get(1)?;
+            let bytes = row.get_ref(2)?.as_blob().map_err(|_| invalid())?;
+            if bytes.len() > canvas_assets::MAX_IMAGE_BYTES || storage::fingerprint(bytes) != id {
+                return Err(invalid());
+            }
+            canvas_assets::put(&document, bytes, &mime)
+                .map_err(|e| TopicError::storage(e.message))?;
+        }
+        Ok(())
+    }
+}
+
+fn save_config(path: &Path, value: Option<&Value>) -> Result<()> {
+    if let Some(value) = value {
+        storage::save_json(path, value).map_err(|e| TopicError::storage(e.message))?;
+    } else if path.try_exists()? {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn tables(conn: &Connection, schema: &str) -> Result<Vec<&'static str>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT 1 FROM {schema}.sqlite_schema WHERE type='table' AND name=?"
+    ))?;
+    let mut result = Vec::new();
+    for &table in TABLES {
+        if stmt.exists([table])? {
+            result.push(table);
+        }
+    }
+    if !result.starts_with(&TABLES[..3]) {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+
+fn validate(conn: &Connection) -> Result<Value> {
+    let integrity: String =
+        conn.query_row("PRAGMA snapshot.integrity_check", [], |row| row.get(0))?;
+    if integrity != "ok"
+        || conn
+            .prepare("SELECT 1 FROM snapshot.sqlite_schema WHERE type!='table'")?
+            .exists([])?
+    {
+        return Err(invalid());
+    }
+    let raw: String = conn.query_row(
+        "SELECT settings FROM snapshot.metadata WHERE version=1 AND (SELECT count(*) FROM snapshot.metadata)=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let config: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    if settings::project(Some(&config))? != config {
+        return Err(invalid());
+    }
+    let mut stmt = conn.prepare("SELECT id, text, anchors FROM snapshot.topics")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        validate_id(&row.get::<_, String>(0)?)?;
+        let text: String = row.get(1)?;
+        let anchors: Vec<TaskAnchor> =
+            serde_json::from_str(&row.get::<_, String>(2)?).map_err(|_| invalid())?;
+        anchors::validate(&text, &anchors)?;
+    }
+    Ok(config)
+}
