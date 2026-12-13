@@ -32,3 +32,4 @@
 | 主题持久化 | [topics.md](topics.md) | 本机 SQLite 主题仓储、本机备份与事务恢复、九个 Tauri 命令、异步持久化端口与浏览器 IndexedDB 预览存储 |
 | 行内 Markdown | [markdown-inline.md](markdown-inline.md) | 行内语法排版与删除线定界符判定 |
 | 阅读排版 | [reading.md](reading.md) | 正文字体、字号、宽度与段首缩进等本机阅读参数 |
+| Agent 接入 | [agent.md](agent.md) | 外部 Agent 宿主命令行、工作区连接管理、STDIO MCP 与 Streamable HTTP MCP 接入 |
