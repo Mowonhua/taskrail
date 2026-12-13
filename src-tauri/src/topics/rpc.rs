@@ -290,52 +290,70 @@ impl Rpc {
             } => data(access.update_agent(&agent, &name, avatar.as_deref())?),
             Self::RotateAgentSession { agent } => data(access.rotate_agent_session(&agent)?),
             Self::RevokeAgentSession { agent } => data(access.revoke_agent_session(&agent)?),
-            action => repo.write(|tx| {
-                let (actor, kind) = access.identity(tx)?;
-                let work = Work { tx, actor, kind };
-                match action {
-                    Self::Delegate(input) => data(work.delegate(input)?),
-                    Self::Assignments { topic, after } => {
-                        data(work.assignments(topic.as_deref(), after)?)
+            action => {
+                let read_only = matches!(
+                    action,
+                    Self::Assignments { .. }
+                        | Self::Assignment { .. }
+                        | Self::TaskActivity { .. }
+                        | Self::Comments { .. }
+                );
+                let dispatch = |tx: &rusqlite::Transaction<'_>| {
+                    let (actor, kind) = access.identity(tx)?;
+                    let work = Work { tx, actor, kind };
+                    match action {
+                        Self::Delegate(input) => data(work.delegate(input)?),
+                        Self::Assignments { topic, after } => {
+                            data(work.assignments(topic.as_deref(), after)?)
+                        }
+                        Self::Assignment { id } => work.detail(&id),
+                        Self::Claim { id } => work.change(&id, Change::Claim),
+                        Self::Decline { id, reason } => work.change(&id, Change::Decline(reason)),
+                        Self::Heartbeat { id, fence } => work.change(&id, Change::Heartbeat(fence)),
+                        Self::Deliver { id, fence, body } => {
+                            work.change(&id, Change::Deliver(fence, body))
+                        }
+                        Self::Resume { id, fence } => work.change(&id, Change::Resume(fence)),
+                        Self::Accept { id } => work.change(&id, Change::Accept),
+                        Self::Cancel { id } => work.change(&id, Change::Cancel),
+                        Self::ConfirmStop { id, fence } => {
+                            work.change(&id, Change::ConfirmStop(fence))
+                        }
+                        Self::ForceEnd { id } => work.change(&id, Change::ForceEnd),
+                        Self::RestoreTodo { id } => work.change(&id, Change::RestoreTodo),
+                        Self::TaskActivity { topic } => work.activity(&topic),
+                        Self::Comments { topic, task } => data(work.comments(&topic, &task)?),
+                        Self::PostComment(input) => data(work.post(input)?),
+                        Self::EditComment {
+                            id,
+                            assignment_id,
+                            fence,
+                            body,
+                        } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Body(body)),
+                        Self::DeleteComment {
+                            id,
+                            assignment_id,
+                            fence,
+                        } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Delete),
+                        Self::LikeComment {
+                            id,
+                            assignment_id,
+                            fence,
+                            liked,
+                        } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Like(liked)),
+                        Self::Inbox { after, limit } => work.inbox(after, limit),
+                        Self::Ack { through } => work.ack(through),
+                        _ => Err(TopicError::invalid("不支持的委托操作。")),
                     }
-                    Self::Assignment { id } => work.detail(&id),
-                    Self::Claim { id } => work.change(&id, Change::Claim),
-                    Self::Decline { id, reason } => work.change(&id, Change::Decline(reason)),
-                    Self::Heartbeat { id, fence } => work.change(&id, Change::Heartbeat(fence)),
-                    Self::Deliver { id, fence, body } => {
-                        work.change(&id, Change::Deliver(fence, body))
-                    }
-                    Self::Resume { id, fence } => work.change(&id, Change::Resume(fence)),
-                    Self::Accept { id } => work.change(&id, Change::Accept),
-                    Self::Cancel { id } => work.change(&id, Change::Cancel),
-                    Self::ConfirmStop { id, fence } => work.change(&id, Change::ConfirmStop(fence)),
-                    Self::ForceEnd { id } => work.change(&id, Change::ForceEnd),
-                    Self::RestoreTodo { id } => work.change(&id, Change::RestoreTodo),
-                    Self::TaskActivity { topic } => work.activity(&topic),
-                    Self::Comments { topic, task } => data(work.comments(&topic, &task)?),
-                    Self::PostComment(input) => data(work.post(input)?),
-                    Self::EditComment {
-                        id,
-                        assignment_id,
-                        fence,
-                        body,
-                    } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Body(body)),
-                    Self::DeleteComment {
-                        id,
-                        assignment_id,
-                        fence,
-                    } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Delete),
-                    Self::LikeComment {
-                        id,
-                        assignment_id,
-                        fence,
-                        liked,
-                    } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Like(liked)),
-                    Self::Inbox { after, limit } => work.inbox(after, limit),
-                    Self::Ack { through } => work.ack(through),
-                    _ => Err(TopicError::invalid("不支持的委托操作。")),
+                };
+                if read_only {
+                    let mut connection = repo.connect()?;
+                    let tx = connection.transaction()?;
+                    dispatch(&tx)
+                } else {
+                    repo.write(dispatch)
                 }
-            }),
+            }
         }
     }
 }

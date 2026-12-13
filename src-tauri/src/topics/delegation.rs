@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+pub(super) const REMINDER_MS: i64 = 300_000;
+
 pub(super) struct Work<'a> {
     pub tx: &'a Transaction<'a>,
     pub actor: String,
@@ -84,9 +86,15 @@ fn stale() -> TopicError {
 }
 
 pub(super) fn usable(tx: &Transaction<'_>, delegator: &str, agent: &str) -> Result<bool> {
-    Ok(agents::rights(tx,delegator,agent)?.can_use && tx.prepare(
-        "SELECT 1 FROM account_tokens WHERE account_id=?1 AND purpose='session' AND expires>unixepoch()"
-    )?.exists([agent])?)
+    if !agents::rights(tx, delegator, agent)?.can_use {
+        return Ok(false);
+    }
+    Ok(tx
+        .prepare(
+            "SELECT 1 FROM account_tokens
+         WHERE account_id=?1 AND purpose='session' AND expires>unixepoch()",
+        )?
+        .exists([agent])?)
 }
 
 pub(super) fn can_read(
@@ -107,7 +115,7 @@ impl Assignment {
         let state: String = r.get("state")?;
         let updated_at: i64 = r.get("updated_at")?;
         let timed_out = matches!(state.as_str(), "pending" | "running" | "cancelling")
-            && now() - updated_at >= 300_000;
+            && now().saturating_sub(updated_at) >= REMINDER_MS;
         Ok(Self {
             id: r.get("id")?,
             topic: r.get("topic_id")?,
@@ -130,7 +138,10 @@ impl Assignment {
     }
 
     pub fn load(tx: &Transaction<'_>, id: &str) -> Result<Self> {
-        let mut stmt=tx.prepare("SELECT d.* FROM topic_delegations d JOIN topics t ON t.id=d.topic_id WHERE d.id=?1 AND t.deleted=0")?;
+        let mut stmt = tx.prepare(
+            "SELECT d.* FROM topic_delegations d JOIN topics t ON t.id=d.topic_id
+             WHERE d.id=?1 AND t.deleted=0",
+        )?;
         let mut rows = stmt.query([id])?;
         Self::row(tx, rows.next()?.ok_or_else(forbidden)?)
     }
@@ -310,12 +321,19 @@ impl Work<'_> {
             return Err(forbidden());
         }
         let mut events = Vec::new();
-        let mut stmt=self.tx.prepare("SELECT state,actor,created_at,reason,comment_id FROM delegation_events WHERE assignment_id=?1 ORDER BY seq")?;
+        let mut stmt = self.tx.prepare(
+            "SELECT state,actor,created_at,reason,comment_id FROM delegation_events
+             WHERE assignment_id=?1 ORDER BY seq",
+        )?;
         let mut rows = stmt.query([id])?;
         while let Some(row) = rows.next()? {
-            events.push(json!({"state":row.get::<_,String>(0)?,"actor":profile(self.tx,&row.get::<_,String>(1)?)?,
-                "createdAt":row.get::<_,i64>(2)?,"reason":row.get::<_,Option<String>>(3)?,
-                "commentId":row.get::<_,Option<String>>(4)?}));
+            events.push(json!({
+                "state": row.get::<_, String>(0)?,
+                "actor": profile(self.tx, &row.get::<_, String>(1)?)?,
+                "createdAt": row.get::<_, i64>(2)?,
+                "reason": row.get::<_, Option<String>>(3)?,
+                "commentId": row.get::<_, Option<String>>(4)?
+            }));
         }
         let mut text = None;
         let mut tasks = Vec::new();
@@ -329,7 +347,12 @@ impl Work<'_> {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             context = serde_json::from_str(&raw).map_err(TopicError::storage)?;
-            work_dir = path;
+            if self.actor == a.agent.id
+                || self.actor == a.delegator.id
+                || can_read(self.tx, &a.topic, &self.actor, TopicRole::Owner)?
+            {
+                work_dir = path;
+            }
             if a.active() {
                 let doc = Document::load(self.tx, &a.topic)?;
                 let root = doc.task(&a.task)?;
@@ -338,9 +361,10 @@ impl Work<'_> {
                 comments = self.group_comments(&a, &tasks)?;
             }
         }
-        Ok(
-            json!({"assignment":a,"events":events,"text":text,"tasks":tasks,"comments":comments,"context":context,"workDir":work_dir}),
-        )
+        Ok(json!({
+            "assignment": a, "events": events, "text": text, "tasks": tasks,
+            "comments": comments, "context": context, "workDir": work_dir
+        }))
     }
 }
 
@@ -455,14 +479,27 @@ impl Work<'_> {
             })?
             .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
         let mut active = std::collections::HashMap::new();
-        let mut stmt=self.tx.prepare("SELECT * FROM topic_delegations WHERE topic_id=?1 AND state IN ('pending','running','delivered','cancelling')")?;
+        let mut stmt = self.tx.prepare(
+            "SELECT * FROM topic_delegations WHERE topic_id=?1
+             AND state IN ('pending','running','delivered','cancelling')",
+        )?;
         let mut rows = stmt.query([topic])?;
         while let Some(row) = rows.next()? {
             let a = Assignment::row(self.tx, row)?;
             active.insert(a.task.clone(), a);
         }
         let doc = Document::load(self.tx, topic)?;
-        Ok(Value::Array(doc.anchors.iter().map(|t|json!({"task":t.id,
-            "commentCount":counts.get(&t.id).copied().unwrap_or_default(),"assignment":active.get(&t.id)})).collect()))
+        let tasks = doc
+            .anchors
+            .iter()
+            .map(|task| {
+                json!({
+                    "task": task.id,
+                    "commentCount": counts.get(&task.id).copied().unwrap_or_default(),
+                    "assignment": active.get(&task.id)
+                })
+            })
+            .collect();
+        Ok(Value::Array(tasks))
     }
 }

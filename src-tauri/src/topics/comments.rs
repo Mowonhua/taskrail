@@ -1,6 +1,6 @@
 use super::{
     accounts::{forbidden, profile},
-    delegation::{can_read, now, Assignment, Work},
+    delegation::{can_read, now, Assignment, Work, REMINDER_MS},
     repository,
     scope::Document,
     AccountKind, Profile, Result, TopicError, TopicRole,
@@ -261,10 +261,24 @@ impl Work<'_> {
             } else {
                 "reply"
             };
-            let whole_thread = mentioned
-                && (self.kind == AccountKind::User
-                    || a.is_some_and(|a| a.include_history)
-                    || delivery);
+            let mut whole_thread = mentioned;
+            if let Some(active) = a {
+                // 关闭历史后，只有用户的显式提及可首次向 Agent 分享委托前的楼层。
+                if mentioned
+                    && self.kind == AccountKind::Agent
+                    && !active.include_history
+                    && (active.agent.id == target || active.reviewer(&target))
+                {
+                    whole_thread = !self
+                        .tx
+                        .prepare(
+                            "SELECT 1 FROM topic_comments WHERE id=?1 AND seq<=?2
+                         AND NOT EXISTS(SELECT 1 FROM topic_inbox WHERE assignment_id=?3
+                            AND recipient=?4 AND root_id=?1)",
+                        )?
+                        .exists(params![root_id, active.history_through, active.id, target])?;
+                }
+            }
             self.tx.execute(
                 "INSERT INTO topic_inbox(recipient,topic_id,task,assignment_id,kind,created_at,comment_id,root_id,through_seq)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
@@ -328,7 +342,7 @@ impl Work<'_> {
              (state='delivered' AND reviewer IS NOT NULL OR
               state IN ('pending','running','cancelling') AND updated_at<=?2)",
         )?;
-        let ids = stmt.query_map(params![self.actor, now() - 300_000], |r| {
+        let ids = stmt.query_map(params![self.actor, now() - REMINDER_MS], |r| {
             r.get::<_, String>(0)
         })?;
         for id in ids {
@@ -336,28 +350,28 @@ impl Work<'_> {
             if !self.visible(&a)? {
                 continue;
             }
-            let kind = if a.state == "delivered" {
-                if a.reviewer.as_ref().is_some_and(|p| p.id == self.actor) {
-                    continue;
-                }
+            let (kind, comment) = if a.state == "delivered" {
                 if let Some(reviewer) = &a.reviewer {
                     if a.permitted_agent(self.tx, &reviewer.id)? {
                         continue;
                     }
                 }
-                "delivery"
+                let comment: String = self.tx.query_row(
+                    "SELECT comment_id FROM delegation_events WHERE assignment_id=?1
+                     AND state='delivered' ORDER BY seq DESC LIMIT 1",
+                    [&a.id],
+                    |r| r.get(0),
+                )?;
+                ("delivery", Some(comment))
             } else {
-                "timeout"
+                ("timeout", None)
             };
             self.tx.execute(
                 "INSERT INTO topic_inbox(recipient,topic_id,task,assignment_id,kind,created_at,comment_id)
-                 SELECT ?1,?2,?3,?4,?5,?6,
-                    CASE WHEN ?5='delivery' THEN (SELECT comment_id FROM delegation_events
-                        WHERE assignment_id=?4 AND state='delivered' ORDER BY seq DESC LIMIT 1) END
+                 SELECT ?1,?2,?3,?4,?5,?6,?7
                  WHERE NOT EXISTS(SELECT 1 FROM topic_inbox WHERE recipient=?1 AND assignment_id=?4
-                    AND kind=?5 AND (created_at>=?7 OR comment_id=(SELECT comment_id FROM delegation_events
-                         WHERE assignment_id=?4 AND state='delivered' ORDER BY seq DESC LIMIT 1)))",
-                params![self.actor,a.topic,a.task,a.id,kind,now(),a.updated_at])?;
+                    AND kind=?5 AND (comment_id=?7 OR (?7 IS NULL AND created_at>=?8)))",
+                params![self.actor,a.topic,a.task,a.id,kind,now(),comment,a.updated_at])?;
         }
         Ok(())
     }

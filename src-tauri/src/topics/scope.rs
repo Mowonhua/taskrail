@@ -125,7 +125,10 @@ pub(super) fn ensure_disjoint(
     doc: &Document,
     task: &TaskAnchor,
 ) -> Result<()> {
-    let mut query=tx.prepare("SELECT task FROM topic_delegations WHERE topic_id=?1 AND state IN ('pending','running','delivered','cancelling')")?;
+    let mut query = tx.prepare(
+        "SELECT task FROM topic_delegations WHERE topic_id=?1
+         AND state IN ('pending','running','delivered','cancelling')",
+    )?;
     for id in query.query_map([topic], |r| r.get::<_, String>(0))? {
         let active = doc.task(&id?)?;
         if active.from < task.to && task.from < active.to {
@@ -136,7 +139,10 @@ pub(super) fn ensure_disjoint(
 }
 
 pub(super) fn check_save(tx: &Transaction<'_>, input: &SaveTopic) -> Result<()> {
-    let mut query=tx.prepare("SELECT task,state='pending' FROM topic_delegations WHERE topic_id=?1 AND state IN ('pending','running','delivered','cancelling')")?;
+    let mut query = tx.prepare(
+        "SELECT task,state='pending' FROM topic_delegations WHERE topic_id=?1
+         AND state IN ('pending','running','delivered','cancelling')",
+    )?;
     let mut rows = query.query([&input.id])?;
     let mut active = Vec::new();
     while let Some(row) = rows.next()? {
@@ -166,7 +172,13 @@ pub(super) fn check_save(tx: &Transaction<'_>, input: &SaveTopic) -> Result<()> 
 }
 
 pub(super) fn ensure_idle(tx: &Transaction<'_>, topic: &str) -> Result<()> {
-    if tx.prepare("SELECT 1 FROM topic_delegations WHERE topic_id=?1 AND state IN ('pending','running','delivered','cancelling')")?.exists([topic])? {
+    if tx
+        .prepare(
+            "SELECT 1 FROM topic_delegations WHERE topic_id=?1
+         AND state IN ('pending','running','delivered','cancelling')",
+        )?
+        .exists([topic])?
+    {
         return Err(locked());
     }
     Ok(())

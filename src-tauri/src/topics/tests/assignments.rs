@@ -558,3 +558,63 @@ fn member(repo: &TopicRepository, role: TopicRole) -> SignedIn {
         .unwrap();
     user
 }
+
+#[test]
+fn reviewer_discussion_only_reaches_executor_on_explicit_contact_and_rechecks_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "执行");
+    let reviewer = new_agent(&repo, "验收");
+    let token = &agent.session.token;
+    let id = call(
+        &repo,
+        LOCAL,
+        "delegate",
+        json!({
+            "topic":TOPIC,"task":FIRST,"agent":agent.profile.id,"reviewer":reviewer.profile.id,
+            "expectedRevision":1,"includeHistory":false
+        }),
+    )["id"]
+        .clone();
+    call(&repo, token, "claim", json!({"id":id}));
+    call(
+        &repo,
+        token,
+        "deliver",
+        json!({"id":id,"fence":1,"body":"交付"}),
+    );
+    let root = post(&repo, FIRST, "另开讨论");
+    let args = json!({"topic":TOPIC,"task":FIRST,
+        "replyTo":root["id"],"body":"普通讨论","mentions":[reviewer.profile.id]});
+    let question = call(&repo, LOCAL, "post_comment", args);
+    let mut answer = json!({"topic":TOPIC,"task":FIRST,"assignmentId":id,"fence":1,
+        "replyTo":question["id"],"body":"答复"});
+    call(
+        &repo,
+        &reviewer.session.token,
+        "post_comment",
+        answer.clone(),
+    );
+    assert_eq!(inbox(&repo, token), json!([]));
+    answer["mentions"] = json!([agent.profile.id]);
+    call(&repo, &reviewer.session.token, "post_comment", answer);
+    assert_eq!(
+        inbox(&repo, token)[0]["comments"].as_array().unwrap().len(),
+        4
+    );
+    repo.local()
+        .revoke_agent_session(&reviewer.profile.id)
+        .unwrap();
+    let notices = inbox(&repo, LOCAL);
+    assert_eq!(
+        notices
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["kind"] == "delivery")
+            .count(),
+        1
+    );
+    assert_eq!(inbox(&repo, LOCAL), notices);
+}
