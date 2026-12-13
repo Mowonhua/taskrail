@@ -13,7 +13,7 @@
 
 ## 定位符约定
 
-- 整个文件即一个测试入口或组件模块时，定位符写 `<module>`，例如 `scripts/test-sync-ui.mjs::<module>`、`src/lib/SyncPanel.svelte::<module>`。
+- 整个文件即一个测试入口或组件模块时，定位符写 `<module>`，例如 `scripts/test-sync-ui.mjs::<module>`、`src/lib/collaboration/ServicePanel.svelte::<module>`。
 - 类成员写 `类名.成员名`，模块内联测试写 `tests::函数名`，描述式用例写 `describe > it` 的完整名称。
 - 参数化用例（`it.each`、`%s` 模板）写参数展开后的用例名，便于直接定位所验证的样例。
 - 场景引用多个测试时用半角逗号加空格分隔；定位符自身的半角或全角逗号、单元格内的竖线分别写作 `\,`、`\，`、`\|`。
@@ -24,13 +24,14 @@
 |---|---|---|
 | 桌面窗口 | [window.md](window.md) | Windows 窗口材质与显示过渡 |
 | 桌面更新 | [update.md](update.md) | 桌面版本检查、续传下载、签名校验与安装交接 |
-| 移动编辑 | [mobile.md](mobile.md) | Android 平台隔离、托管文件、触屏导航和应用更新 |
-| 局域网同步 | [sync.md](sync.md) | 配对、版本合并、持久化与文档接收 |
-| Markdown 画布 | [canvas.md](canvas.md) | 内嵌自由白板、共享图片附件和完整文档搬运 |
-| 项目导航 | [navigation.md](navigation.md) | 项目列表的标识、切换、排序、全文搜索与全部待办聚合控制 |
-| 任务编辑 | [task-editing.md](task-editing.md) | 子任务完成、排序、显示、编辑器待办锚点身份维护与本机恢复草稿锚点保留 |
-| 主题持久化 | [topics.md](topics.md) | 本机 SQLite 主题仓储、本机备份恢复与设置入口、九个 Tauri 命令、异步持久化端口与浏览器 IndexedDB 预览存储 |
+| 移动编辑 | [mobile.md](mobile.md) | Android 平台隔离、本机主题存储、触屏导航和应用更新 |
+| 同步与实时协作 | [sync.md](sync.md) | 统一主题服务离线合并、配对与加密凭据、共享冲突界面与活动主题实时协作 |
+| Markdown 画布 | [canvas.md](canvas.md) | 内嵌自由白板、共享与受权图片附件和完整主题包搬运 |
+| 主题导航 | [navigation.md](navigation.md) | 主题直写创建、图标标识、置顶排序、统一跨服务侧栏、阅读位置恢复、全文搜索与全部待办聚合控制 |
+| 任务编辑 | [task-editing.md](task-editing.md) | 子任务完成、排序、跨锁兄弟归档、源码分区保护、编辑器待办锚点身份维护与本机恢复草稿锚点保留 |
+| 主题持久化 | [topics.md](topics.md) | 本机与独立服务 SQLite 主题仓储、统一具名 RPC、本机备份恢复与图片隔离、持久化端口与主题迁移 |
 | 身份与授权 | [auth.md](auth.md) | 服务账户初始化、密码与限时会话凭证、一次性设备配对、主题四级成员授权及 Agent 独立身份与分权授权 |
+| 定向委托与待办评论 | [assignments.md](assignments.md) | 待办定向委托内核与防重叠锁定、楼中楼评论与定向通知收件箱、待办行原位交互时间轴及委托设置列表面板 |
 | 行内 Markdown | [markdown-inline.md](markdown-inline.md) | 行内语法排版与删除线定界符判定 |
 | 阅读排版 | [reading.md](reading.md) | 正文字体、字号、宽度与段首缩进等本机阅读参数 |
 | Agent 接入 | [agent.md](agent.md) | 外部 Agent 宿主命令行、工作区连接管理、STDIO MCP 与 Streamable HTTP MCP 接入 |
