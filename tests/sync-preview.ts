@@ -1,10 +1,33 @@
-/** 开发服务器专用的界面验收入口，不参与应用生产构建。 */
+import { mockIPC } from '@tauri-apps/api/mocks';
 import { mount } from 'svelte';
-import Preview from './SyncPreview.svelte';
+import ServicePanel from '../src/lib/collaboration/ServicePanel.svelte';
 import '../src/app.css';
-import '../src/lib/editor/editor.css';
 import { applyTheme, builtInThemes } from '../src/lib/themes';
+
 const params = new URLSearchParams(location.search);
-applyTheme(document.documentElement, builtInThemes.find(theme => theme.id === params.get('theme')) ?? builtInThemes[0], params.get('mode') === 'dark' ? 'dark' : 'light', false);
-document.documentElement.classList.toggle('mobile-platform', params.has('mobile'));
-mount(Preview, { target: document.getElementById('app')! });
+const mobile = params.has('mobile');
+const theme = builtInThemes.find(item => item.id === params.get('theme'));
+if (!theme) throw new Error('未找到验收主题');
+applyTheme(document.documentElement, theme, params.get('mode') === 'dark' ? 'dark' : 'light', false);
+document.documentElement.classList.toggle('mobile-platform', mobile);
+
+Object.defineProperty(window, 'isTauri', { value: true });
+mockIPC((command, args) => {
+  if (command === 'topic_service_info') {
+    return { running: true, lan: true, urls: ['https://desktop.test:8443'], certificate: 'YQ==' };
+  }
+  if (command === 'topic_rpc' && (args as { request: { action: string } }).request.action === 'pairing_code') {
+    return { id: 'device', purpose: 'pair', token: 'one-time-code', expires: 1900000000 };
+  }
+  if (command === 'plugin:taskrail-mobile|prepare') {
+    return Promise.reject({ message: '局域网权限已拒绝，请在系统设置中允许后重试' });
+  }
+  throw new Error(`未预期的原生命令 ${command}`);
+});
+mount(ServicePanel, {
+  target: document.getElementById('app')!,
+  props: {
+    desktop: !mobile,
+    localProfile: { id: 'local', name: '本机用户', avatar: null, kind: 'user' },
+  },
+});
