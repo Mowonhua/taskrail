@@ -188,3 +188,100 @@ fn membership_applies_to_both_sections_and_revocation_blocks_replay() {
     denied(reader.save_topic(edit));
     owner.delete_topic(TOPIC, 5).unwrap();
 }
+
+#[test]
+fn replacing_topics_drops_memberships_and_keeps_live_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let owner = repo.local();
+    let signed = register(&repo, "成员");
+    let user = repo.session(&signed.session.token);
+    owner.create_topic(twins()).unwrap();
+    owner
+        .set_member(TOPIC, &signed.profile.id, Some(TopicRole::Editor))
+        .unwrap();
+    user.read_topic(TOPIC).unwrap();
+    repo.write(|tx| {
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE restored AS SELECT * FROM topics;
+             DELETE FROM topics;
+             INSERT INTO topics SELECT * FROM restored;",
+        )?;
+        assert!(!tx.prepare("PRAGMA main.foreign_key_check")?.exists([])?);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(user.profile().unwrap(), signed.profile);
+    denied(user.read_topic(TOPIC));
+    assert_eq!(owner.members(TOPIC).unwrap().len(), 1);
+}
+
+#[test]
+fn agent_grants_are_independent_of_membership_and_of_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let owner = repo.local();
+    let guest = register(&repo, "成员");
+    let user = repo.session(&guest.session.token);
+    let user_id = &guest.profile.id;
+    let issued = owner.create_agent("小墨", Some("green")).unwrap();
+    let id = &issued.profile.id;
+    let agent = repo.session(&issued.session.token);
+    assert_eq!(agent.profile().unwrap().kind, AccountKind::Agent);
+    assert!(owner.find_user("小墨").unwrap().is_none());
+    assert!(repo.login("小墨", PASSWORD).is_err());
+    let manage = AgentRights {
+        can_manage: true,
+        can_use: false,
+    };
+    let use_only = AgentRights {
+        can_manage: false,
+        can_use: true,
+    };
+    assert_eq!(owner.agents().unwrap()[0].rights, manage);
+    assert!(owner.set_agent_rights(id, LOCAL_ACTOR, use_only).is_err());
+    assert!(owner.set_agent_rights(id, id, manage).is_err());
+    owner.create_topic(twins()).unwrap();
+    owner
+        .set_member(TOPIC, user_id, Some(TopicRole::Editor))
+        .unwrap();
+    assert!(user.agents().unwrap().is_empty());
+    assert!(owner
+        .set_member(TOPIC, id, Some(TopicRole::Viewer))
+        .is_err());
+    denied(repo.create_topic(id, twins()));
+    denied(agent.list_topics());
+    denied(agent.read_topic(TOPIC));
+    denied(agent.create_topic(twins()));
+    denied(agent.pairing_code());
+    denied(agent.create_agent("其他", None));
+    denied(agent.update_profile("他人", None));
+    owner.set_agent_rights(id, user_id, use_only).unwrap();
+    assert_eq!(user.agents().unwrap()[0].rights, use_only);
+    denied(user.set_agent_rights(id, user_id, manage));
+    denied(user.update_agent(id, "篡改", None));
+    denied(user.agent_grants(id));
+    denied(user.rotate_agent_session(id));
+    denied(user.revoke_agent_session(id));
+    owner.set_member(TOPIC, user_id, None).unwrap();
+    denied(user.read_topic(TOPIC));
+    assert_eq!(user.agents().unwrap()[0].rights, use_only);
+    owner.set_agent_rights(id, user_id, manage).unwrap();
+    assert_eq!(user.agents().unwrap()[0].rights, manage);
+    assert_eq!(user.agent_grants(id).unwrap().len(), 2);
+    let renamed = user.update_agent(id, "新名", None).unwrap();
+    assert_eq!(renamed.id, *id);
+    assert_eq!(agent.profile().unwrap(), renamed);
+    let rotated = user.rotate_agent_session(id).unwrap();
+    assert_eq!(agent.profile().unwrap_err().code, "UNAUTHORIZED");
+    let fresh = repo.session(&rotated.session.token);
+    assert_eq!(fresh.profile().unwrap(), renamed);
+    owner
+        .set_agent_rights(id, user_id, AgentRights::default())
+        .unwrap();
+    assert!(user.agents().unwrap().is_empty());
+    denied(user.revoke_agent_session(id));
+    owner.revoke_agent_session(id).unwrap();
+    assert_eq!(fresh.profile().unwrap_err().code, "UNAUTHORIZED");
+}

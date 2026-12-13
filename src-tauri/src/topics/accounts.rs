@@ -4,7 +4,7 @@ use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
 };
 use rand::rngs::OsRng;
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
@@ -188,15 +188,19 @@ fn insert_user(
     Ok(id)
 }
 
-pub(super) fn profile_row(row: &Row<'_>) -> rusqlite::Result<Profile> {
+fn account_kind(row: &Row<'_>) -> rusqlite::Result<AccountKind> {
     let kind: String = row.get(1)?;
+    match kind.as_str() {
+        "user" => Ok(AccountKind::User),
+        "agent" => Ok(AccountKind::Agent),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
+pub(super) fn profile_row(row: &Row<'_>) -> rusqlite::Result<Profile> {
     Ok(Profile {
         id: row.get(0)?,
-        kind: match kind.as_str() {
-            "user" => AccountKind::User,
-            "agent" => AccountKind::Agent,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        },
+        kind: account_kind(row)?,
         name: row.get(2)?,
         avatar: row.get(3)?,
     })
@@ -210,6 +214,24 @@ pub(super) fn profile(tx: &Transaction<'_>, id: &str) -> Result<Profile> {
     )
     .optional()?
     .ok_or_else(unauthorized)
+}
+
+pub(super) fn set_profile(
+    tx: &Transaction<'_>,
+    id: &str,
+    name: &str,
+    avatar: Option<&str>,
+) -> Result<Profile> {
+    let name = valid_name(name)?;
+    validate_avatar(avatar)?;
+    if tx.execute(
+        "UPDATE OR IGNORE accounts SET name=?2, avatar=?3 WHERE id=?1",
+        params![id, name, avatar],
+    )? == 0
+    {
+        return Err(name_taken());
+    }
+    profile(tx, id)
 }
 
 fn token_hash(token: &str) -> [u8; 32] {
@@ -346,13 +368,13 @@ impl TopicRepository {
 }
 
 impl TopicAccess<'_> {
-    fn identity(&self, conn: &Connection, users_only: bool) -> Result<String> {
+    pub(super) fn identity(&self, tx: &Transaction<'_>) -> Result<(String, AccountKind)> {
         match self.source {
             Source::Trusted(actor) => {
                 if actor.trim().is_empty() {
                     return Err(forbidden());
                 }
-                let kind: Option<String> = conn
+                let kind: Option<String> = tx
                     .query_row("SELECT kind FROM accounts WHERE id=?1", [actor], |row| {
                         row.get(0)
                     })
@@ -360,19 +382,24 @@ impl TopicAccess<'_> {
                 if kind.as_deref() == Some("agent") || (actor == LOCAL_ACTOR && kind.is_none()) {
                     return Err(forbidden());
                 }
-                Ok(actor.to_owned())
+                Ok((actor.to_owned(), AccountKind::User))
             }
-            Source::Session(token) => {
-                let (id, kind): (String, String) = conn.query_row(
+            Source::Session(token) => tx
+                .query_row(
                     "SELECT a.id,a.kind FROM account_tokens t JOIN accounts a ON a.id=t.account_id
                      WHERE t.token_hash=?1 AND t.purpose='session' AND t.expires>unixepoch()",
-                    [token_hash(token)], |row| Ok((row.get(0)?, row.get(1)?))
-                ).optional()?.ok_or_else(unauthorized)?;
-                if users_only && kind != "user" {
-                    return Err(forbidden());
-                }
-                Ok(id)
-            }
+                    [token_hash(token)],
+                    |row| Ok((row.get(0)?, account_kind(row)?)),
+                )
+                .optional()?
+                .ok_or_else(unauthorized),
+        }
+    }
+
+    fn user_id(&self, tx: &Transaction<'_>) -> Result<String> {
+        match self.identity(tx)? {
+            (id, AccountKind::User) => Ok(id),
+            (_, AccountKind::Agent) => Err(forbidden()),
         }
     }
 
@@ -382,35 +409,24 @@ impl TopicAccess<'_> {
     ) -> Result<T> {
         let mut conn = self.repo.connect()?;
         let tx = conn.transaction()?;
-        op(&tx, &self.identity(&tx, true)?)
+        op(&tx, &self.user_id(&tx)?)
     }
 
     pub(super) fn write_user<T>(
         &self,
         op: impl FnOnce(&Transaction<'_>, &str) -> Result<T>,
     ) -> Result<T> {
-        self.repo.write(|tx| op(tx, &self.identity(tx, true)?))
+        self.repo.write(|tx| op(tx, &self.user_id(tx)?))
     }
 
     pub fn profile(&self) -> Result<Profile> {
         let mut conn = self.repo.connect()?;
         let tx = conn.transaction()?;
-        profile(&tx, &self.identity(&tx, false)?)
+        profile(&tx, &self.identity(&tx)?.0)
     }
 
     pub fn update_profile(&self, name: &str, avatar: Option<&str>) -> Result<Profile> {
-        let name = valid_name(name)?;
-        validate_avatar(avatar)?;
-        self.write_user(|tx, actor| {
-            if tx.execute(
-                "UPDATE OR IGNORE accounts SET name=?2, avatar=?3 WHERE id=?1",
-                params![actor, name, avatar],
-            )? == 0
-            {
-                return Err(name_taken());
-            }
-            profile(tx, actor)
-        })
+        self.write_user(|tx, actor| set_profile(tx, actor, name, avatar))
     }
 
     pub fn invite(&self) -> Result<Credential> {
