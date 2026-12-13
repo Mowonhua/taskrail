@@ -29,6 +29,11 @@ export function validateAppConfig(value: unknown): AppConfig | null {
     identities.add(project.id); paths.add(path);
   }
   if (value.activeProjectId !== null && value.activeProjectId !== undefined && typeof value.activeProjectId !== 'string') return fail();
+  if (value.activeTopicId !== null && value.activeTopicId !== undefined && typeof value.activeTopicId !== 'string') return fail();
+  if (value.legacyMigrationDismissed !== undefined && typeof value.legacyMigrationDismissed !== 'boolean') return fail();
+  for (const list of [value.topicOrder, value.pinnedTopicIds, value.importedLegacyKeys]) {
+    if (list !== undefined && (!Array.isArray(list) || list.some(item => !nonempty(item)))) return fail();
+  }
   const themeIds = new Set(builtInThemes.map(theme => theme.id));
   if (value.customThemes !== undefined) {
     if (!Array.isArray(value.customThemes)) return fail();
