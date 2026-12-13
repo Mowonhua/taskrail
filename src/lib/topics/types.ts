@@ -3,17 +3,9 @@
  * 定义范围：与 kernel.md 对齐的主题摘要、正文快照、任务锚点与异步端口接口；不包含持久化实现。
  */
 
-/**
- * 结构职责：记录单个待办在正文中的 UTF-16 范围与最近待办祖先身份。
- * 说明：与 src/lib/editor/task-anchors.ts 保持同形，后续集成时统一类型引用。
- */
-export interface TaskAnchor {
-  id: string;
-  from: number;
-  marker: number;
-  to: number;
-  parentId: string | null;
-}
+import type { TaskAnchor } from '../editor/task-anchors';
+
+export type { TaskAnchor };
 
 /** 结构职责：承载主题列表所需的轻量元数据，不含正文与任务锚点。 */
 export interface TopicSummary {

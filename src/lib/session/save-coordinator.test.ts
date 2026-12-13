@@ -1,7 +1,10 @@
-/** 文件职责：验证自动保存的顺序、外部冲突及恢复保留契约。 */
-import { describe, expect, it, vi } from 'vitest';
-import type { FilePort, FileSnapshot } from '../contracts';
-import { SaveCoordinator, type SaveOptions } from './save-coordinator';
+/** 文件职责：验证自动保存的顺序、主题锚点持久化、元数据串行更新、外部冲突及恢复保留契约。 */
+import 'fake-indexeddb/auto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { FilePort, FileSnapshot, RecoveryDraft } from '../contracts';
+import type { TaskAnchor } from '../editor/task-anchors';
+import { BrowserTopicPort, TopicError } from '../topics';
+import { recoveryDraftDiffers, SaveCoordinator, type SaveOptions } from './save-coordinator';
 
 function fixture(preserveRecovery = false, canReload?: () => boolean) {
   let disk: FileSnapshot = { path: 'a.md', text: 'base', revision: '1' };
@@ -199,6 +202,301 @@ describe('恢复持久化时限与监听补查', () => {
     expect(await saving).toBe(true);
     await vi.waitFor(() => expect(f.getText()).toBe('external after successful write'));
     expect(f.disk().text).toBe('external after successful write');
+    f.saver.dispose();
+  });
+});
+
+describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () => {
+  const openPorts: BrowserTopicPort[] = [];
+  const dbNames: string[] = [];
+
+  async function createTopicFixture(initial?: { persisted?: boolean; text?: string; anchors?: TaskAnchor[]; name?: string; icon?: string }) {
+    const dbName = `save-coordinator-topics-${crypto.randomUUID()}`;
+    dbNames.push(dbName);
+    const topics = new BrowserTopicPort({ dbName });
+    openPorts.push(topics);
+    const id = crypto.randomUUID();
+    let name = initial?.name ?? '未命名主题';
+    let icon = initial?.icon;
+    const recoveryPath = `topics/${id}.md`;
+    const drafts = new Map<string, RecoveryDraft>();
+    const recovery = {
+      saveRecovery: vi.fn(async (draft: RecoveryDraft) => { drafts.set(draft.path, structuredClone(draft)); }),
+      clearRecovery: vi.fn(async (path: string) => { drafts.delete(path); }),
+    };
+
+    const persisted = initial?.persisted ?? true;
+    let text = initial?.text ?? '';
+    let anchors: TaskAnchor[] = initial?.anchors ? structuredClone(initial.anchors) : [];
+    let baseline = { path: recoveryPath, text, anchors: structuredClone(anchors), revision: '0' };
+    if (persisted) {
+      const created = await topics.create({ id, name, icon, text, anchors });
+      baseline = { path: recoveryPath, text: created.text, anchors: created.anchors, revision: String(created.revision) };
+    }
+
+    const status = vi.fn();
+    const onCreated = vi.fn();
+    const onSaved = vi.fn();
+    const onUpdated = vi.fn();
+    const reload = vi.fn<SaveOptions['reload']>((nextText, _reason, nextAnchors) => {
+      text = nextText;
+      if (nextAnchors) anchors = structuredClone([...nextAnchors]);
+    });
+
+    const saver = new SaveCoordinator({
+      topic: {
+        topics,
+        id,
+        name: () => name,
+        icon: () => icon,
+        recoveryPath,
+        recovery,
+        persisted,
+        onCreated,
+        onSaved,
+        onUpdated,
+      },
+      snapshot: baseline,
+      getSnapshot: () => ({ text, anchors }),
+      reload,
+      onStatus: status,
+      delay: 60000,
+    });
+
+    return {
+      dbName,
+      id,
+      recoveryPath,
+      topics,
+      saver,
+      recovery,
+      drafts,
+      status,
+      reload,
+      onCreated,
+      onSaved,
+      onUpdated,
+      setSnapshot(nextText: string, nextAnchors: TaskAnchor[]) {
+        text = nextText;
+        anchors = nextAnchors;
+        saver.changed();
+      },
+      getSnapshot: () => ({ text, anchors }),
+      setLocalMeta(nextName: string, nextIcon?: string) { name = nextName; icon = nextIcon; },
+    };
+  }
+
+  afterEach(async () => {
+    for (const port of openPorts.splice(0)) await port.close();
+    for (const dbName of dbNames.splice(0)) {
+      await new Promise<void>(resolve => {
+        const req = indexedDB.deleteDatabase(dbName);
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
+        req.onblocked = () => resolve();
+      });
+    }
+  });
+
+  it('空白草稿未输入不建档，首个输入立即建档并合并建档期间的新输入', async () => {
+    const f = await createTopicFixture({ persisted: false });
+    expect(f.saver.isPersisted).toBe(false);
+    expect(f.saver.hasLocalChanges).toBe(false);
+    expect(await f.saver.flush()).toBe(true);
+    expect(await f.topics.list()).toEqual([]);
+    expect(f.recovery.saveRecovery).not.toHaveBeenCalled();
+
+    const originalCreate = f.topics.create.bind(f.topics);
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
+    vi.spyOn(f.topics, 'create').mockImplementationOnce(async input => {
+      const created = await originalCreate(input);
+      await createGate;
+      return created;
+    });
+
+    const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 8, parentId: null };
+    f.setSnapshot('- [ ] 第一', [anchorA]);
+    await vi.waitFor(() => expect(f.topics.create).toHaveBeenCalledOnce());
+
+    // 建档等待期间继续输入，完成后必须在同一条保存链上续存到 revision 2。
+    const anchorA2: TaskAnchor = { ...anchorA, to: 10 };
+    f.setSnapshot('- [ ] 第一条笔', [anchorA2]);
+    releaseCreate();
+
+    await vi.waitFor(() => expect(f.saver.isPersisted).toBe(true));
+    expect(await f.saver.flush()).toBe(true);
+
+    const stored = await f.topics.read(f.id);
+    expect(stored.revision).toBe(2);
+    expect(stored.text).toBe('- [ ] 第一条笔');
+    expect(stored.anchors).toEqual([anchorA2]);
+    expect(f.onCreated).toHaveBeenCalledOnce();
+    expect(f.onSaved).toHaveBeenCalledOnce();
+    expect(f.drafts.size).toBe(0);
+    f.saver.dispose();
+  });
+
+  it('同文换位（正文完全一致但锚点顺序互换）被识别为未保存并持久化到新版本', async () => {
+    const text = '- [ ] 买牛奶\n- [ ] 买牛奶';
+    const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 9, parentId: null };
+    const anchorB: TaskAnchor = { id: crypto.randomUUID(), from: 10, marker: 12, to: 19, parentId: null };
+    const f = await createTopicFixture({ persisted: true, text, anchors: [anchorA, anchorB] });
+
+    expect(f.saver.hasLocalChanges).toBe(false);
+    const swapped: TaskAnchor[] = [
+      { id: anchorB.id, from: 0, marker: 2, to: 9, parentId: null },
+      { id: anchorA.id, from: 10, marker: 12, to: 19, parentId: null },
+    ];
+    f.setSnapshot(text, swapped);
+    expect(f.saver.hasLocalChanges).toBe(true);
+    expect(await f.saver.flush()).toBe(true);
+    expect(f.saver.hasLocalChanges).toBe(false);
+
+    // 重新打开全新 IndexedDB 连接，确认换位后的稳定 ID 已真实持久化。
+    const reopened = new BrowserTopicPort({ dbName: f.dbName });
+    openPorts.push(reopened);
+    const doc = await reopened.read(f.id);
+    expect(doc.revision).toBe(2);
+    expect(doc.text).toBe(text);
+    expect(doc.anchors.map(item => item.id)).toEqual([anchorB.id, anchorA.id]);
+    f.saver.dispose();
+  });
+
+  it('仅修改元数据（改名/改图标）推进 revision 而不与未保存或并发编辑冲突、不丢失正文', async () => {
+    const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 8, parentId: null };
+    const f = await createTopicFixture({ persisted: true, text: '- [ ] 初始', anchors: [anchorA], name: '旧名' });
+
+    // 本地存在未落盘编辑，期间改名和换图标。
+    const anchorA2: TaskAnchor = { ...anchorA, to: 10 };
+    f.setSnapshot('- [ ] 初始编辑', [anchorA2]);
+    expect(f.saver.hasLocalChanges).toBe(true);
+
+    const updated = await f.saver.updateMetadata({ name: '新主题名', icon: 'emoji:📌', archived: false });
+    expect(updated.revision).toBe(2);
+    expect(updated.name).toBe('新主题名');
+    expect(updated.icon).toBe('emoji:📌');
+    // 未保存的正文编辑仍然标记 dirty，不会因为元数据推进 revision 而被误清或报冲突。
+    expect(f.saver.hasLocalChanges).toBe(true);
+
+    expect(await f.saver.flush()).toBe(true);
+    const stored = await f.topics.read(f.id);
+    expect(stored.revision).toBe(3);
+    expect(stored.name).toBe('新主题名');
+    expect(stored.icon).toBe('emoji:📌');
+    expect(stored.text).toBe('- [ ] 初始编辑');
+    expect(stored.anchors).toEqual([anchorA2]);
+    f.saver.dispose();
+  });
+
+  it('其他窗口仅改名时，聚焦检查和保存重试都保留本地编辑与对方名称', async () => {
+    const f = await createTopicFixture({ persisted: true, text: '原文' });
+    f.setSnapshot('未保存的编辑', []);
+    await f.topics.update({ id: f.id, expectedRevision: 1, name: '外部名称', archived: false });
+    await f.saver.checkExternal();
+    expect(f.reload).not.toHaveBeenCalled();
+    expect(f.onUpdated).toHaveBeenCalledWith(expect.objectContaining({ name: '外部名称' }));
+    expect(f.saver.hasLocalChanges).toBe(true);
+    await f.topics.update({ id: f.id, expectedRevision: 2, name: '最新名称', archived: false });
+    expect(await f.saver.flush()).toBe(true);
+    expect(await f.topics.read(f.id)).toMatchObject({ name: '最新名称', text: '未保存的编辑', revision: 4 });
+    f.saver.dispose();
+  });
+
+  it('真实并发冲突保留双方内容与待办身份，并支持选用外部版本或保留本地版本', async () => {
+    const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 8, parentId: null };
+    const f = await createTopicFixture({ persisted: true, text: '- [ ] 基线', anchors: [anchorA] });
+
+    // 另一端先写入 revision 2。
+    const anchorRemote: TaskAnchor = { id: anchorA.id, from: 0, marker: 2, to: 10, parentId: null };
+    await f.topics.save({
+      id: f.id,
+      expectedRevision: 1,
+      operationId: crypto.randomUUID(),
+      text: '- [ ] 外部修改',
+      anchors: [anchorRemote],
+    });
+
+    const anchorLocal: TaskAnchor = { id: anchorA.id, from: 0, marker: 2, to: 10, parentId: null };
+    f.setSnapshot('- [ ] 本地草稿', [anchorLocal]);
+    expect(await f.saver.flush()).toBe(false);
+
+    const lastStatus = f.status.mock.calls.at(-1)?.[0];
+    expect(lastStatus.kind).toBe('conflict');
+    expect(lastStatus.external.text).toBe('- [ ] 外部修改');
+    expect(lastStatus.external.anchors).toEqual([anchorRemote]);
+    expect(f.drafts.get(f.recoveryPath)).toMatchObject({
+      text: '- [ ] 本地草稿',
+      anchors: [anchorLocal],
+    });
+
+    // 选用外部版本：恢复草稿仍被保护，编辑器同步切换到外部正文与锚点。
+    await f.saver.acceptExternal(lastStatus.external);
+    expect(f.getSnapshot().text).toBe('- [ ] 外部修改');
+    expect(f.getSnapshot().anchors).toEqual([anchorRemote]);
+    expect(f.saver.hasProtectedRecovery).toBe(true);
+    expect(f.drafts.get(f.recoveryPath)?.text).toBe('- [ ] 本地草稿');
+
+    // 再触发一次冲突并选择保留本地版本。
+    await f.topics.save({
+      id: f.id,
+      expectedRevision: 2,
+      operationId: crypto.randomUUID(),
+      text: '- [ ] 第三版外部',
+      anchors: [{ id: anchorA.id, from: 0, marker: 2, to: 11, parentId: null }],
+    });
+    const localOverride: TaskAnchor = { id: anchorA.id, from: 0, marker: 2, to: 11, parentId: null };
+    f.setSnapshot('- [ ] 本地胜出版', [localOverride]);
+    expect(await f.saver.flush()).toBe(false);
+    const conflict2 = f.status.mock.calls.at(-1)?.[0];
+    expect(conflict2.kind).toBe('conflict');
+    expect(await f.saver.keepLocal(conflict2.external)).toBe(true);
+
+    const finalDoc = await f.topics.read(f.id);
+    expect(finalDoc.revision).toBe(4);
+    expect(finalDoc.text).toBe('- [ ] 本地胜出版');
+    expect(finalDoc.anchors).toEqual([localOverride]);
+    f.saver.dispose();
+  });
+
+  it('保存失败重试复用同一 operationId 实现幂等，恢复草稿检测覆盖仅锚点差异', async () => {
+    const text = '- [ ] 同文\n- [ ] 同文';
+    const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 8, parentId: null };
+    const anchorB: TaskAnchor = { id: crypto.randomUUID(), from: 9, marker: 11, to: 17, parentId: null };
+    const swapped: TaskAnchor[] = [
+      { id: anchorB.id, from: 0, marker: 2, to: 8, parentId: null },
+      { id: anchorA.id, from: 9, marker: 11, to: 17, parentId: null },
+    ];
+    expect(recoveryDraftDiffers(
+      { path: 'topics/x.md', text, anchors: swapped, baseRevision: '1', savedAt: 1 },
+      { text, anchors: [anchorA, anchorB] },
+    )).toBe(true);
+    expect(recoveryDraftDiffers(
+      { path: 'topics/x.md', text, anchors: [anchorA, anchorB], baseRevision: '1', savedAt: 1 },
+      { text, anchors: [anchorA, anchorB] },
+    )).toBe(false);
+
+    const f = await createTopicFixture({ persisted: true, text, anchors: [anchorA, anchorB] });
+    const realSave = f.topics.save.bind(f.topics);
+    const seenOps: string[] = [];
+    vi.spyOn(f.topics, 'save')
+      .mockImplementationOnce(async input => {
+        seenOps.push(input.operationId);
+        // 模拟写入已落库但返回前发生传输中断。
+        await realSave(input);
+        throw new TopicError('TOPIC_IO', '连接中断');
+      })
+      .mockImplementationOnce(async input => {
+        seenOps.push(input.operationId);
+        return realSave(input);
+      });
+
+    f.setSnapshot(text, swapped);
+    expect(await f.saver.flush()).toBe(false);
+    expect(await f.saver.flush()).toBe(true);
+    expect(seenOps).toHaveLength(2);
+    expect(seenOps[0]).toBe(seenOps[1]);
+    expect((await f.topics.read(f.id)).revision).toBe(2);
     f.saver.dispose();
   });
 });

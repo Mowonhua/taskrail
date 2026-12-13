@@ -17,6 +17,7 @@ export type ViewMode = 'todo' | 'archive' | 'source';
 export type CanvasPreviewDensity = 'compact' | 'medium' | 'spacious';
 import type { ThemeDefinition, ThemeMode } from './themes';
 import type { LocalePreference } from './i18n';
+import type { TaskAnchor } from './editor/task-anchors';
 /** 结构职责：保存阅读参数；theme 保留旧版明暗模式语义，themeId 缺省时使用纸面主题。 */
 export interface Preferences {
   /** 界面语言；旧配置缺省为简体中文，system 跟随操作系统语言。 */
@@ -56,6 +57,16 @@ export interface WindowPlacement {
 /** 结构职责：保存独立于 Markdown 的配置；正文及编辑历史不属于配置。 */
 export interface AppConfig {
   projects: Project[]; activeProjectId: string | null; preferences: Preferences; projectViews: Record<string, ProjectView>;
+  /** 当前停留的主题标识；独立于旧版 activeProjectId，避免旧路径配置替代主题库。 */
+  activeTopicId?: string | null;
+  /** 本机个人主题排序偏好（主题 UUID 列表）；新主题默认排在末尾。 */
+  topicOrder?: string[];
+  /** 本机个人置顶主题列表；置顶主题优先排在侧栏顶部。 */
+  pinnedTopicIds?: string[];
+  /** 已完成迁入的旧版文件规范键；保留原始 projects 与 inspiration 以便随时续迁。 */
+  importedLegacyKeys?: string[];
+  /** 用户关闭旧版迁移提示横幅后的本机标记；不影响导入菜单中的旧版来源。 */
+  legacyMigrationDismissed?: boolean;
   /** 退出全部待办聚合的本机个人偏好；只影响全部待办视图，不影响全文搜索、折叠与定位。 */
   excludedProjectIds?: string[];
   /** 完整保存已导入主题，不依赖原 JSON 文件路径。 */ customThemes?: ThemeDefinition[];
@@ -80,8 +91,8 @@ export interface ProjectView {
 export interface SourceReturn { cursor: number; scrollTop: number; anchor: number; offset: number }
 /** 结构职责：承载读取时的文本与磁盘基线；revision 是不透明的内容指纹。 */
 export interface FileSnapshot { path: string; text: string; revision: string }
-/** 结构职责：记录未落盘修改和原始基线，用于异常退出恢复与冲突判断。 */
-export interface RecoveryDraft { path: string; text: string; baseRevision: string; savedAt: number }
+/** 结构职责：记录未落盘修改和原始基线，用于异常退出恢复与冲突判断；可选携带待办稳定身份。 */
+export interface RecoveryDraft { path: string; text: string; baseRevision: string; savedAt: number; anchors?: TaskAnchor[] }
 /**
  * 接口职责：隔离平台文件访问与应用编辑策略。
  * 调用方：项目会话与保存协调器。
