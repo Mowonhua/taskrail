@@ -249,6 +249,7 @@ impl Work<'_> {
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10)",
             params![id,topic,task,self.actor,body,root_id,reply_to,json!(explicit).to_string(),time,assignment])?;
         let seq = self.tx.last_insert_rowid();
+        super::collab::touch(self.tx, topic)?;
         for target in recipients {
             if target == self.actor {
                 continue;
@@ -305,6 +306,7 @@ impl Work<'_> {
         {
             return Err(forbidden());
         }
+        let deleted = matches!(edit, Edit::Delete);
         match edit {
             Edit::Like(liked) => {
                 if liked {
@@ -328,10 +330,14 @@ impl Work<'_> {
             Edit::Delete => {
                 self.tx
                     .execute("DELETE FROM topic_comments WHERE id=?1 OR root_id=?1", [id])?;
-                return Ok(Value::Null);
             }
         }
-        Ok(json!(self.comment(id)?))
+        super::collab::touch(self.tx, &old.topic)?;
+        if deleted {
+            Ok(Value::Null)
+        } else {
+            Ok(json!(self.comment(id)?))
+        }
     }
 }
 

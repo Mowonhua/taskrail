@@ -53,8 +53,12 @@ fn error(error: TopicError) -> Response<Full<Bytes>> {
     let status = match error.code {
         "UNAUTHORIZED" | "INVALID_CREDENTIALS" => StatusCode::UNAUTHORIZED,
         "TOPIC_FORBIDDEN" => StatusCode::FORBIDDEN,
-        "TOPIC_NOT_FOUND" | "USER_NOT_FOUND" | "ROUTE_NOT_FOUND" => StatusCode::NOT_FOUND,
-        "TOPIC_CONFLICT" | "TOPIC_EXISTS" | "NAME_TAKEN" => StatusCode::CONFLICT,
+        "TOPIC_NOT_FOUND" | "TASK_NOT_FOUND" | "USER_NOT_FOUND" | "ROUTE_NOT_FOUND" => {
+            StatusCode::NOT_FOUND
+        }
+        "TOPIC_CONFLICT" | "TOPIC_EXISTS" | "NAME_TAKEN" | "TASK_LOCKED" | "STALE_LEASE" => {
+            StatusCode::CONFLICT
+        }
         "TOPIC_STORAGE" => StatusCode::INTERNAL_SERVER_ERROR,
         "TOPIC_LOCKED" => StatusCode::SERVICE_UNAVAILABLE,
         "REQUEST_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,

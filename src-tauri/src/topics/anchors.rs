@@ -6,7 +6,7 @@ pub(super) fn validate(text: &str, anchors: &[TaskAnchor]) -> Result<String> {
     let mut ancestors: Vec<&TaskAnchor> = Vec::new();
     let mut supplied = anchors.iter();
     let invalid = || TopicError::invalid("待办锚点与正文中的位置或层级不一致。");
-    for item in list_items(text) {
+    for item in scan(text, |_| {}) {
         let Some(marker) = item.marker else { continue };
         let anchor = supplied.next().ok_or_else(invalid)?;
         validate_id(&anchor.id)?;
@@ -226,14 +226,24 @@ fn container_prefix(line: &str, stack: &[Container]) -> (Prefix, usize) {
     (base, depth)
 }
 
-fn list_items(text: &str) -> Vec<Item> {
+pub(super) fn visit_canvases(text: &str, visit: impl FnMut(&str)) {
+    if text.contains("canvas") {
+        scan(text, visit);
+    }
+}
+
+fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     let mut stack: Vec<Container> = Vec::new();
     let mut block: Option<Block> = None;
     let mut paragraph = None;
     let mut start = 0;
     let mut end = 0;
+    let mut canvas_start = None;
+    let mut next_byte = 0;
     for line in text.split('\n') {
+        let line_byte = next_byte;
+        next_byte += line.len() + 1;
         let offset = start;
         let line_end = offset + line.encode_utf16().count();
         start = line_end + 1;
@@ -243,6 +253,9 @@ fn list_items(text: &str) -> Vec<Item> {
         if depth == stack.len() {
             if let Some(open) = &block {
                 if open.closed(content, false, mark.column - base.column) {
+                    if let Some(from) = canvas_start.take() {
+                        canvas(&text[from..line_byte]);
+                    }
                     block = None;
                 }
                 if !line.trim().is_empty() || block.is_some() {
@@ -252,6 +265,7 @@ fn list_items(text: &str) -> Vec<Item> {
             }
         }
         block = None;
+        canvas_start = None;
         if line.trim_matches([' ', '\r', '\t']).is_empty() {
             paragraph = None;
             continue;
@@ -330,6 +344,11 @@ fn list_items(text: &str) -> Vec<Item> {
                 continue;
             }
             if let Some(open) = Block::open(content) {
+                if let Block::Fence(fence) = &open {
+                    if content[fence.len()..].trim() == "canvas" {
+                        canvas_start = Some(next_byte);
+                    }
+                }
                 if !open.closed(content, true, indent) {
                     block = Some(open);
                 }

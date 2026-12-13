@@ -4,8 +4,10 @@ use serde_json::json;
 use std::sync::{Arc, Barrier};
 use tempfile::TempDir;
 
+mod assets;
 mod assignments;
 mod authorization;
+mod collab;
 
 const TOPIC: &str = "8473139f-c3a4-4246-9aac-4202c4365368";
 const OTHER: &str = "8473139f-c3a4-4246-9aac-4202c4365369";

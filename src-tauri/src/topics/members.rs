@@ -99,6 +99,7 @@ impl TopicAccess<'_> {
                 return Err(forbidden());
             }
             require_user(tx, account)?;
+            super::collab::touch(tx, topic)?;
             let role = match role {
                 Some(TopicRole::Owner) => return Err(forbidden()),
                 Some(TopicRole::Editor) => "editor",
@@ -118,6 +119,10 @@ impl TopicAccess<'_> {
                 params![topic, account, role],
             )?;
             Ok(())
-        })
+        })?;
+        if role.is_none() {
+            self.repo.collab.forget(topic, account);
+        }
+        Ok(())
     }
 }

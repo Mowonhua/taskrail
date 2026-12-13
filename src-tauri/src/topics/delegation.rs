@@ -185,7 +185,7 @@ impl Assignment {
             "INSERT INTO delegation_events(topic_id,assignment_id,actor,state,created_at,reason,comment_id)
              VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![self.topic,self.id,work.actor,self.state,self.updated_at,reason,comment])?;
-        Ok(())
+        super::collab::touch(work.tx, &self.topic)
     }
 
     fn notify(&self, tx: &Transaction<'_>, recipient: &str, kind: &str) -> Result<()> {

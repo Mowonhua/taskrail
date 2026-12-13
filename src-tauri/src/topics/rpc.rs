@@ -1,6 +1,10 @@
 use super::{
-    backup::LocalStore, commands::decode, AgentRights, CreateTopic, Result, SaveTopic, TopicAccess,
-    TopicError, TopicRepository, TopicRole, UpdateTopic,
+    assets::UploadChunk,
+    backup::LocalStore,
+    collab::{Presence, Pull},
+    commands::decode,
+    AgentRights, CreateTopic, Result, SaveTopic, TopicAccess, TopicError, TopicRepository,
+    TopicRole, UpdateTopic,
 };
 use super::{
     comments::{Edit, Post},
@@ -49,6 +53,17 @@ pub(super) enum Rpc {
     },
     ListTopics {},
     ReadTopic {
+        id: String,
+    },
+    CollabPull(Pull),
+    CollabPresence(Presence),
+    CollabLeave {
+        topic: String,
+        device_id: String,
+    },
+    PutTopicAsset(UploadChunk),
+    ReadTopicAsset {
+        topic: String,
         id: String,
     },
     CreateTopic {
@@ -225,14 +240,20 @@ impl Rpc {
                 | Self::LikeComment { .. }
                 | Self::DeleteComment { .. }
         );
-        let result = store.mutate(|repo| {
+        let polling = matches!(self, Self::CollabPull(_));
+        let run = |repo: &TopicRepository| {
             let access = match &identity {
                 Identity::Local => repo.local(),
                 #[cfg(any(test, not(target_os = "android")))]
                 Identity::Session(token) => repo.session(token),
             };
             self.execute(repo, access)
-        })?;
+        };
+        // 长轮询只读 WAL 快照，等待期间不能占用恢复屏障。
+        if polling {
+            return run(&store.repo);
+        }
+        let result = store.mutate(run)?;
         if changed {
             store.schedule();
         }
@@ -261,6 +282,13 @@ impl Rpc {
             Self::FindUser { name } => data(access.find_user(&name)?),
             Self::ListTopics {} => data(access.list_topics()?),
             Self::ReadTopic { id } => data(access.read_topic(&id)?),
+            Self::CollabPull(input) => data(access.collab_pull(input)?),
+            Self::CollabPresence(input) => data(access.collab_presence(input)?),
+            Self::CollabLeave { topic, device_id } => {
+                data(access.collab_leave(&topic, &device_id)?)
+            }
+            Self::PutTopicAsset(input) => data(access.put_topic_asset(input)?),
+            Self::ReadTopicAsset { topic, id } => data(access.read_topic_asset(&topic, &id)?),
             Self::CreateTopic { input } => data(access.create_topic(input)?),
             Self::SaveTopic { input } => data(access.save_topic(input)?),
             Self::UpdateTopic { input } => data(access.update_topic(input)?),

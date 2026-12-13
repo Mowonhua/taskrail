@@ -41,7 +41,12 @@ pub(crate) async fn create_topic_backup(state: Store<'_>) -> Result<Backup> {
 
 #[tauri::command]
 pub(crate) async fn restore_topic_backup(state: Store<'_>, id: String) -> Result<()> {
-    run(state, move |store| store.restore(&id)).await
+    run(state, move |store| {
+        store.restore(&id)?;
+        store.repo.collab.notify();
+        Ok(())
+    })
+    .await
 }
 
 pub(super) fn decode<T: DeserializeOwned>(input: Value) -> Result<T> {
