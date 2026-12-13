@@ -2401,6 +2401,25 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     await vi.waitFor(() => expect(document.querySelectorAll('.aggregate-task')).toHaveLength(1));
   });
 
+  it('聚合列表展示后同文待办换位，勾选仍命中原待办身份', async () => {
+    await start(['正文', '- [ ] 采购\n- [ ] 采购']);
+    button(/全部待办/).click();
+    await vi.waitFor(() => expect(document.querySelectorAll('.aggregate-checkbox')).toHaveLength(2));
+    const doc = await topicStore.read(secondTopic.id);
+    const [first, second] = doc.anchors;
+    await topicStore.save({
+      id: doc.id, expectedRevision: doc.revision, operationId: crypto.randomUUID(), text: doc.text,
+      anchors: [{ ...first, id: second.id }, { ...second, id: first.id }],
+    });
+    button('完成任务：采购').click();
+    await vi.waitFor(async () => {
+      const saved = await topicStore.read(doc.id);
+      const completed = saved.anchors.find(anchor => anchor.id === first.id)!;
+      expect(saved.text.slice(completed.marker, completed.marker + 3)).toBe('[x]');
+      expect(saved.anchors[0].id).toBe(second.id);
+    });
+  });
+
   it('同文待办在编辑器内换位后，正文不变但锚点 UUID 顺序变更仍落盘并在重启后保持', async () => {
     const identical = '- [ ] 买牛奶\n- [ ] 买牛奶\n';
     await start([identical]);

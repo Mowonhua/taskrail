@@ -168,7 +168,7 @@
   let resultLimit = $state(100);
   // 每条聚合结果保留生成它的语法快照，异步刷新时标题与引用定义不会跨版本混用。
   type AggregateResult = TaskResult & {
-    model: DocumentModel; item: ListItem; path: string;
+    model: DocumentModel; item: ListItem; path: string; taskId: string;
     /** 任务上方二级至六级标题链（外层在前）；一级标题不入链，链为空时任务直属主题分组。 */
     sectionChain: { from: number; text: string }[];
     /** 任务祖先层数及各级祖先子树终点（外层在前），驱动全部待办的层级缩进与父子连线。 */
@@ -756,17 +756,16 @@
     discardUntouchedDraft();
     screen = 'project'; fatal = ''; menuOpen = false; toast = '';
     try {
-      const pendingLock = topicLocks.get(topic.id);
-      if (pendingLock) await pendingLock;
-      if (generation !== openGeneration) return;
-      let session: TopicSession | null | undefined = sessions.get(topic.id);
-      if (!session) {
+      const session = await runWithTopicLock(topic.id, async () => {
+        if (generation !== openGeneration) return null;
+        const existing = sessions.get(topic.id);
+        if (existing) return existing;
         const doc = await topics.read(topic.id);
-        if (generation !== openGeneration) return;
+        if (generation !== openGeneration) return null;
         upsertTopicSummary(toSummary(doc));
-        session = await buildSession(doc, generation);
-        if (!session) return;
-      }
+        return buildSession(doc, generation);
+      });
+      if (!session) return;
       if (generation !== openGeneration) { switching = false; return; }
       switching = true; active = session;
       // 通过含归档搜索定位已归档主题时，不覆盖下次启动恢复的默认活跃主题。
@@ -923,15 +922,15 @@
             return;
           }
           const model = getDocumentModel(session.state);
-          const item = model.items.find(candidate => candidate.from === result.from);
+          const anchor = getTaskAnchors(session.state).find(candidate => candidate.id === result.taskId);
+          const item = model.items.find(candidate => candidate.from === anchor?.from);
           if (!item?.task || item.task.checked) return;
           try {
             if (active?.topic.id === topicId && editor && session.ui.mode !== 'source') {
-              const changes = taskToggleChanges(model, result.from, group);
+              const changes = taskToggleChanges(model, item.from, group);
               editor.view.dispatch({ changes, annotations: isolateHistory.of('full'), userEvent: 'input.complete' });
-              void session.saver.flush();
             } else {
-              const toggled = toggleTaskInState(session.state, result.from, group);
+              const toggled = toggleTaskInState(session.state, item.from, group);
               session.state = toggled.state;
               if (active?.topic.id === topicId && editor) {
                 switching = true;
@@ -939,10 +938,10 @@
                 finally { switching = false; }
               }
               session.saver.changed();
-              void session.saver.flush();
             }
+            completed = await session.saver.flush();
+            if (!completed) notify(session.status.message);
             indexCache.delete(topicId);
-            completed = true;
           } catch (error) {
             if (error instanceof Error && error.message.includes('TASK_GROUP_REQUIRED')) {
               aggregateGroupPrompt = result;
@@ -955,16 +954,19 @@
 
         const resourcePath = topicResourcePath(topicsDir, topicId);
         const doc = await topics.read(topicId);
-        const draft = await files.loadRecovery(resourcePath).catch(() => null);
+        const draft = await files.loadRecovery(resourcePath);
         if (recoveryDraftDiffers(draft, { text: doc.text, anchors: doc.anchors })) {
           notify($t('该主题存在未恢复草稿，请先打开主题处理。'));
           return;
         }
+        if (doc.archived) return;
+        const anchor = doc.anchors.find(candidate => candidate.id === result.taskId);
+        if (!anchor) return;
         const standalone = createStandaloneTopicState(doc.text, doc.anchors);
-        const item = getDocumentModel(standalone).items.find(candidate => candidate.from === result.from);
+        const item = getDocumentModel(standalone).items.find(candidate => candidate.from === anchor.from);
         if (!item?.task || item.task.checked) return;
         try {
-          const toggled = toggleTaskInState(standalone, result.from, group);
+          const toggled = toggleTaskInState(standalone, item.from, group);
           const saved = await topics.save({
             id: doc.id,
             expectedRevision: doc.revision,
@@ -983,9 +985,9 @@
           throw error;
         }
       });
+      if (!aggregateGroupPrompt) await updateIndex();
       if (completed) {
         version += 1;
-        await updateIndex();
         notify(group ? $t('整组已完成') : $t('任务已完成'));
       }
     } catch (error) {
@@ -1070,14 +1072,18 @@
       const needsAggregate = runAggregate && !topic.archived && !excludedProjectIds.has(topic.id);
       if (!needsSearch && !needsAggregate) continue;
       try {
-        const text = sessions.get(topic.id)?.state.doc.toString() ?? (await topics.read(topic.id)).text;
-        const model = modelForTopic(topic.id, text);
+        const state = sessions.get(topic.id)?.state;
+        const snapshot = state
+          ? { text: state.doc.toString(), anchors: getTaskAnchors(state) }
+          : await topics.read(topic.id);
+        const model = modelForTopic(topic.id, snapshot.text);
         if (needsSearch) {
           for (const hit of searchDocument(model, query, { topicName: topic.name, tasksOnly, includeArchived, topicArchived: Boolean(topic.archived) })) {
             found.push(toSearchResult(topic.id, topic.name, hit, Boolean(topic.archived)));
           }
         }
         if (needsAggregate) {
+          const ids = new Map(snapshot.anchors.map(anchor => [anchor.from, anchor.id]));
           const chain: DocumentModel['headings'] = [];
           let headingIndex = -1;
           const resourcePath = topicResourcePath(topicsDir, topic.id);
@@ -1087,7 +1093,10 @@
               while (chain.length && chain.at(-1)!.level >= heading.level) chain.pop();
               if (heading.level > 1) chain.push(heading);
             }
+            const taskId = ids.get(result.from);
+            if (!taskId) continue;
             allFound.push({
+              taskId,
               projectId: topic.id,
               projectName: topic.name,
               from: result.from,
@@ -1941,7 +1950,7 @@
                   <button type="button" class="aggregate-checkbox" role="checkbox" aria-checked="false" aria-label={$t("完成任务：{title}", { title: result.title })} onclick={() => void toggleAggregateTask(result)}></button>
                   <button type="button" class="aggregate-jump" aria-label={result.title} onclick={() => void locate(result)}><span class="aggregate-content"><span class="aggregate-title" use:taskTitle={result}></span></span><svg class="result-arrow" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></button>
                 </div>
-                {#if aggregateGroupPrompt && aggregateGroupPrompt.projectId === result.projectId && aggregateGroupPrompt.from === result.from}
+                {#if aggregateGroupPrompt && aggregateGroupPrompt.projectId === result.projectId && aggregateGroupPrompt.taskId === result.taskId}
                   <div class="aggregate-group-prompt" role="status" style:--depth={aggregateDepth(result)}>
                     <span>{$t('还有未完成子任务')}</span>
                     <button type="button" class="aggregate-group-confirm" onclick={() => void toggleAggregateTask(result, true)}>{$t('完成整组')}</button>
