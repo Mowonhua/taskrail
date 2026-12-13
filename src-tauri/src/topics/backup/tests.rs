@@ -1,5 +1,6 @@
 use super::*;
-use crate::topics::{CreateTopic, SaveTopic, LOCAL_ACTOR};
+use crate::topics::{rpc::Rpc, CreateTopic, SaveTopic, LOCAL_ACTOR};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 
 const ID: &str = "8473139f-c3a4-4246-9aac-4202c4365368";
@@ -39,6 +40,26 @@ fn edit(store: &LocalStore) {
         .unwrap();
 }
 
+fn attach_image(store: &LocalStore, bytes: &[u8]) -> (canvas_assets::CanvasAsset, String) {
+    let receipt = Rpc::parse(json!({"action":"put_topic_asset","params":{
+        "topic":ID,"id":storage::fingerprint(bytes),"uploadId":uuid::Uuid::new_v4().to_string(),
+        "mimeType":"image/jpeg","size":bytes.len(),"offset":0,"base64":STANDARD.encode(bytes)
+    }}))
+    .unwrap()
+    .execute(&store.repo, store.repo.local())
+    .unwrap();
+    let asset: canvas_assets::CanvasAsset =
+        serde_json::from_value(receipt["asset"].clone()).unwrap();
+    let canvas = json!({
+        "id":"画布","title":"图片","version":1,"elements":[],"files":{"original":asset}
+    });
+    let text = format!("一\n\n~~~canvas\n{canvas}\n~~~");
+    let conn = store.repo.connect().unwrap();
+    conn.execute("UPDATE topics SET text=?1 WHERE id=?2", [text.as_str(), ID])
+        .unwrap();
+    (asset, text)
+}
+
 #[test]
 fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
     let (dir, store) = store();
@@ -59,7 +80,7 @@ fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
     .unwrap();
     let document = dir.path().join("topics/local.sqlite3");
     let jpeg = [255, 216, 255, 1];
-    let asset = canvas_assets::put(&document, &jpeg, "image/jpeg").unwrap();
+    let (asset, text) = attach_image(&store, &jpeg);
     let config = dir.path().join("config.json");
     let view = json!({"mode":"todo","cursor":5,"scrollTop":20,"folded":["清单"]});
     let mut theme: Value =
@@ -104,7 +125,7 @@ fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
             doc.text.as_str(),
             doc.summary.revision
         ),
-        ("WAL 修改", "一", 3)
+        ("WAL 修改", text.as_str(), 3)
     );
     assert_eq!(canvas_assets::read(&document, &asset).unwrap(), jpeg);
     assert_eq!(
@@ -228,9 +249,8 @@ fn rotation_only_expires_automatic_snapshots_after_success() {
     assert_eq!(backups.len(), 8);
     assert_eq!(backups[0].id, manual.id);
     assert_eq!(backups.last().unwrap().created_at, 2 * DAY);
-    let assets = store.root.join("topics/.assets");
-    fs::create_dir(&assets).unwrap();
-    fs::write(assets.join(format!("{}.jpg", "0".repeat(64))), b"broken").unwrap();
+    let (asset, _) = attach_image(&store, &[255, 216, 255, 1]);
+    fs::write(store.root.join("topics").join(asset.path), b"broken").unwrap();
     assert!(store.automatic(9 * DAY).is_err());
     assert_eq!(store.list().unwrap().len(), 8);
 }

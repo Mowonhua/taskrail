@@ -192,13 +192,7 @@ impl TopicAccess<'_> {
                 return Err(forbidden());
             }
             let text: String = tx.query_row("SELECT text FROM topics WHERE id=?1", [topic], |r| r.get(0))?;
-            let mut asset = None;
-            anchors::visit_canvases(&text, |source| {
-                if asset.is_none() {
-                    asset = referenced_asset(source, id);
-                }
-            });
-            let asset = asset.ok_or_else(forbidden)?;
+            let asset = referenced_assets(&text).into_iter().find(|asset| asset.id == id).ok_or_else(forbidden)?;
             let bytes = canvas_assets::read(&self.repo.path, &asset)
                 .map_err(|error| TopicError::storage(error.message))?;
             Ok(Download { asset, base64: STANDARD.encode(bytes) })
@@ -206,23 +200,31 @@ impl TopicAccess<'_> {
     }
 }
 
+pub(super) fn referenced_assets(text: &str) -> Vec<CanvasAsset> {
+    let mut assets = Vec::new();
+    anchors::visit_canvases(text, |source| {
+        if let Some(files) = canvas_files(source) {
+            assets.extend(files);
+        }
+    });
+    assets
+}
+
 // 对齐前端 parseCanvasDocument，只接受完整的版本 1 快照，保留撤销需要的文件引用。
-fn referenced_asset(source: &str, id: &str) -> Option<CanvasAsset> {
+fn canvas_files(source: &str) -> Option<Vec<CanvasAsset>> {
     let canvas = serde_json::from_str::<Value>(source).ok()?;
     if canvas["version"] != 1 || canvas["id"].as_str()?.is_empty() || !canvas["title"].is_string() {
         return None;
     }
     let files = canvas["files"].as_object()?;
-    let mut found = None;
+    let mut assets = Vec::with_capacity(files.len());
     for value in files.values() {
         if value.get("dataURL").is_some() {
             return None;
         }
         let file = CanvasAsset::deserialize(value).ok()?;
         canvas_assets::validate_asset(&file).ok()?;
-        if file.id == id {
-            found = Some(file);
-        }
+        assets.push(file);
     }
     let mut ids = HashSet::new();
     for element in canvas["elements"].as_array()? {
@@ -251,5 +253,5 @@ fn referenced_asset(source: &str, id: &str) -> Option<CanvasAsset> {
             return None;
         }
     }
-    found
+    Some(assets)
 }
