@@ -19,6 +19,9 @@ import { activateFencedBlock, fencedBlocks, pendingFencedBlock } from './fenced-
 import { removeEmptyFencedBlock } from './fenced-block-editing';
 import { scanCanvasBlocks } from '../canvas/model';
 import { CanvasWidget } from './canvas';
+import { getTaskAnchors, type TaskAnchor } from './task-anchors';
+import { openCommentsField, taskRowsField, type TaskRowOptions } from './task-rows';
+import { TaskActivityWidget, TaskCommentsWidget } from './task-widgets';
 
 /** 共享行内排版只依赖源文和资源端口；无 placeCaret 时生成可嵌入整行按钮的只读内容。 */
 interface InlineContext {
@@ -574,6 +577,9 @@ class TableWidget extends WidgetType {
 }
 
 interface PreviewStructure {
+  rows?: TaskRowOptions | null;
+  anchors?: readonly TaskAnchor[];
+  comments?: ReadonlySet<string>;
   mode: string;
   language: string;
   folds: ReadonlySet<number>;
@@ -599,14 +605,18 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
   const expandedGroups = state.field(expandedCompletedGroupsField);
   const ranges: Range<Decoration>[] = [];
   const window = state.field(previewWindowField);
+  const rows = state.field(taskRowsField, false);
+  const anchors = rows ? getTaskAnchors(state) : undefined;
+  const comments = state.field(openCommentsField, false);
   let cached = structureCache.get(model);
+  if (cached && (cached.rows !== rows || cached.anchors !== anchors || cached.comments !== comments)) cached = undefined;
   if (cached?.language !== get(locale) || cached.mode !== mode || cached.folds !== folds || cached.expandedGroups !== expandedGroups || cached.window !== window) cached = undefined;
   const merged: PreviewStructure['hidden'] = cached?.hidden ?? [];
   if (!cached) {
     for (const range of hiddenContentRanges(state)) {
       const parent = range.itemFrom === null ? undefined : model.items.find(item => item.from === range.itemFrom);
       const widget = range.kind === 'completed-group' && parent ? new CompletedGroupWidget(parent, range.count, false)
-        : range.kind === 'fold' && parent ? new FoldedContentWidget(parent)
+        : range.kind === 'fold' && parent && !(rows?.mountComments && parent.task) ? new FoldedContentWidget(parent)
         : range.itemFrom !== null && range.count ? new NoteWidget(translate('已完成 {count} 项', { count: range.count })) : undefined;
       merged.push({ from: range.from, to: range.to, widget, block: range.kind !== 'fold' });
     }
@@ -646,8 +656,10 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       ranges.push(Decoration.widget({ widget: new CompletedGroupWidget(parent, group.count, true), block: true, side: -1 }).range(group.from));
     }
     const orderedCounters = new Map<number, number>();
+    let taskIndex = 0;
     for (const item of model.items) {
       if (item.from > window.to) break;
+      const anchor = item.task ? anchors?.[taskIndex++] : undefined;
       const marker = model.text.slice(item.markerFrom, item.markerTo);
       let label = '•';
       if (/^\d/.test(marker)) { const number = orderedCounters.get(item.listFrom) ?? Number.parseInt(marker); orderedCounters.set(item.listFrom, number + 1); label = `${number}.`; }
@@ -656,8 +668,23 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       ranges.push(Decoration.replace({ widget: new ItemWidget(item, folds.has(item.from), label) }).range(item.markerFrom, item.contentFrom));
       lineStyle(item.from, `fm-list-line${item.task?.checked ? ' fm-completed-line' : ''}`);
       if (folds.has(item.from)) ranges.push(Decoration.line({ attributes: { 'data-fold-line': String(item.from) } }).range(state.doc.lineAt(item.from).from));
+      if (!rows || !anchor) continue;
+      ranges.push(Decoration.line({ attributes: { 'data-task-id': anchor.id } }).range(state.doc.lineAt(item.from).from));
+      const meta = rows.rows.get(anchor.id);
+      const open = comments?.has(anchor.id) ?? false;
+      if (open || meta?.commentCount || meta?.state && meta.agent) {
+        const widget = new TaskActivityWidget(anchor.id, meta, open, !!rows.mountComments);
+        ranges.push(Decoration.widget({ widget, side: 1 }).range(item.contentFrom));
+      }
+      if (open && rows.mountComments) {
+        const widget = new TaskCommentsWidget(rows.topicId, anchor.id, rows.mountComments);
+        const folded = folds.has(item.from) && overlappingRange(item.firstLineTo, item.firstLineTo + 1);
+        let position = item.firstLineTo;
+        if (folded) position = folded.to < state.doc.length ? folded.to - 1 : folded.to;
+        ranges.push(Decoration.widget({ widget, block: true, side: 1 }).range(position));
+      }
     }
-    cached = { mode, language: get(locale), folds, expandedGroups, window, hidden: merged, decorations: Decoration.set(ranges, true) };
+    cached = { mode, language: get(locale), folds, expandedGroups, window, hidden: merged, decorations: Decoration.set(ranges, true), rows, anchors, comments };
     structureCache.set(model, cached);
     ranges.length = 0;
   }
