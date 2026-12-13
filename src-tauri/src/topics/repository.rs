@@ -34,7 +34,7 @@ impl TopicRepository {
         Ok(repo)
     }
 
-    fn connect(&self) -> Result<Connection> {
+    pub(super) fn connect(&self) -> Result<Connection> {
         let conn = Connection::open(&self.path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -155,7 +155,12 @@ impl TopicRepository {
             advance(&mut summary, input.expected_revision)?;
             validate_name(&input.name)?;
             summary.name = input.name;
-            summary.icon = input.icon;
+            if let Some(icon) = input.icon {
+                if icon.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                    return Err(TopicError::invalid("图标不能为空白字符串。"));
+                }
+                summary.icon = icon;
+            }
             summary.archived = input.archived;
             tx.execute(
                 "UPDATE topics SET revision=?2,name=?3,icon=?4,archived=?5 WHERE id=?1",

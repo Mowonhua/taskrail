@@ -243,7 +243,7 @@ fn validate_image(bytes: &[u8], mime_type: &str) -> Result<&'static str, FileErr
     Ok(extension)
 }
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
