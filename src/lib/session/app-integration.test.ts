@@ -6,6 +6,7 @@ import 'fake-indexeddb/auto';
 import { defaultPreferences } from '../config-defaults';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
+import { EditorState, StateEffect, Transaction } from '@codemirror/state';
 import { mount, tick, unmount } from 'svelte';
 import App from '../../App.svelte';
 import { BrowserFilePort } from '../browser-files';
@@ -16,9 +17,10 @@ import type { CanvasEngineOptions } from '../canvas/engine-port';
 import { scanCanvasBlocks, serializeCanvasDocument } from '../canvas/model';
 import { createCanvasAssetPort } from '../canvas/assets';
 import { parseDocument } from '../markdown';
-import { createTaskAnchors } from '../editor/task-anchors';
+import { createTaskAnchors, getTaskAnchors } from '../editor/task-anchors';
 import { BrowserTopicPort, type CreateTopicInput, type SaveTopicInput, type TopicSummary, type UpdateTopicInput } from '../topics';
 import { exportTopicZip } from './topic-transfer';
+import { SaveCoordinator } from './save-coordinator';
 
 const canvasBoundary = vi.hoisted(() => ({
   edit: null as null | ((elements: Record<string, unknown>[]) => void),
@@ -1821,6 +1823,70 @@ describe('App 真实编辑与主题库闭环', () => {
     expect([...rows[1].querySelectorAll<HTMLElement>('.task-guide')].map(guide => guide.style.getPropertyValue('--level'))).toEqual(['1']);
   });
 
+  async function checkOnFocus() {
+    const check = vi.spyOn(SaveCoordinator.prototype, 'checkExternal');
+    window.dispatchEvent(new Event('focus'));
+    await check.mock.results.at(-1)!.value;
+    check.mockRestore();
+  }
+
+  it.each([
+    { mode: '正文', visible: '会议笔记', hidden: '旧版记录', remote: '另一人写入的归档记录' },
+    { mode: '归档', visible: '旧版记录', hidden: '会议笔记', remote: '另一人写入的会议笔记' },
+  ])('$mode源码编辑后关闭保留协作者更新的隐藏分区', async ({ mode, visible, hidden, remote }) => {
+    desktopBoundary.enabled = true;
+    await start(['会议笔记\n\n# 归档\n\n旧版记录']);
+    if (mode === '归档') { button(/^归档/).click(); await tick(); }
+    button('查看源码').click(); await tick();
+    expect(documentInput().textContent).toContain(visible);
+    expect(documentInput().textContent).not.toContain(hidden);
+    const doc = await topicStore.read(firstTopic.id);
+    const updated = await topicStore.save({
+      ...doc, expectedRevision: doc.revision, operationId: crypto.randomUUID(), text: doc.text.replace(hidden, remote),
+    });
+    await checkOnFocus();
+    expect(documentInput().textContent).not.toContain(remote);
+    const view = EditorView.findFromDOM(documentInput())!;
+    view.dispatch({ changes: { from: view.state.doc.toString().indexOf(visible), insert: '本地补充' } });
+    await desktopBoundary.close!({ preventDefault: vi.fn() });
+    expect(desktopBoundary.destroy).toHaveBeenCalledOnce();
+    expect(await topicStore.read(firstTopic.id)).toMatchObject({
+      revision: updated.revision + 1, text: updated.text.replace(visible, '本地补充' + visible),
+    });
+  });
+
+  it('组合输入或事务被拒时保留旧基线，重试同文换位后撤销本人输入仍保留远端身份', async () => {
+    desktopBoundary.enabled = true;
+    const text = '原文\n\n# 归档\n\n- [x] 同名\n- [x] 同名\n';
+    await start([text]);
+    button('查看源码').click(); await tick();
+    const view = EditorView.findFromDOM(documentInput())!;
+    view.dispatch({ changes: { from: 0, insert: '本人' } });
+    await shortcut('s');
+    await savedText(firstTopic, '本人' + text);
+    const doc = await topicStore.read(firstTopic.id);
+    const [a, b] = doc.anchors;
+    const swapped = [{ ...a, id: b.id }, { ...b, id: a.id }];
+    await topicStore.save({ ...doc, expectedRevision: doc.revision, operationId: crypto.randomUUID(), anchors: swapped });
+    const composing = vi.spyOn(view, 'composing', 'get').mockReturnValue(true);
+    await checkOnFocus();
+    expect(getTaskAnchors(view.state)).toEqual(doc.anchors);
+    composing.mockRestore();
+    let block = true;
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.transactionFilter.of(tr =>
+      block && tr.annotation(Transaction.remote) ? [] : tr)) });
+    await checkOnFocus();
+    expect(getTaskAnchors(view.state)).toEqual(doc.anchors);
+    block = false;
+    await checkOnFocus();
+    expect(getTaskAnchors(view.state)).toEqual(swapped);
+    await shortcut('z');
+    await desktopBoundary.close!({ preventDefault: vi.fn() });
+    const saved = await topicStore.read(firstTopic.id);
+    expect(saved.text).toBe(text);
+    expect(saved.anchors.map(anchor => anchor.id)).toEqual([b.id, a.id]);
+  });
+
   it('归档源码仅显示归档分区，切换主题和重启后返回来源预览', async () => {
     const source = '- [ ] 待办独有文字\n\n# 归档\n\n- [x] 归档独有文字\n';
     await start([source, '- [ ] 第二主题\n']);
@@ -2571,6 +2637,28 @@ describe('主界面多服务接线', () => {
     expect((await connect()).id).toBe(topic.id);
     expect(JSON.stringify(await files.loadConfig())).not.toMatch(/service\.example|device-token/);
     expect(desktopBoundary.invoke.mock.calls).toContainEqual(['write_topic_connections', { connections: [] }]);
+  });
+
+  it.each(['editor', 'viewer'])('交付自动完成后仅可写成员持久化归档（%s）', async nextRole => {
+    role = nextRole;
+    const topic = await connect();
+    await switchTopic(topic);
+    await vi.waitFor(() => expect(pull).toBeDefined());
+    const doc = await remote.read(firstTopic.id);
+    const completed = await remote.save({
+      ...doc, expectedRevision: doc.revision, operationId: crypto.randomUUID(), text: doc.text.replace('[ ]', '[x]'),
+    });
+    pull!({ role, document: completed, revision: completed.revision, event: 1, presence: [] });
+    const view = EditorView.findFromDOM(documentInput())!;
+    await vi.waitFor(() => expect(view.state.doc.toString()).toContain('[x] 远端待办'));
+    if (role === 'editor') {
+      await vi.waitFor(async () => expect((await remote.read(firstTopic.id)).text).toContain('# 归档'), { timeout: 4000 });
+    } else {
+      await shortcut('s');
+      expect(requests).not.toContain('save_topic');
+      expect(await remote.read(firstTopic.id)).toEqual(completed);
+    }
+    expect((await remote.read(firstTopic.id)).anchors[0].id).toBe(doc.anchors[0].id);
   });
 
   it('活动主题接收远端事务后只撤销本人的历史，降为只读后禁止重做', async () => {

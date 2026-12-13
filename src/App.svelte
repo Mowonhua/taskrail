@@ -1312,11 +1312,12 @@
       canReload: () => !backupBusy && !backupController?.writebackBlocked
         && (active?.topic.id !== current.topic.id || !editor?.view.composing && !canvasSession),
       reload: (text, reason, anchors) => {
-        if (active?.topic.id === current.topic.id && editor) {
+        if (!editor || disposed) return false;
+        if (active === current) {
           switching = true;
           try {
             if (native && anchors && reason === 'external') {
-              applyRemoteDocument(editor.view, { text, anchors }, () => !canvasSession);
+              if (!applyRemoteDocument(editor.view, { text, anchors }, () => !canvasSession)) return false;
             } else editor.setText(text, true, anchors);
             setTopicWritable(editor.view, editable(current.topic.id));
             if (rows?.session === current) rows.rebind();
@@ -1326,12 +1327,13 @@
           }
           if (rows?.session === current) void rows.refresh();
           else if (reason === 'external' && editable(current.topic.id) && !current.saver.hasProtectedRecovery) editor.normalizeArchive();
-        } else if (editor) {
+        } else {
           current.state = editor.createState(text, current.ui.mode, anchors);
         }
         indexCache.delete(current.topic.id);
         version += 1;
         scheduleIndex();
+        return true;
       },
       onStatus: status => { current.status = status; version += 1; },
     });

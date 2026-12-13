@@ -49,6 +49,8 @@ export interface SaveStatus {
   external?: PersistedSnapshot;
 }
 
+type ReloadReason = 'external' | 'accepted' | 'sync';
+
 /** 结构职责：绑定唯一编辑器文档与保存策略；reload 只在无本地修改或明确选用外部版本时调用。 */
 export interface SaveOptions {
   /** 文件模式端口；与 topic 二选一。 */
@@ -63,9 +65,9 @@ export interface SaveOptions {
   /**
    * external 表示无本地修改时自动加载，允许调用方整理正文并通过 changed 安排保存。
    * accepted 表示用户明确选用外部/磁盘版本，调用方必须保留该快照，避免整理覆盖被替换的恢复草稿。
-   * 回调同步更新唯一编辑器状态；自动加载后的保存状态以回调完成后的快照为准。
+   * 回调同步更新唯一编辑器状态，返回 false 表示未应用，保留原基线供下次重试。
    */
-  reload: (text: string, reason: 'external' | 'accepted' | 'sync', anchors?: readonly TaskAnchor[]) => void;
+  reload: (text: string, reason: ReloadReason, anchors?: readonly TaskAnchor[]) => boolean | void;
   /** 组合输入或画布全页编辑期间推迟外部替换；下次检查再重新读取。 */
   canReload?: () => boolean;
   onStatus: (status: SaveStatus) => void;
@@ -469,6 +471,14 @@ export class SaveCoordinator {
     return this.recoveryQueue;
   }
 
+  private reload(snapshot: PersistedSnapshot, reason: ReloadReason): boolean {
+    const { text, anchors } = snapshot;
+    const applied = anchors === undefined
+      ? this.options.reload(text, reason)
+      : this.options.reload(text, reason, anchors);
+    return !this.disposed && applied !== false;
+  }
+
   /** 监听或窗口聚焦触发外部检查；真实写入仍必须独立校验持久化基线。 */
   async checkExternal(): Promise<void> {
     if (this.disposed || !this.persisted) return;
@@ -481,18 +491,18 @@ export class SaveCoordinator {
       if (this.options.canReload?.() === false) return;
       if (generation !== this.externalGeneration || this.pending || this.activeMutations > 0 || baseline !== this.baseline || this.disposed || external.revision === this.baseline.revision) return;
       if (!this.conflict && this.adoptMetadata(external)) return;
-      if (external.summary) this.options.topic?.onUpdated?.(external.summary);
       if (!this.hasLocalChanges && !this.conflict) {
+        if (!this.reload(external, 'external')) return;
         this.baseline = external;
         this.lastOperation = undefined;
-        if (external.anchors !== undefined) this.options.reload(external.text, 'external', external.anchors);
-        else this.options.reload(external.text, 'external');
+        if (external.summary) this.options.topic?.onUpdated?.(external.summary);
         // 加载回调可能同步整理正文并安排保存，此时不能用外部快照覆盖真实的未保存状态。
         this.options.onStatus(this.hasLocalChanges
           ? { kind: 'dirty', message: translate('未保存') }
           : { kind: 'saved', message: translate('已加载外部修改') });
         return;
       }
+      if (external.summary) this.options.topic?.onUpdated?.(external.summary);
       this.conflict = true;
       await this.persistRecovery();
       if (generation !== this.externalGeneration || this.disposed) return;
@@ -522,8 +532,8 @@ export class SaveCoordinator {
         this.options.onStatus({ kind: 'conflict', message: this.conflictMessage(), external: saved });
         throw new Error('SYNC_CHANGED: 同步期间产生了新输入，双方内容已保留');
       }
+      if (this.disposed || !this.reload(saved, 'sync')) throw new Error('SYNC_DEFER: 正在输入或编辑画布');
       this.baseline = saved;
-      this.options.reload(text, 'sync');
       this.options.onStatus({ kind: 'saved', message: translate('所有更改已保存') });
       return true;
     })();
@@ -537,16 +547,22 @@ export class SaveCoordinator {
     clearTimeout(this.timer);
     clearTimeout(this.recoveryTimer);
     this.recoveryTimer = undefined;
-    await this.persistRecovery();
-    this.externalGeneration += 1;
+    const generation = ++this.externalGeneration;
+    const local = this.readLocalSnapshot();
+    await this.persistRecovery(local);
+    if (this.disposed || generation !== this.externalGeneration || this.options.canReload?.() === false) {
+      throw new Error(this.conflictMessage());
+    }
+    const current = this.readLocalSnapshot();
+    if (local.text !== current.text || !taskAnchorsEqual(local.anchors, current.anchors) || !this.reload(snapshot, 'accepted')) {
+      throw new Error(this.conflictMessage());
+    }
     this.preserveRecovery = true;
     this.lastOperation = undefined;
     this.baseline = snapshot.anchors
       ? { ...snapshot, anchors: cloneTaskAnchors(snapshot.anchors) }
       : snapshot;
     this.conflict = false;
-    if (snapshot.anchors !== undefined) this.options.reload(snapshot.text, 'accepted', snapshot.anchors);
-    else this.options.reload(snapshot.text, 'accepted');
     this.options.onStatus({ kind: 'saved', message: translate('已选用磁盘版本；原草稿保留在恢复数据中') });
   }
 

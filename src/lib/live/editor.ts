@@ -1,5 +1,6 @@
 import { EditorState, StateEffect, StateField, Transaction, type Range, type Text } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
+import { refreshSourceScope } from '../editor/source-scope';
 import { diffEdits, syncStreamTransaction } from '../editor/sync-stream';
 import { mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsField, type TaskAnchor } from '../editor/task-anchors';
 import type { LiveCursor } from './subscription';
@@ -40,12 +41,17 @@ export function applyRemoteDocument(
   if (doc.anchors.length && !view.state.field(remoteIdentities, false)) {
     view.dispatch({ effects: StateEffect.appendConfig.of(remoteIdentities) });
   }
+  const changes = diffEdits(view.state.doc.toString(), doc.text);
+  const effects: StateEffect<unknown>[] = [setTaskAnchors.of(doc.anchors)];
+  if (changes.length) effects.push(refreshSourceScope.of(null));
   view.dispatch({
-    changes: diffEdits(view.state.doc.toString(), doc.text),
-    effects: setTaskAnchors.of(doc.anchors),
+    changes,
+    effects,
     annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(false), syncStreamTransaction.of(true)],
   });
-  return true;
+  const applied = view.state.field(taskAnchorsField, false) ?? [];
+  return view.state.doc.toString() === doc.text && applied.length === doc.anchors.length
+    && applied.every((anchor, index) => anchor.id === doc.anchors[index].id && anchor.marker === doc.anchors[index].marker);
 }
 
 class Caret extends WidgetType {
