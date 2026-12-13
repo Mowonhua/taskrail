@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, Transact
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -13,6 +14,7 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct TopicRepository {
     path: PathBuf,
+    pub(super) collab: Arc<super::collab::Collaboration>,
 }
 
 impl TopicRepository {
@@ -33,7 +35,10 @@ impl TopicRepository {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(TopicError::storage)?;
         }
-        let repo = Self { path };
+        let repo = Self {
+            path,
+            collab: Arc::default(),
+        };
         let mut conn = repo.connect()?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -55,6 +60,7 @@ impl TopicRepository {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = op(&tx)?;
         tx.commit()?;
+        self.collab.notify();
         Ok(value)
     }
 
@@ -99,16 +105,7 @@ impl TopicAccess<'_> {
     pub fn read_topic(&self, id: &str) -> Result<TopicDocument> {
         self.read_user(|tx, actor| {
             let (summary, _) = authorize(tx, actor, id, TopicRole::Viewer)?;
-            let (text, json): (String, String) =
-                tx.query_row("SELECT text,anchors FROM topics WHERE id=?1", [id], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            let anchors = serde_json::from_str(&json).map_err(TopicError::storage)?;
-            Ok(TopicDocument {
-                summary,
-                text,
-                anchors,
-            })
+            document(tx, summary)
         })
     }
 
@@ -232,6 +229,20 @@ impl TopicAccess<'_> {
             record(tx, actor, &summary, "delete", None)
         })
     }
+}
+
+pub(super) fn document(tx: &Transaction<'_>, summary: TopicSummary) -> Result<TopicDocument> {
+    let (text, json): (String, String) = tx.query_row(
+        "SELECT text,anchors FROM topics WHERE id=?1",
+        [&summary.id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let anchors = serde_json::from_str(&json).map_err(TopicError::storage)?;
+    Ok(TopicDocument {
+        summary,
+        text,
+        anchors,
+    })
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {

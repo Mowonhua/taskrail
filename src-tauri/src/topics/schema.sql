@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS topic_members (
 );
 CREATE INDEX IF NOT EXISTS members_account ON topic_members(account_id, topic_id);
 
+CREATE TABLE IF NOT EXISTS topic_activity (
+    topic_id TEXT PRIMARY KEY NOT NULL REFERENCES topics(id),
+    version INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agent_grants (
     agent_id TEXT NOT NULL REFERENCES accounts(id),
     user_id TEXT NOT NULL REFERENCES accounts(id),

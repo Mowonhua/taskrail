@@ -50,7 +50,7 @@ pub struct CredentialInfo {
 }
 
 pub struct TopicAccess<'a> {
-    repo: &'a TopicRepository,
+    pub(super) repo: &'a TopicRepository,
     source: Source<'a>,
 }
 
@@ -368,6 +368,13 @@ impl TopicRepository {
 }
 
 impl TopicAccess<'_> {
+    pub(super) fn session_hash(&self) -> Option<[u8; 32]> {
+        match self.source {
+            Source::Trusted(_) => None,
+            Source::Session(token) => Some(token_hash(token)),
+        }
+    }
+
     pub(super) fn identity(&self, tx: &Transaction<'_>) -> Result<(String, AccountKind)> {
         match self.source {
             Source::Trusted(actor) => {
