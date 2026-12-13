@@ -127,6 +127,21 @@ describe('单文档保存协调', () => {
 });
 
 describe('异步外部读取与保存基线', () => {
+  it('选用外部版本时恢复写入期间的新输入使替换失效', async () => {
+    const f = fixture();
+    f.setText('最初草稿');
+    f.external('外部修改');
+    const accepting = f.saver.acceptExternal(f.disk());
+    f.setText('继续输入');
+    await expect(accepting).rejects.toThrow();
+    expect(f.reload).not.toHaveBeenCalled();
+    expect(f.saver.diskSnapshot.revision).toBe('1');
+    expect(await f.saver.flush()).toBe(false);
+    expect(f.getText()).toBe('继续输入');
+    expect(f.disk().text).toBe('外部修改');
+    f.saver.dispose();
+  });
+
   it('保存期间挂起的旧读取不得回退刚保存的正文', async () => {
     const f = fixture();
     let releaseRead!: (snapshot: FileSnapshot) => void;
@@ -386,6 +401,23 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
     expect(stored.icon).toBe('emoji:📌');
     expect(stored.text).toBe('- [ ] 初始编辑');
     expect(stored.anchors).toEqual([anchorA2]);
+    f.saver.dispose();
+  });
+
+  it('外部重载被拒时不确认摘要和基线，后续输入保留为冲突草稿', async () => {
+    const f = await createTopicFixture({ text: '旧正文' });
+    const external = await f.topics.save({
+      id: f.id, expectedRevision: 1, operationId: crypto.randomUUID(), text: '对方正文', anchors: [],
+    });
+    f.reload.mockReturnValueOnce(false);
+    await f.saver.checkExternal();
+    expect(f.saver.diskSnapshot.revision).toBe('1');
+    expect(f.onUpdated).not.toHaveBeenCalled();
+    expect(f.status).not.toHaveBeenCalled();
+    f.setSnapshot('我的编辑', []);
+    expect(await f.saver.flush()).toBe(false);
+    expect(await f.topics.read(f.id)).toEqual(external);
+    expect(f.drafts.get(f.recoveryPath)).toMatchObject({ text: '我的编辑', baseRevision: '1' });
     f.saver.dispose();
   });
 
