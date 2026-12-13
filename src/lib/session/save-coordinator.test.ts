@@ -389,6 +389,20 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
     f.saver.dispose();
   });
 
+  it('其他窗口仅改名时，聚焦检查和保存重试都保留本地编辑与对方名称', async () => {
+    const f = await createTopicFixture({ persisted: true, text: '原文' });
+    f.setSnapshot('未保存的编辑', []);
+    await f.topics.update({ id: f.id, expectedRevision: 1, name: '外部名称', archived: false });
+    await f.saver.checkExternal();
+    expect(f.reload).not.toHaveBeenCalled();
+    expect(f.onUpdated).toHaveBeenCalledWith(expect.objectContaining({ name: '外部名称' }));
+    expect(f.saver.hasLocalChanges).toBe(true);
+    await f.topics.update({ id: f.id, expectedRevision: 2, name: '最新名称', archived: false });
+    expect(await f.saver.flush()).toBe(true);
+    expect(await f.topics.read(f.id)).toMatchObject({ name: '最新名称', text: '未保存的编辑', revision: 4 });
+    f.saver.dispose();
+  });
+
   it('真实并发冲突保留双方内容与待办身份，并支持选用外部版本或保留本地版本', async () => {
     const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 8, parentId: null };
     const f = await createTopicFixture({ persisted: true, text: '- [ ] 基线', anchors: [anchorA] });

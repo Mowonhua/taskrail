@@ -16,6 +16,7 @@ export interface DocumentSnapshot {
 
 /** 结构职责：持久化基线快照；主题模式下 revision 为 String(doc.revision) 并携带完整 anchors。 */
 export interface PersistedSnapshot extends FileSnapshot {
+  summary?: TopicSummary;
   anchors?: readonly TaskAnchor[];
 }
 
@@ -121,6 +122,7 @@ function isConflictError(error: unknown): boolean {
 function toPersistedTopicSnapshot(doc: TopicDocument, recoveryPath: string): PersistedSnapshot {
   return {
     path: recoveryPath,
+    summary: { id: doc.id, name: doc.name, icon: doc.icon, archived: doc.archived, revision: doc.revision },
     text: doc.text,
     anchors: cloneTaskAnchors(doc.anchors),
     revision: String(doc.revision),
@@ -368,18 +370,28 @@ export class SaveCoordinator {
     });
   }
 
-  private async enterConflict(): Promise<void> {
+  private async enterConflict(latest?: PersistedSnapshot): Promise<void> {
     this.conflict = true;
     this.lastOperation = undefined;
     if (this.hasLocalChanges) {
       await this.persistRecovery().catch(() => {});
     }
     try {
-      const external = await this.readExternal();
+      const external = latest ?? await this.readExternal();
+      if (external.summary) this.options.topic?.onUpdated?.(external.summary);
       this.options.onStatus({ kind: 'conflict', message: this.conflictMessage(), external });
     } catch (readError) {
       this.reportError(readError);
     }
+  }
+
+  private adoptMetadata(snapshot: PersistedSnapshot): boolean {
+    if (!snapshot.summary || !snapshot.anchors) return false;
+    if (!this.matchesBaseline({ text: snapshot.text, anchors: snapshot.anchors })) return false;
+    this.baseline = snapshot;
+    this.lastOperation = undefined;
+    this.options.topic?.onUpdated?.(snapshot.summary);
+    return true;
   }
 
   private async saveLatest(): Promise<boolean> {
@@ -387,11 +399,22 @@ export class SaveCoordinator {
       if (this.conflict) return false;
       if (!this.persisted && !this.hasLocalChanges) return true;
       while (this.hasLocalChanges) {
-        await this.persistRecovery();
-        if (this.conflict) return false;
         const snapshot = this.readLocalSnapshot();
+        await this.persistRecovery(snapshot);
+        if (this.conflict) return false;
         this.options.onStatus({ kind: 'saving', message: translate('正在保存…') });
-        this.baseline = await this.writeSnapshot(snapshot);
+        try {
+          this.baseline = await this.writeSnapshot(snapshot);
+        } catch (error) {
+          if (!this.options.topic || !this.persisted || !isConflictError(error)) throw error;
+          // 其他窗口仅改了元数据时，沿用最新版本重试一次，避免误报正文冲突。
+          const external = await this.readExternal();
+          if (!this.adoptMetadata(external)) {
+            await this.enterConflict(external);
+            return false;
+          }
+          this.baseline = await this.writeSnapshot(snapshot);
+        }
         this.preserveRecovery = false;
       }
       // 清除草稿也必须排在所有已提交的恢复写入之后，避免旧草稿复活。
@@ -433,8 +456,7 @@ export class SaveCoordinator {
     }
   }
 
-  private persistRecovery(): Promise<void> {
-    const snapshot = this.readLocalSnapshot();
+  private persistRecovery(snapshot = this.readLocalSnapshot()): Promise<void> {
     const draft: RecoveryDraft = {
       path: this.options.topic ? this.options.topic.recoveryPath : this.baseline.path,
       text: snapshot.text,
@@ -457,6 +479,8 @@ export class SaveCoordinator {
       const external = await this.readExternal();
       if (this.options.canReload?.() === false) return;
       if (generation !== this.externalGeneration || this.pending || this.activeMutations > 0 || baseline !== this.baseline || this.disposed || external.revision === this.baseline.revision) return;
+      if (!this.conflict && this.adoptMetadata(external)) return;
+      if (external.summary) this.options.topic?.onUpdated?.(external.summary);
       if (!this.hasLocalChanges && !this.conflict) {
         this.baseline = external;
         this.lastOperation = undefined;
