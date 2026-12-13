@@ -137,7 +137,7 @@ async function dispatchNativeInvoke(command: string, args?: Record<string, unkno
   if (command === 'topic_rpc') {
     const { action } = args?.request as { action: string };
     if (action === 'collab_pull') return new Promise(() => {});
-    if (action === 'task_activity') return [];
+    if (action === 'task_activity' || action === 'inbox') return [];
     if (action === 'role') return 'owner';
     if (action === 'profile') return { id: 'local', name: '本机用户', kind: 'user', avatar: null };
     if (action === 'agents' || action === 'members') return [];
@@ -2324,6 +2324,144 @@ describe('完整搜索结果、恢复草稿、冲突和退出保存', () => {
 });
 
 
+describe('主界面任务讨论与委托', () => {
+  const profile = { id: 'local', name: '本机用户', kind: 'user', avatar: null };
+  const agent = { id: 'agent', name: '小墨', kind: 'agent', avatar: null };
+  const actions: { action: string; params: Record<string, unknown> }[] = [];
+  const comments: Record<string, unknown>[] = [];
+  let assignment: Record<string, unknown> | null;
+  let notice: Record<string, unknown> | null;
+  let available: boolean;
+
+  beforeEach(() => {
+    desktopBoundary.enabled = true;
+    actions.length = 0;
+    comments.length = 0;
+    assignment = null;
+    notice = null;
+    available = true;
+    desktopBoundary.invoke.mockImplementation(async (command, payload) => {
+      const args = payload as Record<string, unknown>;
+      if (command !== 'topic_rpc') return dispatchNativeInvoke(String(command), args);
+      expect(args.remote).toBeNull();
+      const { action, params } = args.request as { action: string; params: Record<string, unknown> };
+      actions.push({ action, params });
+      if (action === 'task_activity') {
+        const doc = await topicStore.read(String(params.topic));
+        return doc.anchors.map(anchor => ({ task: anchor.id, commentCount: comments.length,
+          assignment: assignment?.task === anchor.id ? assignment : null }));
+      }
+      if (action === 'agents') return available ? [{ profile: agent, rights: { canUse: true, canManage: false } }] : [];
+      if (action === 'members') return [{ profile, role: 'owner' }];
+      if (action === 'assignments') return assignment ? [assignment] : [];
+      if (action === 'comments') return [...comments];
+      if (action === 'post_comment') {
+        const comment = { ...params, id: 'reply', rootId: 'reply', author: profile, likes: 0, createdAt: Date.now(), updatedAt: Date.now() };
+        comments.push(comment);
+        return comment;
+      }
+      if (action === 'delegate') {
+        assignment = { ...params, id: 'delegation', agent, state: 'pending', delegator: profile, updatedAt: Date.now() };
+        return assignment;
+      }
+      if (action === 'accept') {
+        const doc = await topicStore.read(firstTopic.id);
+        await topicStore.save({ ...doc, expectedRevision: doc.revision, operationId: crypto.randomUUID(), text: doc.text.replace('[ ]', '[x]') });
+        assignment = null;
+        return { id: params.id, state: 'completed' };
+      }
+      if (action === 'inbox') return notice ? [notice] : [];
+      if (action === 'ack') { notice = null; return null; }
+      return dispatchNativeInvoke(String(command), args);
+    });
+  });
+
+  it('无 Agent 时仍能在原任务行评论，普通回复不会触发任何委托状态变化', async () => {
+    available = false;
+    await start(['- [ ] 讨论任务']);
+    await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
+    document.querySelector('.fm-task-checkbox')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await tick();
+    expect(document.querySelector('.fm-context-menu')?.textContent).not.toContain('委托给 Agent');
+    button('评论').click();
+    await vi.waitFor(() => expect(document.querySelector('.fm-task-comments textarea')).not.toBeNull());
+    const input = document.querySelector<HTMLTextAreaElement>('.fm-task-comments textarea')!;
+    input.value = '谢谢';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true }));
+    input.form!.requestSubmit();
+    await vi.waitFor(() => expect(document.querySelector('.fm-task-comment-count')?.textContent).toBe('1'));
+    expect((await topicStore.read(firstTopic.id)).text).toBe('- [ ] 讨论任务');
+    expect(actions.filter(item => ['delegate', 'accept', 'cancel', 'restore_todo', 'post_comment'].includes(item.action)))
+      .toEqual([{ action: 'post_comment', params: { body: '谢谢', mentions: [], topic: firstTopic.id, task: (await topicStore.read(firstTopic.id)).anchors[0].id } }]);
+  });
+
+  it('默认 Agent 快捷键先保存正文，再按稳定待办身份与已保存版本委托', async () => {
+    await start(['- [ ] 处理内容']);
+    await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
+    button('更多操作').click(); await tick();
+    button('委托设置').click(); await tick();
+    const select = document.querySelector<HTMLSelectElement>('.assignment-settings select')!;
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event('change', { bubbles: true })); await tick();
+    const submit = document.querySelector<HTMLButtonElement>('.assignment-settings button[type=submit]')!;
+    submit.click();
+    await vi.waitFor(() => expect(submit.disabled).toBe(true));
+    button('关闭对话框').click(); await tick();
+    const view = EditorView.findFromDOM(documentInput())!;
+    view.dispatch({ changes: { from: view.state.doc.length, insert: '补充' }, selection: { anchor: 7 } });
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'd', ctrlKey: true, altKey: true }));
+    await vi.waitFor(() => expect(actions.some(item => item.action === 'delegate')).toBe(true));
+    const saved = await topicStore.read(firstTopic.id);
+    expect(saved.text).toContain('补充');
+    expect(actions.find(item => item.action === 'delegate')?.params).toEqual({
+      agent: agent.id, topic: firstTopic.id, task: saved.anchors[0].id, expectedRevision: saved.revision,
+      includeHistory: true, context: [], autoComplete: false,
+    });
+    button('委托列表').click(); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.assignment-panel')?.textContent).toContain('小墨'));
+    expect(actions.filter(item => item.action === 'delegate')).toHaveLength(1);
+  });
+
+  it('受托子树锁定后，全部待办不能绕过锁勾选其父项或子项', async () => {
+    await start(['- [ ] 父\n  - [ ] 受托\n    - [ ] 子\n- [ ] 其他']);
+    const doc = await topicStore.read(firstTopic.id);
+    assignment = { id: 'running', topic: firstTopic.id, task: doc.anchors[1].id, agent, delegator: profile, state: 'running' };
+    button(/全部待办/).click(); await tick();
+    await vi.waitFor(() => expect(button('完成任务：受托').disabled).toBe(true));
+    expect(button('完成任务：父').disabled).toBe(true);
+    expect(button('完成任务：子').disabled).toBe(true);
+    expect(button('完成任务：其他').disabled).toBe(false);
+  });
+
+  it('交付验收发给准确的委托，重读正文并归档，任务身份保持不变', async () => {
+    await start(['- [ ] 原任务']);
+    const task = (await topicStore.read(firstTopic.id)).anchors[0].id;
+    assignment = { id: 'delivered', topic: firstTopic.id, task, agent, delegator: profile, state: 'delivered' };
+    await remount();
+    await vi.waitFor(() => expect(document.querySelector('.fm-task-activity')?.textContent).toContain('小墨'));
+    document.querySelector<HTMLButtonElement>('.fm-task-checkbox')!.click();
+    await vi.waitFor(async () => expect((await topicStore.read(firstTopic.id)).text).toContain('# 归档'), { timeout: 4000 });
+    expect(actions.filter(item => item.action === 'accept')).toEqual([{ action: 'accept', params: { id: 'delivered' } }]);
+    expect((await topicStore.read(firstTopic.id)).anchors[0].id).toBe(task);
+  });
+
+  it('从通知切换到另一主题的同名待办，原位展开评论并确认已读', async () => {
+    await start(['- [ ] 同名', '- [ ] 同名']);
+    const task = (await topicStore.read(secondTopic.id)).anchors[0].id;
+    const comment = { id: 'c1', rootId: 'c1', task, topic: secondTopic.id, author: profile, body: '通知内容', createdAt: Date.now(), likes: 0, mentions: [] };
+    comments.push(comment);
+    notice = { id: 7, kind: 'mention', topic: secondTopic.id, task, createdAt: Date.now(), comments: [comment], commentId: 'c1' };
+    button('通知').click();
+    await vi.waitFor(() => expect(document.querySelector('.notification .assignment-link')).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('.notification .assignment-link')!.click();
+    await vi.waitFor(() => expect(document.querySelector(`.fm-task-comments[data-task-id="${task}"]`)?.textContent).toContain('通知内容'));
+    expect(crumbName()).toBe(secondTopic.name);
+    expect(actions.filter(item => item.action === 'ack')).toEqual([{ action: 'ack', params: { through: 7 } }]);
+  });
+});
+
 describe('主界面多服务接线', () => {
   const profile = { id: 'local', name: '远端用户', kind: 'user', avatar: null };
   const url = 'https://service.example';
@@ -2361,7 +2499,7 @@ describe('主界面多服务接线', () => {
       if (offline) throw { code: 'TOPIC_NETWORK', message: '断网' };
       if (action === 'collab_pull') return new Promise(resolve => { pull = resolve; });
       if (action === 'collab_leave') return null;
-      if (action === 'task_activity' || action === 'agents') return [];
+      if (action === 'task_activity' || action === 'agents' || action === 'inbox') return [];
       if (action === 'list_topics') { await loadingList; return remote.list(); }
       if (action === 'role') return role;
       if (action === 'profile') return profile;
@@ -2401,7 +2539,7 @@ describe('主界面多服务接线', () => {
   it.each(['viewer', 'commenter'])('%s 同 UUID 可搜索和阅读，正文、源码、快捷键与聚合均不可写', async nextRole => {
     role = nextRole;
     const topic = await connect();
-    expect(requests).toEqual(['pair', 'list_topics']);
+    expect(requests.filter(action => action !== 'inbox')).toEqual(['pair', 'list_topics']);
     expect(topic.id).toMatch(/^r_[0-9a-f]{64}_[0-9a-f-]{36}$/);
     await switchTopic(topic);
     expect(documentInput().getAttribute('contenteditable')).toBe('false');

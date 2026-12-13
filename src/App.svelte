@@ -10,6 +10,11 @@
   } from './lib/collaboration';
   import { ConnectionVault } from './lib/collaboration/vault';
   import { canWrite, disconnected, ServiceTopics } from './lib/session/service-topics';
+  import {
+    AssignmentInbox, AssignmentList, AssignmentSettings, clearDiscussionDrafts,
+    type AssignmentSession, type Destination, type InboxEntry, type TaskActivity,
+  } from './lib/assignments';
+  import { bindDiscussion } from './lib/session/topic-discussion';
   import { migrateTopicCopy } from './lib/session/migrate-topic';
   import { applyRemoteDocument, showPresence, subscribeTopic, topicAssets, type LiveClient, type OfflineOptions } from './lib/live';
   import { publishSelection, setTopicWritable } from './lib/session/topic-permissions';
@@ -198,7 +203,7 @@
   let resultLimit = $state(100);
   // 每条聚合结果保留生成它的语法快照，异步刷新时标题与引用定义不会跨版本混用。
   type AggregateResult = TaskResult & {
-    model: DocumentModel; item: ListItem; path: string; taskId: string;
+    model: DocumentModel; item: ListItem; path: string; taskId: string; locked: boolean;
     /** 任务上方二级至六级标题链（外层在前）；一级标题不入链，链为空时任务直属主题分组。 */
     sectionChain: { from: number; text: string }[];
     /** 任务祖先层数及各级祖先子树终点（外层在前），驱动全部待办的层级缩进与父子连线。 */
@@ -228,7 +233,7 @@
   /** 图标对话框的目标独立于当前主题，从右键菜单编辑其他主题时不切换正文。 */
   let iconTarget = $state<TopicSummary | null>(null);
   let topicActionBusy = $state(false);
-  let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | 'services' | 'profile' | 'agents' | 'share' | 'migrate' | null>(null);
+  let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | 'services' | 'profile' | 'agents' | 'share' | 'migrate' | 'assignment-settings' | 'assignments' | 'inbox' | 'force-end' | null>(null);
   let topicNameInput = $state('');
   let dialogError = $state('');
   let systemDark = $state(false);
@@ -296,6 +301,158 @@
     return native && screen === 'project' && active?.saver.isPersisted ? active : null;
   });
   let live: ReturnType<typeof subscribeTopic> | undefined;
+
+  const accounts = new Map<string, AssignmentSession>();
+  const unread = new SvelteSet<string>();
+  let activityVersion = $state(0);
+  let rows = $state.raw<ReturnType<typeof bindDiscussion> | null>(null);
+  let forceEnd = $state.raw<(() => void) | null>(null);
+  const panelAccount = $derived(selectedConnection && accountFor(selectedConnection));
+  const configuredServices = $derived(services.filter(connection => !!accountFor(connection)));
+  const offline = $derived(!!activeTopic && (activeTopic.revision < 0 ||
+    offlineServices.has(libraryFor(activeTopic.id)?.prefix ?? '')));
+  const canConfigure = $derived(writable && !!rows?.discussion.version && rows.discussion.agents.length > 0
+    && !activeTopic?.archived && !offline && !conflict);
+
+  function accountFor(connection: ServiceConnection): AssignmentSession | undefined {
+    const library = connection.remote ? [...libraries.values()].find(item => item.connectionId === connection.id) : null;
+    if (connection.remote && !library) return;
+    const key = connection.id;
+    const existing = accounts.get(key);
+    if (existing && existing.profile === connection.profile) return existing;
+    const client = library?.client ?? localClient;
+    const session: AssignmentSession = {
+      serviceId: library?.prefix ?? LOCAL_CONNECTION_ID,
+      profile: connection.profile,
+      async rpc<T>(action: string, params: Record<string, unknown>) {
+        if (disposed || accounts.get(key) !== session) throw disconnected();
+        const result = await client.rpc<T>(action, params);
+        if (disposed || accounts.get(key) !== session) throw disconnected();
+        if (action === 'ack') void checkInbox(session);
+        return result;
+      },
+    };
+    accounts.set(key, session);
+    return session;
+  }
+
+  async function checkInbox(session: AssignmentSession): Promise<void> {
+    try {
+      const items = await session.rpc<InboxEntry[]>('inbox', { after: 0, limit: 1 });
+      if (items.length) unread.add(session.serviceId);
+      else unread.delete(session.serviceId);
+    } catch (error) {
+      if (topicErrorCode(error) !== 'UNAUTHORIZED' || disposed) return;
+      const library = libraries.get(session.serviceId);
+      if (library && accounts.get(library.connectionId) === session) await library.offline.revoke(null, error);
+    }
+  }
+
+  $effect(() => {
+    const sessions = configuredServices.map(connection => accountFor(connection)!);
+    if (!sessions.length) return;
+    const refresh = () => {
+      if (document.hidden || backupBusy || backupController?.writebackBlocked) return;
+      activityVersion++;
+      for (const session of sessions) void checkInbox(session);
+    };
+    untrack(refresh);
+    const timer = setInterval(refresh, 30000);
+    return () => clearInterval(timer);
+  });
+
+  function activityChanged(): void {
+    activityVersion++;
+    if (screen === 'all' || searchOpen) scheduleIndex();
+    const account = activeConnection && accountFor(activeConnection);
+    if (account) void checkInbox(account);
+  }
+
+  function discussionFailure(id: string, error: unknown): void {
+    const code = topicErrorCode(error);
+    if (code === 'UNAUTHORIZED' || code === 'TOPIC_FORBIDDEN' || code === 'TOPIC_NOT_FOUND') {
+      const library = libraryFor(id);
+      if (library) void library.offline.revoke(library.rawId(id), error).catch(cause => notify(errorMessage(cause)));
+      else removeTopics(new Set([id]));
+    } else if (code !== 'TOPIC_NETWORK') notify(errorMessage(error));
+  }
+
+  $effect(() => {
+    const session = liveSession;
+    const connection = activeConnection;
+    const controller = editor;
+    if (!session || !controller || !connection) return;
+    const account = accountFor(connection);
+    const id = session.topic.id;
+    const role = roles.get(id);
+    const topic = libraryFor(id)?.rawId(id) ?? id;
+    if (!role || !account || offline || conflict) return;
+    const current = () => !disposed && active === session && screen === 'project' &&
+      sessions.get(id) === session && roles.get(id) === role && accounts.get(connection.id) === account;
+    const binding = bindDiscussion({
+      account, topic, role, editor: controller, session, current,
+      writable: () => editable(id) && !session.topic.archived && !offline && !backupBusy &&
+        !backupController?.writebackBlocked && !canvasSession && !updateInstalling,
+      report: error => discussionFailure(id, error),
+      changed: activityChanged,
+      confirmEnd: action => { forceEnd = action; openDialog('force-end'); },
+    });
+    rows = binding;
+    untrack(() => void binding.refresh());
+    return () => {
+      binding.destroy();
+      if (rows === binding) rows = null;
+      if (dialog === 'assignment-settings' || dialog === 'force-end') dialog = null;
+      forceEnd = null;
+    };
+  });
+
+  function assignmentLabel(account: AssignmentSession, topic: string, task: string): string {
+    const id = account.serviceId === LOCAL_CONNECTION_ID ? topic : account.serviceId + topic;
+    const name = topicSummaries.find(item => item.id === id)?.name ?? '';
+    const state = sessions.get(id)?.state;
+    const anchor = state && getTaskAnchors(state).find(item => item.id === task);
+    if (!anchor || !state) return name;
+    const line = state.doc.lineAt(anchor.marker);
+    const title = state.sliceDoc(anchor.marker + 3, line.to).trim();
+    return title ? name + '  ' + title : name;
+  }
+
+  async function navigateTask(account: AssignmentSession, target: Destination): Promise<boolean> {
+    const panel = dialog;
+    const library = libraries.get(account.serviceId);
+    if (account.serviceId !== LOCAL_CONNECTION_ID && !library) return false;
+    const id = library?.virtualId(target.topic) ?? target.topic;
+    const current = () => !disposed && panelAccount === account && dialog === panel;
+    let topic = topicSummaries.find(item => item.id === id);
+    if (!topic) {
+      const doc = await (library ?? topics).read(id);
+      if (!current()) return false;
+      topic = toSummary(doc);
+      upsertTopicSummary(topic);
+    }
+    if (!current()) return false;
+    await openTopic(topic, undefined, undefined, { allowArchived: true });
+    await tick();
+    if (!current() || active?.topic.id !== id || !editor || !rows || rows.session !== active) return false;
+    const binding = rows;
+    if (!binding.ready) await binding.refresh();
+    if (!current() || rows !== binding || !binding.ready || !editor) return false;
+    const anchor = editor.taskAnchors.find(item => item.id === target.task);
+    const item = editor.model.tasks.find(candidate => candidate.from === anchor?.from);
+    if (!anchor || !item) return false;
+    setMode(taskIsArchived(editor.model, item) ? 'archive' : 'todo');
+    const position = editor.taskAnchors.find(item => item.id === target.task);
+    if (!position) return false;
+    dialog = null;
+    searchOpen = false;
+    editor.focusAt(position.from);
+    if (target.commentId) {
+      binding.discussion.focusComment(target.task, target.commentId);
+      editor.setTaskComments(target.task, true);
+    }
+    return true;
+  }
 
   function offlineEvents(library: ServiceTopics): Omit<OfflineOptions, 'scope' | 'client' | 'port'> {
     const current = () => !disposed && libraries.get(library.prefix) === library;
@@ -372,7 +529,8 @@
       onEvent: () => {
         if (!current()) return;
         if (library && (offlineServices.delete(library.prefix) || revision() < 0)) replay(library);
-        if (screen === 'all' || searchOpen) scheduleIndex();
+        activityChanged();
+        void rows?.refresh();
       },
       onPresence: cursors => { if (current()) showPresence(view, cursors, revision()); },
       onRevoked: error => {
@@ -533,6 +691,12 @@
     for (const old of connections) {
       if (next.some(item => item.id === old.id && item.remote?.token === old.remote?.token)) continue;
       refreshes.delete(old.id);
+      const account = accounts.get(old.id);
+      if (account) {
+        clearDiscussionDrafts(account);
+        unread.delete(account.serviceId);
+        accounts.delete(old.id);
+      }
       for (const [prefix, library] of libraries) {
         if (library.connectionId !== old.id) continue;
         libraries.delete(prefix);
@@ -894,6 +1058,8 @@
       updater?.dispose();
       for (const session of sessions.values()) session.saver.dispose();
       sessions.clear();
+      live?.stop();
+      rows?.destroy();
       editor?.destroy(); editor = undefined; active = null;
       try { localStorage.removeItem(bootThemeKey); } catch { /* 存储不可用时忽略。 */ }
       window.location.reload();
@@ -1123,6 +1289,11 @@
           version += 1;
         },
         onSaved: doc => {
+          const anchors = current.saver.diskSnapshot.anchors ?? [];
+          if (rows?.session === current && (anchors.length !== doc.anchors.length ||
+            anchors.some((anchor, index) => anchor.id !== doc.anchors[index].id || anchor.parentId !== doc.anchors[index].parentId))) {
+            void rows.refresh();
+          }
           upsertTopicSummary(toSummary(doc));
           indexCache.delete(doc.id);
           version += 1;
@@ -1148,11 +1319,13 @@
               applyRemoteDocument(editor.view, { text, anchors }, () => !canvasSession);
             } else editor.setText(text, true, anchors);
             setTopicWritable(editor.view, editable(current.topic.id));
+            if (rows?.session === current) rows.rebind();
             current.state = editor.state;
           } finally {
             switching = false;
           }
-          if (reason === 'external' && editable(current.topic.id) && !current.saver.hasProtectedRecovery) editor.normalizeArchive();
+          if (rows?.session === current) void rows.refresh();
+          else if (reason === 'external' && editable(current.topic.id) && !current.saver.hasProtectedRecovery) editor.normalizeArchive();
         } else if (editor) {
           current.state = editor.createState(text, current.ui.mode, anchors);
         }
@@ -1201,6 +1374,7 @@
       resourceDocumentPath = session.resourcePath;
       editor!.restoreState(session.state, resolveLocationUI(session, targetMode, position));
       setTopicWritable(editor!.view, editable(topic.id));
+      if (rows?.session === session) rows.rebind();
       switching = false;
       version += 1; scheduleConfig();
       if (position !== undefined) {
@@ -1350,9 +1524,36 @@
   /**
    * 函数职责：在“全部待办”视图中直接勾选任务并持久化回主题库，复用唯一编辑真相与待办稳定身份。
    */
+  async function lockedTasks(id: string, anchors: readonly TaskAnchor[]): Promise<Set<string>> {
+    const locked = new Set<string>();
+    if (!native || !anchors.length || !editable(id)) return locked;
+    const port = portFor(id);
+    const library = port instanceof ServiceTopics ? port : undefined;
+    const client = library?.client ?? localClient;
+    try {
+      const activity = await client.rpc<TaskActivity[]>('task_activity', { topic: library?.rawId(id) ?? id });
+      const roots = new Set(activity.filter(item => item.assignment && item.assignment.state !== 'pending').map(item => item.task));
+      const parents = new Map(anchors.map(anchor => [anchor.id, anchor.parentId]));
+      for (const anchor of anchors) {
+        if (!roots.has(anchor.id) && !(anchor.parentId && roots.has(anchor.parentId))) continue;
+        roots.add(anchor.id);
+        let task: string | null | undefined = anchor.id;
+        while (task && !locked.has(task)) {
+          locked.add(task);
+          task = parents.get(task);
+        }
+      }
+      return locked;
+    } catch (error) {
+      if (library && libraryFor(id) !== library) return new Set(anchors.map(anchor => anchor.id));
+      discussionFailure(id, error);
+      return new Set(anchors.map(anchor => anchor.id));
+    }
+  }
+
   async function toggleAggregateTask(result: AggregateResult, group = false): Promise<void> {
     const topicId = result.projectId;
-    if (!editable(topicId) || backupBusy || backupController?.writebackBlocked || aggregateBusyTopics.has(topicId)) return;
+    if (result.locked || !editable(topicId) || backupBusy || backupController?.writebackBlocked || aggregateBusyTopics.has(topicId)) return;
     aggregateBusyTopics.add(topicId);
     aggregateGroupPrompt = null;
     try {
@@ -1367,6 +1568,8 @@
             notify($t('该主题存在未处理的冲突或恢复草稿，请先打开主题处理。'));
             return;
           }
+          const locked = await lockedTasks(topicId, getTaskAnchors(session.state));
+          if (locked.has(result.taskId) || !editable(topicId) || sessions.get(topicId) !== session) return;
           const model = getDocumentModel(session.state);
           const anchor = getTaskAnchors(session.state).find(candidate => candidate.id === result.taskId);
           const item = model.items.find(candidate => candidate.from === anchor?.from);
@@ -1405,7 +1608,7 @@
           notify($t('该主题存在未恢复草稿，请先打开主题处理。'));
           return;
         }
-        if (doc.archived) return;
+        if (doc.archived || (await lockedTasks(topicId, doc.anchors)).has(result.taskId) || !editable(topicId)) return;
         const anchor = doc.anchors.find(candidate => candidate.id === result.taskId);
         if (!anchor) return;
         const standalone = createStandaloneTopicState(doc.text, doc.anchors);
@@ -1532,6 +1735,8 @@
           }
         }
         if (needsAggregate) {
+          const locked = await lockedTasks(topic.id, snapshot.anchors);
+          if (generation !== indexGeneration) return;
           const ids = new Map(snapshot.anchors.map(anchor => [anchor.from, anchor.id]));
           const chain: DocumentModel['headings'] = [];
           let headingIndex = -1;
@@ -1546,6 +1751,7 @@
             if (!taskId) continue;
             allFound.push({
               taskId,
+              locked: locked.has(taskId),
               projectId: topic.id,
               projectName: topic.name,
               from: result.from,
@@ -1644,6 +1850,10 @@
   function openDialog(next: typeof dialog, target?: TopicSummary | null): void {
     if (mobile && next === 'help') return;
     menuOpen = false; topicMenu = null; dialogError = ''; dialog = next;
+    if (next === 'assignments' || next === 'inbox') {
+      const notified = next === 'inbox' && configuredServices.find(item => unread.has(accountFor(item)!.serviceId));
+      selectedService = (notified || activeConnection || configuredServices[0])?.id ?? LOCAL_CONNECTION_ID;
+    }
     if (next === 'share' || next === 'migrate') {
       serviceTarget = target ?? null;
       destination = '';
@@ -2386,6 +2596,7 @@
       window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', visibility); window.visualViewport?.removeEventListener('resize', viewport);
       live?.stop();
+      rows?.destroy();
       ++openGeneration; ++indexGeneration;
       disposed = true; unlistenClose(); unlistenBack(); unlistenRestore(); windowMaterial.dispose(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('focus', focus);
       clearTimeout(searchTimer); clearTimeout(configTimer); clearTimeout(toastTimer);
@@ -2421,6 +2632,11 @@
         {/key}
       {:else}
       <button class:nav-active={screen === 'all'} class="nav-item all-nav" onclick={showAll}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h5"/></svg> {$t("全部待办")} <svg class="shortcut" width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7H5a2 2 0 1 1 2-2v10a2 2 0 1 1-2-2h10a2 2 0 1 1-2 2V5a2 2 0 1 1 2 2H7Z"/></svg></button>
+      {#if configuredServices.length}
+        <button class="nav-item assignment-nav" onclick={() => openDialog('assignments')}>
+          <ProjectIcon icon="lucide:list-checks" />{$t('委托列表')}
+        </button>
+      {/if}
       <div class="sidebar-section"><span>{$locale === 'en' ? 'Topics' : '主题'}</span><div class="project-actions">
         <div class="project-search" data-project-search>
           <button class="icon-button" aria-label={$t("查找主题")} title={$t("查找主题 (Ctrl P)")} aria-expanded={projectSearchOpen} aria-controls="project-search-panel" onclick={() => projectSearchOpen ? closeProjectSearch() : openProjectSearch()}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg></button>
@@ -2449,6 +2665,10 @@
             <AccountAvatar name={activeConnection.profile.name} avatar={activeConnection.profile.avatar} size="sm" />
           </button>
         {/if}
+        {#if configuredServices.length}
+          <button class="notification-button" class:unread={unread.size > 0} aria-label={$t('通知')}
+            title={$t(unread.size ? '有未读通知' : '通知')} onclick={() => openDialog('inbox')}><ProjectIcon icon="lucide:bell" /></button>
+        {/if}
         <button class="icon-button" aria-label={$t("设置")} onclick={() => openDialog('settings')}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 2-.5 2-1.5.9-2-.6-2 3.4 1.5 1.4v1.8L2 12.3l2 3.4 2-.6 1.5.9.5 2h4l.5-2 1.5-.9 2 .6 2-3.4-1.5-1.4V9.1L18 7.7l-2-3.4-2 .6-1.5-.9-.5-2Z"/><circle cx="10" cy="10" r="3"/></svg></button></div>
       {/if}
     </aside>
@@ -2471,6 +2691,7 @@
         {#if activePersisted && activeTopic}
         <hr/>
         {#if writable}
+        {#if canConfigure}<button role="menuitem" onclick={() => openDialog('assignment-settings')}>{$t('委托设置')}</button>{/if}
         <button role="menuitem" onclick={() => openDialog('rename', activeTopic)}>{$t("重命名主题")}</button>
         <button role="menuitem" onclick={() => { if (activeTopic) openIconPicker(activeTopic); }}>{$t("设置主题图标")}</button>
         {/if}
@@ -2529,7 +2750,7 @@
                 {/each}
                 <div class="aggregate-task" class:aggregate-section-task={result.sectionChain.length > 0} class:aggregate-nested={result.depth > 0} style:--depth={aggregateDepth(result)}>
                   {#each aggregateGuides(visibleResults, index) as guide}<i class="task-guide" class:task-guide-end={!guide.continues} class:task-guide-drop={guide.drop} style:--level={guide.level} aria-hidden="true"></i>{/each}
-                  <button type="button" class="aggregate-checkbox" disabled={!editable(result.projectId)} role="checkbox" aria-checked="false" aria-label={$t("完成任务：{title}", { title: result.title })} onclick={() => void toggleAggregateTask(result)}></button>
+                  <button type="button" class="aggregate-checkbox" disabled={result.locked || !editable(result.projectId)} role="checkbox" aria-checked="false" aria-label={$t("完成任务：{title}", { title: result.title })} onclick={() => void toggleAggregateTask(result)}></button>
                   <button type="button" class="aggregate-jump" aria-label={result.title} onclick={() => void locate(result)}><span class="aggregate-content"><span class="aggregate-title" use:taskTitle={result}></span></span><svg class="result-arrow" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></button>
                 </div>
                 {#if aggregateGroupPrompt && aggregateGroupPrompt.projectId === result.projectId && aggregateGroupPrompt.taskId === result.taskId}
@@ -2571,7 +2792,7 @@
           <button class="outline-button" class:outline-active={outlineVisible} aria-label={outlineVisible ? $t("返回导航") : $t("大纲目录")} title={outlineVisible ? $t("返回导航") : $t("大纲目录")} aria-pressed={outlineVisible} disabled={screen !== 'project' || !active} onclick={toggleOutlineView}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5h.01M3.5 10h.01M3.5 14.5h.01M8 5.5h8.5M8 10h8.5M8 14.5h8.5"/></svg></button>
           {#if !mobile}<button class="card-button" aria-label={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} title={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} aria-pressed={cardMode} disabled={cardTransitioning} onclick={toggleCardMode}><svg width="17" height="19" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="13" height="19" rx="2"/><path d="M7 7h6M7 11h6M7 15h3"/></svg></button>{/if}
         </div>
-        {#if activeTopic && (activeTopic.revision < 0 || offlineServices.has(libraryFor(activeTopic.id)?.prefix ?? ''))}
+        {#if activeTopic && offline}
           <span role="status">{$t(activeTopic.revision < 0 ? '已保存到本机，等待同步' : '离线')}</span>
         {/if}
         {#if desktop && ['available', 'ready', 'downloading'].includes(updateStatus.kind)}<button onclick={() => openDialog('updates')}>{updateStatus.kind === 'ready' ? $t("更新已就绪") : updateStatus.kind === 'downloading' ? `${$t("正在下载更新…")}${updateDownloadSize}` : $t("发现新版本")}</button>{/if}<button aria-label={$t("快捷键")} onclick={() => openDialog('help')}>{#if screen === 'project' && active}{$t('{count} 字', { count: characterCount })}{:else}{$t("快捷键")}{/if}</button>
@@ -2718,6 +2939,35 @@
           onConnectionsChange={changeConnections}
           onSignedIn={({ connection }) => void refreshService(connection).catch(error => notify(errorMessage(error)))}
           onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
+      {:else if dialog === 'assignments' || dialog === 'inbox'}
+        <h2 id="dialog-title">{$t(dialog === 'assignments' ? '委托列表' : '通知')}</h2>
+        {#if configuredServices.length > 1}
+          <select aria-label={$t('服务与连接')} bind:value={selectedService}>
+            {#each configuredServices as item (item.id)}<option value={item.id}>{serviceLabel(item)}</option>{/each}
+          </select>
+        {/if}
+        {#if panelAccount}
+          {#key panelAccount}
+            {@const account = panelAccount}
+            {@const navigate = (target: Destination) => navigateTask(account, target)}
+            {@const label = (topic: string, task: string) => assignmentLabel(account, topic, task)}
+            {#if dialog === 'assignments'}
+              <AssignmentList session={account} version={activityVersion} {navigate} {label} />
+            {:else}
+              <AssignmentInbox session={account} version={activityVersion} {navigate} {label} />
+            {/if}
+          {/key}
+        {/if}
+      {:else if dialog === 'assignment-settings' && rows && canConfigure}
+        <h2 id="dialog-title">{$t('委托设置')}</h2>
+        {#key rows}<AssignmentSettings discussion={rows.discussion} onSaved={rows.refresh} />{/key}
+      {:else if dialog === 'force-end' && forceEnd}
+        <h2 id="dialog-title">{$t('强制结束')}</h2>
+        <p>{$t('Agent 尚未确认停止。强制结束后将解锁待办，后续交付无法生效。')}</p>
+        <div class="modal-actions">
+          <button onclick={() => dialog = null}>{$t('取消')}</button>
+          <button class="primary" onclick={() => { dialog = null; forceEnd?.(); forceEnd = null; }}>{$t('强制结束')}</button>
+        </div>
       {:else if dialog === 'agents' && native}
         {#if services.length > 1}
           <select aria-label={$t('服务与连接')} bind:value={selectedService}>
@@ -2726,13 +2976,14 @@
         {/if}
         {#if selectedConnection}
           {#key selectedConnection}
-            <AgentPanel remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id} />
+            <AgentPanel remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id} onAgentsChange={() => { if (selectedService === activeConnection?.id) void rows?.refresh(); }} />
           {/key}
         {/if}
       {:else if dialog === 'share' && serviceTarget && shareConnection && owner(serviceTarget.id)}
         <SharePanel topicId={shareId} topicName={serviceTarget.name} remote={shareConnection.remote}
           topicServiceKey={serviceScopeKey(shareConnection.remote, shareConnection.profile.id)}
-          expectedServiceKey={shareConnection.id} currentProfile={shareConnection.profile} serviceLabel={serviceLabel(shareConnection)} />
+          expectedServiceKey={shareConnection.id} currentProfile={shareConnection.profile} serviceLabel={serviceLabel(shareConnection)}
+          onMembersChange={() => { if (serviceTarget?.id === active?.topic.id) void rows?.refresh(); }} />
       {:else if dialog === 'migrate' && serviceTarget}
         <h2 id="dialog-title">{$t('迁移主题')}</h2>
         <p>{$t('将「{name}」的正文与归档复制到目标服务。原主题、评论和委托记录保留在原处。', { name: serviceTarget.name })}</p>
