@@ -1,5 +1,11 @@
 //! 文件职责：连接桌面命令与文件基础设施。
 //! 定义范围：Tauri 启动入口和平台命令适配。
+#[cfg(not(target_os = "android"))]
+pub mod agent_cli;
+#[cfg(not(target_os = "android"))]
+pub mod agent_mcp;
+#[cfg(not(target_os = "android"))]
+mod agent_tools;
 mod canvas_assets;
 #[cfg(not(target_os = "android"))]
 mod desktop_update;
