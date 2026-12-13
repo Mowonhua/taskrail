@@ -1,6 +1,6 @@
 use super::{
-    anchors, validate_id, CreateTopic, Result, SaveTopic, TopicDocument, TopicError, TopicSummary,
-    UpdateTopic,
+    anchors, validate_id, CreateTopic, Result, SaveTopic, TopicAccess, TopicDocument, TopicError,
+    TopicRole, TopicSummary, UpdateTopic,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-/// 每次请求独立连接，调用方在阻塞线程传入已认证的主体。
+/// 每次请求独立连接。原生调用传入受信主体，网络请求使用 session 入口。
 #[derive(Clone, Debug)]
 pub struct TopicRepository {
     path: PathBuf,
@@ -17,7 +17,15 @@ pub struct TopicRepository {
 
 impl TopicRepository {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::initialize(path.as_ref(), None)
+    }
+
+    /// 仅在独立服务启动时传入服务端配置的初始凭据，已有账户的密码保持不变。
+    pub fn open_standalone(path: impl AsRef<Path>, name: &str, password: &str) -> Result<Self> {
+        Self::initialize(path.as_ref(), Some((name, password)))
+    }
+
+    fn initialize(path: &Path, owner: Option<(&str, &str)>) -> Result<Self> {
         if path.as_os_str().is_empty() || path == Path::new(":memory:") {
             return Err(TopicError::invalid("主题数据库需要文件路径。"));
         }
@@ -30,6 +38,7 @@ impl TopicRepository {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        super::accounts::initialize_owner(&tx, owner)?;
         tx.commit()?;
         Ok(repo)
     }
@@ -41,7 +50,7 @@ impl TopicRepository {
         Ok(conn)
     }
 
-    fn write<T>(&self, op: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    pub(super) fn write<T>(&self, op: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut conn = self.connect()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = op(&tx)?;
@@ -50,38 +59,64 @@ impl TopicRepository {
     }
 
     pub fn list_topics(&self, actor: &str) -> Result<Vec<TopicSummary>> {
-        validate_actor(actor)?;
-        let conn = self.connect()?;
-        let mut statement = conn.prepare(
-            "SELECT id,name,icon,archived,revision FROM topics
-             WHERE owner_id=?1 AND deleted=0 ORDER BY rowid",
-        )?;
-        let rows = statement.query_map([actor], summary)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        self.trusted(actor).list_topics()
     }
 
     pub fn read_topic(&self, actor: &str, id: &str) -> Result<TopicDocument> {
-        let mut conn = self.connect()?;
-        let tx = conn.transaction()?;
-        let summary = authorize(&tx, actor, id)?;
-        let (text, json): (String, String) =
-            tx.query_row("SELECT text,anchors FROM topics WHERE id=?1", [id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
-        let anchors = serde_json::from_str(&json).map_err(TopicError::storage)?;
-        Ok(TopicDocument {
-            summary,
-            text,
-            anchors,
-        })
+        self.trusted(actor).read_topic(id)
     }
 
     pub fn create_topic(&self, actor: &str, input: CreateTopic) -> Result<TopicDocument> {
-        validate_actor(actor)?;
+        self.trusted(actor).create_topic(input)
+    }
+
+    pub fn save_topic(&self, actor: &str, input: SaveTopic) -> Result<TopicDocument> {
+        self.trusted(actor).save_topic(input)
+    }
+
+    pub fn update_topic(&self, actor: &str, input: UpdateTopic) -> Result<TopicSummary> {
+        self.trusted(actor).update_topic(input)
+    }
+
+    pub fn delete_topic(&self, actor: &str, id: &str, expected_revision: u64) -> Result<()> {
+        self.trusted(actor).delete_topic(id, expected_revision)
+    }
+}
+
+impl TopicAccess<'_> {
+    pub fn list_topics(&self) -> Result<Vec<TopicSummary>> {
+        self.read_user(|tx, actor| {
+            let mut statement = tx.prepare(
+                "SELECT id,name,icon,archived,revision FROM topics
+                 WHERE deleted=0 AND (owner_id=?1 OR id IN
+                    (SELECT topic_id FROM topic_members WHERE account_id=?1)) ORDER BY rowid",
+            )?;
+            let rows = statement.query_map([actor], summary)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn read_topic(&self, id: &str) -> Result<TopicDocument> {
+        self.read_user(|tx, actor| {
+            let (summary, _) = authorize(tx, actor, id, TopicRole::Viewer)?;
+            let (text, json): (String, String) =
+                tx.query_row("SELECT text,anchors FROM topics WHERE id=?1", [id], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            let anchors = serde_json::from_str(&json).map_err(TopicError::storage)?;
+            Ok(TopicDocument {
+                summary,
+                text,
+                anchors,
+            })
+        })
+    }
+
+    pub fn create_topic(&self, input: CreateTopic) -> Result<TopicDocument> {
         validate_id(&input.id)?;
         validate_name(&input.name)?;
         let json = anchors::validate(&input.text, &input.anchors)?;
-        self.write(|tx| {
+        self.write_user(|tx, actor| {
             let created = tx.execute(
                 "INSERT INTO topics(id,owner_id,name,icon,text,anchors) VALUES (?1,?2,?3,?4,?5,?6)
                  ON CONFLICT(id) DO NOTHING",
@@ -107,13 +142,13 @@ impl TopicRepository {
         })
     }
 
-    pub fn save_topic(&self, actor: &str, input: SaveTopic) -> Result<TopicDocument> {
+    pub fn save_topic(&self, input: SaveTopic) -> Result<TopicDocument> {
         validate_id(&input.operation_id)?;
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, &input).map_err(TopicError::storage)?;
         let digest = format!("{:x}", hash.finalize());
-        self.write(|tx| {
-            let mut summary = authorize(tx, actor, &input.id)?;
+        self.write_user(|tx, actor| {
+            let (mut summary, _) = authorize(tx, actor, &input.id, TopicRole::Editor)?;
             // 先核对权限，再重放同一请求。正文由匹配的请求提供，日志仅保存当时的元数据。
             let previous: Option<Option<String>> = tx.query_row(
                 "SELECT CASE WHEN topic_id=?2 AND actor_id=?3 AND request_hash=?4 THEN summary END
@@ -149,9 +184,12 @@ impl TopicRepository {
         })
     }
 
-    pub fn update_topic(&self, actor: &str, input: UpdateTopic) -> Result<TopicSummary> {
-        self.write(|tx| {
-            let mut summary = authorize(tx, actor, &input.id)?;
+    pub fn update_topic(&self, input: UpdateTopic) -> Result<TopicSummary> {
+        self.write_user(|tx, actor| {
+            let (mut summary, role) = authorize(tx, actor, &input.id, TopicRole::Editor)?;
+            if input.archived != summary.archived {
+                role.require(TopicRole::Owner)?;
+            }
             advance(&mut summary, input.expected_revision)?;
             validate_name(&input.name)?;
             summary.name = input.name;
@@ -177,9 +215,9 @@ impl TopicRepository {
         })
     }
 
-    pub fn delete_topic(&self, actor: &str, id: &str, expected_revision: u64) -> Result<()> {
-        self.write(|tx| {
-            let mut summary = authorize(tx, actor, id)?;
+    pub fn delete_topic(&self, id: &str, expected_revision: u64) -> Result<()> {
+        self.write_user(|tx, actor| {
+            let (mut summary, _) = authorize(tx, actor, id, TopicRole::Owner)?;
             advance(&mut summary, expected_revision)?;
             tx.execute(
                 "UPDATE topics SET revision=?2,deleted=1,name='',icon=NULL,text='',anchors='[]'
@@ -205,13 +243,6 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {
     })
 }
 
-fn validate_actor(actor: &str) -> Result<()> {
-    if actor.trim().is_empty() {
-        return Err(TopicError::new("TOPIC_FORBIDDEN", "缺少用户身份。"));
-    }
-    Ok(())
-}
-
 fn validate_name(name: &str) -> Result<()> {
     if name.trim().is_empty() {
         return Err(TopicError::invalid("主题名称不能为空。"));
@@ -219,21 +250,27 @@ fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn authorize(tx: &Transaction<'_>, actor: &str, id: &str) -> Result<TopicSummary> {
-    validate_actor(actor)?;
+pub(super) fn authorize(
+    tx: &Transaction<'_>,
+    actor: &str,
+    id: &str,
+    required: TopicRole,
+) -> Result<(TopicSummary, TopicRole)> {
     validate_id(id)?;
-    let (topic, owner): (TopicSummary, String) = tx
+    let (topic, role): (TopicSummary, Option<String>) = tx
         .query_row(
-            "SELECT id,name,icon,archived,revision,owner_id FROM topics WHERE id=?1 AND deleted=0",
-            [id],
+            "SELECT t.id,t.name,t.icon,t.archived,t.revision,
+                    CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.role END
+             FROM topics t LEFT JOIN topic_members m ON m.topic_id=t.id AND m.account_id=?2
+             WHERE t.id=?1 AND t.deleted=0",
+            params![id, actor],
             |row| Ok((summary(row)?, row.get(5)?)),
         )
         .optional()?
         .ok_or_else(|| TopicError::new("TOPIC_NOT_FOUND", "主题不存在。"))?;
-    if owner != actor {
-        return Err(TopicError::new("TOPIC_FORBIDDEN", "无权访问此主题。"));
-    }
-    Ok(topic)
+    let role = TopicRole::parse(role.as_deref())?;
+    role.require(required)?;
+    Ok((topic, role))
 }
 
 fn advance(summary: &mut TopicSummary, expected: u64) -> Result<()> {

@@ -1,0 +1,487 @@
+use super::{Result, TopicError, TopicRepository, LOCAL_ACTOR};
+use argon2::{
+    password_hash::{PasswordHash, SaltString},
+    Argon2, PasswordHasher, PasswordVerifier,
+};
+use rand::rngs::OsRng;
+use rusqlite::{params, OptionalExtension, Row, Transaction};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
+use uuid::Uuid;
+
+const SESSION_SECONDS: i64 = 30 * 24 * 3600;
+const INVITE_SECONDS: i64 = 24 * 3600;
+const PAIR_SECONDS: i64 = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountKind {
+    User,
+    Agent,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Profile {
+    pub id: String,
+    pub kind: AccountKind,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct SignedIn {
+    pub profile: Profile,
+    pub session: Credential,
+}
+
+#[derive(Serialize)]
+pub struct Credential {
+    pub token: String,
+    #[serde(flatten)]
+    pub info: CredentialInfo,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CredentialInfo {
+    pub id: String,
+    pub purpose: String,
+    pub expires: i64,
+}
+
+pub struct TopicAccess<'a> {
+    repo: &'a TopicRepository,
+    source: Source<'a>,
+}
+
+enum Source<'a> {
+    Trusted(&'a str),
+    Session(&'a str),
+}
+
+fn unauthorized() -> TopicError {
+    TopicError::new("UNAUTHORIZED", "请重新登录。")
+}
+
+pub(super) fn forbidden() -> TopicError {
+    TopicError::new("TOPIC_FORBIDDEN", "无权执行此操作。")
+}
+
+fn invalid_credentials() -> TopicError {
+    TopicError::new("INVALID_CREDENTIALS", "姓名或凭据不正确。")
+}
+
+fn valid_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.eq_ignore_ascii_case(LOCAL_ACTOR)
+        || !(1..=64).contains(&name.chars().count())
+        || name.chars().any(char::is_control)
+    {
+        return Err(TopicError::invalid("请使用有效的账户姓名。"));
+    }
+    Ok(name)
+}
+
+fn validate_avatar(avatar: Option<&str>) -> Result<()> {
+    if avatar.is_some_and(|value| {
+        value.trim().is_empty() || value.len() > 256 * 1024 || value.chars().any(char::is_control)
+    }) {
+        return Err(TopicError::invalid("头像标识无效或过长。"));
+    }
+    Ok(())
+}
+
+fn password_hash(password: &str) -> Result<String> {
+    if !(12..=128).contains(&password.chars().count()) {
+        return Err(TopicError::invalid("密码须为 12 至 128 字符。"));
+    }
+    Argon2::default()
+        .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+        .map(|hash| hash.to_string())
+        .map_err(TopicError::storage)
+}
+
+fn verify_password(password: &str, hash: Option<&str>) -> Result<()> {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    let encoded = match hash {
+        Some(hash) => hash,
+        None => {
+            if DUMMY.get().is_none() {
+                let _ = DUMMY.set(password_hash("taskrail-unavailable-account")?);
+            }
+            DUMMY.get().expect("占位密码摘要已初始化")
+        }
+    };
+    let parsed = PasswordHash::new(encoded).map_err(TopicError::storage)?;
+    if Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+        && hash.is_some()
+    {
+        Ok(())
+    } else {
+        Err(invalid_credentials())
+    }
+}
+
+pub(super) fn initialize_owner(tx: &Transaction<'_>, owner: Option<(&str, &str)>) -> Result<()> {
+    let existing: Option<String> = tx
+        .query_row("SELECT id FROM accounts WHERE service_owner=1", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if let Some(id) = existing {
+        if (id == LOCAL_ACTOR) != owner.is_none() {
+            return Err(TopicError::invalid("主题数据库与服务模式不匹配。"));
+        }
+        return Ok(());
+    }
+    if let Some((name, password)) = owner {
+        let id = insert_user(tx, valid_name(name)?, None, &password_hash(password)?)?;
+        tx.execute("UPDATE accounts SET service_owner=1 WHERE id=?1", [id])?;
+    } else {
+        tx.execute(
+            "INSERT INTO accounts(id,kind,name,service_owner) VALUES ('local','user','本机用户',1)",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn name_taken() -> TopicError {
+    TopicError::new("NAME_TAKEN", "此姓名已被使用。")
+}
+
+pub(super) fn insert_account(
+    tx: &Transaction<'_>,
+    kind: AccountKind,
+    name: &str,
+    avatar: Option<&str>,
+) -> Result<String> {
+    let name = valid_name(name)?;
+    validate_avatar(avatar)?;
+    let id = Uuid::new_v4().to_string();
+    let kind = match kind {
+        AccountKind::User => "user",
+        AccountKind::Agent => "agent",
+    };
+    if tx.execute(
+        "INSERT INTO accounts(id,kind,name,avatar) VALUES (?1,?2,?3,?4) ON CONFLICT(name) DO NOTHING",
+        params![id, kind, name, avatar]
+    )? == 0 {
+        return Err(name_taken());
+    }
+    Ok(id)
+}
+
+fn insert_user(
+    tx: &Transaction<'_>,
+    name: &str,
+    avatar: Option<&str>,
+    hash: &str,
+) -> Result<String> {
+    let id = insert_account(tx, AccountKind::User, name, avatar)?;
+    tx.execute(
+        "INSERT INTO account_passwords(account_id,password_hash) VALUES (?1,?2)",
+        params![id, hash],
+    )?;
+    Ok(id)
+}
+
+fn account_kind(row: &Row<'_>) -> rusqlite::Result<AccountKind> {
+    let kind: String = row.get(1)?;
+    match kind.as_str() {
+        "user" => Ok(AccountKind::User),
+        "agent" => Ok(AccountKind::Agent),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
+pub(super) fn profile_row(row: &Row<'_>) -> rusqlite::Result<Profile> {
+    Ok(Profile {
+        id: row.get(0)?,
+        kind: account_kind(row)?,
+        name: row.get(2)?,
+        avatar: row.get(3)?,
+    })
+}
+
+pub(super) fn profile(tx: &Transaction<'_>, id: &str) -> Result<Profile> {
+    tx.query_row(
+        "SELECT id,kind,name,avatar FROM accounts WHERE id=?1",
+        [id],
+        profile_row,
+    )
+    .optional()?
+    .ok_or_else(unauthorized)
+}
+
+pub(super) fn set_profile(
+    tx: &Transaction<'_>,
+    id: &str,
+    name: &str,
+    avatar: Option<&str>,
+) -> Result<Profile> {
+    let name = valid_name(name)?;
+    validate_avatar(avatar)?;
+    if tx.execute(
+        "UPDATE OR IGNORE accounts SET name=?2, avatar=?3 WHERE id=?1",
+        params![id, name, avatar],
+    )? == 0
+    {
+        return Err(name_taken());
+    }
+    profile(tx, id)
+}
+
+fn token_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+fn issue(
+    tx: &Transaction<'_>,
+    actor: &str,
+    purpose: &str,
+    ttl: i64,
+    id: String,
+) -> Result<Credential> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    tx.execute("DELETE FROM account_tokens WHERE expires<=unixepoch()", [])?;
+    let info = tx.query_row(
+        "INSERT INTO account_tokens(id,account_id,purpose,token_hash,expires)
+         VALUES (?1,?2,?3,?4,unixepoch()+?5) RETURNING id,purpose,expires",
+        params![id, actor, purpose, token_hash(&token), ttl],
+        credential_row,
+    )?;
+    Ok(Credential { token, info })
+}
+
+fn credential_row(row: &Row<'_>) -> rusqlite::Result<CredentialInfo> {
+    Ok(CredentialInfo {
+        id: row.get(0)?,
+        purpose: row.get(1)?,
+        expires: row.get(2)?,
+    })
+}
+
+pub(super) fn sign_in(tx: &Transaction<'_>, actor: &str) -> Result<SignedIn> {
+    Ok(SignedIn {
+        profile: profile(tx, actor)?,
+        session: issue(
+            tx,
+            actor,
+            "session",
+            SESSION_SECONDS,
+            Uuid::new_v4().to_string(),
+        )?,
+    })
+}
+
+fn consume(tx: &Transaction<'_>, purpose: &str, token: &str) -> Result<(String, String)> {
+    tx.query_row(
+        "DELETE FROM account_tokens WHERE purpose=?1 AND token_hash=?2 AND expires>unixepoch()
+         RETURNING id,account_id",
+        params![purpose, token_hash(token)],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()?
+    .ok_or_else(invalid_credentials)
+}
+
+impl TopicRepository {
+    pub fn session<'a>(&'a self, token: &'a str) -> TopicAccess<'a> {
+        TopicAccess {
+            repo: self,
+            source: Source::Session(token),
+        }
+    }
+
+    pub fn local(&self) -> TopicAccess<'_> {
+        self.trusted(LOCAL_ACTOR)
+    }
+
+    pub(super) fn trusted<'a>(&'a self, actor: &'a str) -> TopicAccess<'a> {
+        TopicAccess {
+            repo: self,
+            source: Source::Trusted(actor),
+        }
+    }
+
+    pub fn register(
+        &self,
+        invite: &str,
+        name: &str,
+        password: &str,
+        avatar: Option<&str>,
+    ) -> Result<SignedIn> {
+        let name = valid_name(name)?;
+        validate_avatar(avatar)?;
+        let valid: bool = self.connect()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM account_tokens WHERE purpose='invite' AND token_hash=?1 AND expires>unixepoch())",
+            [token_hash(invite)], |row| row.get(0)
+        )?;
+        if !valid {
+            return Err(invalid_credentials());
+        }
+        let hash = password_hash(password)?;
+        self.write(|tx| {
+            consume(tx, "invite", invite)?;
+            let id = insert_user(tx, name, avatar, &hash)?;
+            sign_in(tx, &id)
+        })
+    }
+
+    pub fn login(&self, name: &str, password: &str) -> Result<SignedIn> {
+        if password.len() > 512 {
+            return Err(invalid_credentials());
+        }
+        let user: Option<(String, String)> = self.connect()?.query_row(
+            "SELECT a.id,p.password_hash FROM accounts a JOIN account_passwords p ON a.id=p.account_id
+             WHERE a.kind='user' AND a.name=?1",
+            [name.trim()], |row| Ok((row.get(0)?, row.get(1)?))
+        ).optional()?;
+        verify_password(password, user.as_ref().map(|(_, hash)| hash.as_str()))?;
+        let (id, hash) = user.ok_or_else(invalid_credentials)?;
+        self.write(|tx| {
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM account_passwords p JOIN accounts a ON a.id=p.account_id
+                 WHERE a.id=?1 AND p.password_hash=?2 AND a.name=?3)",
+                params![id, hash, name.trim()], |row| row.get(0)
+            )?;
+            if !current {
+                return Err(invalid_credentials());
+            }
+            sign_in(tx, &id)
+        })
+    }
+
+    pub fn pair(&self, code: &str) -> Result<SignedIn> {
+        self.write(|tx| {
+            let (id, actor) = consume(tx, "pair", code)?;
+            // 保留配对记录的标识，签发端可用同一标识撤销已兑换的设备会话。
+            Ok(SignedIn {
+                profile: profile(tx, &actor)?,
+                session: issue(tx, &actor, "session", SESSION_SECONDS, id)?,
+            })
+        })
+    }
+}
+
+impl TopicAccess<'_> {
+    pub(super) fn identity(&self, tx: &Transaction<'_>) -> Result<(String, AccountKind)> {
+        match self.source {
+            Source::Trusted(actor) => {
+                if actor.trim().is_empty() {
+                    return Err(forbidden());
+                }
+                let kind: Option<String> = tx
+                    .query_row("SELECT kind FROM accounts WHERE id=?1", [actor], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
+                if kind.as_deref() == Some("agent") || (actor == LOCAL_ACTOR && kind.is_none()) {
+                    return Err(forbidden());
+                }
+                Ok((actor.to_owned(), AccountKind::User))
+            }
+            Source::Session(token) => tx
+                .query_row(
+                    "SELECT a.id,a.kind FROM account_tokens t JOIN accounts a ON a.id=t.account_id
+                     WHERE t.token_hash=?1 AND t.purpose='session' AND t.expires>unixepoch()",
+                    [token_hash(token)],
+                    |row| Ok((row.get(0)?, account_kind(row)?)),
+                )
+                .optional()?
+                .ok_or_else(unauthorized),
+        }
+    }
+
+    fn user_id(&self, tx: &Transaction<'_>) -> Result<String> {
+        match self.identity(tx)? {
+            (id, AccountKind::User) => Ok(id),
+            (_, AccountKind::Agent) => Err(forbidden()),
+        }
+    }
+
+    pub(super) fn read_user<T>(
+        &self,
+        op: impl FnOnce(&Transaction<'_>, &str) -> Result<T>,
+    ) -> Result<T> {
+        let mut conn = self.repo.connect()?;
+        let tx = conn.transaction()?;
+        op(&tx, &self.user_id(&tx)?)
+    }
+
+    pub(super) fn write_user<T>(
+        &self,
+        op: impl FnOnce(&Transaction<'_>, &str) -> Result<T>,
+    ) -> Result<T> {
+        self.repo.write(|tx| op(tx, &self.user_id(tx)?))
+    }
+
+    pub fn profile(&self) -> Result<Profile> {
+        let mut conn = self.repo.connect()?;
+        let tx = conn.transaction()?;
+        profile(&tx, &self.identity(&tx)?.0)
+    }
+
+    pub fn update_profile(&self, name: &str, avatar: Option<&str>) -> Result<Profile> {
+        self.write_user(|tx, actor| set_profile(tx, actor, name, avatar))
+    }
+
+    pub fn invite(&self) -> Result<Credential> {
+        self.write_user(|tx, actor| {
+            let owner: bool = tx.query_row(
+                "SELECT service_owner FROM accounts WHERE id=?1",
+                [actor],
+                |row| row.get(0),
+            )?;
+            if !owner {
+                return Err(forbidden());
+            }
+            issue(
+                tx,
+                actor,
+                "invite",
+                INVITE_SECONDS,
+                Uuid::new_v4().to_string(),
+            )
+        })
+    }
+
+    pub fn pairing_code(&self) -> Result<Credential> {
+        self.write_user(|tx, actor| {
+            issue(tx, actor, "pair", PAIR_SECONDS, Uuid::new_v4().to_string())
+        })
+    }
+
+    pub fn credentials(&self) -> Result<Vec<CredentialInfo>> {
+        self.read_user(|tx, actor| {
+            let mut stmt = tx.prepare(
+                "SELECT id,purpose,expires FROM account_tokens WHERE account_id=?1 AND expires>unixepoch() ORDER BY rowid"
+            )?;
+            let rows = stmt.query_map([actor], credential_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn revoke(&self, id: &str) -> Result<()> {
+        self.write_user(|tx, actor| {
+            tx.execute(
+                "DELETE FROM account_tokens WHERE id=?1 AND account_id=?2",
+                params![id, actor],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn logout(&self) -> Result<()> {
+        let Source::Session(token) = self.source else {
+            return Err(unauthorized());
+        };
+        self.repo.write(|tx| {
+            consume(tx, "session", token)?;
+            Ok(())
+        })
+    }
+}

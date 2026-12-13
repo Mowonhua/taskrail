@@ -1,0 +1,141 @@
+use super::{
+    accounts::{forbidden, insert_account, profile_row, set_profile, sign_in},
+    members::require_user,
+    AccountKind, Profile, Result, SignedIn, TopicAccess, TopicError,
+};
+use rusqlite::{params, OptionalExtension, Row, Transaction};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRights {
+    pub can_manage: bool,
+    pub can_use: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentGrant {
+    pub profile: Profile,
+    pub rights: AgentRights,
+}
+
+fn grant_row(row: &Row<'_>) -> rusqlite::Result<AgentGrant> {
+    Ok(AgentGrant {
+        profile: profile_row(row)?,
+        rights: AgentRights {
+            can_manage: row.get(4)?,
+            can_use: row.get(5)?,
+        },
+    })
+}
+
+pub(super) fn rights(tx: &Transaction<'_>, user: &str, agent: &str) -> Result<AgentRights> {
+    Ok(tx
+        .query_row(
+            "SELECT can_manage,can_use FROM agent_grants WHERE user_id=?1 AND agent_id=?2",
+            params![user, agent],
+            |row| {
+                Ok(AgentRights {
+                    can_manage: row.get(0)?,
+                    can_use: row.get(1)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn require_manager(tx: &Transaction<'_>, user: &str, agent: &str) -> Result<()> {
+    if !rights(tx, user, agent)?.can_manage {
+        return Err(forbidden());
+    }
+    Ok(())
+}
+
+impl TopicAccess<'_> {
+    pub fn create_agent(&self, name: &str, avatar: Option<&str>) -> Result<SignedIn> {
+        self.write_user(|tx, actor| {
+            let id = insert_account(tx, AccountKind::Agent, name, avatar)?;
+            tx.execute(
+                "INSERT INTO agent_grants(agent_id,user_id,can_manage,can_use) VALUES (?1,?2,1,0)",
+                params![id, actor],
+            )?;
+            sign_in(tx, &id)
+        })
+    }
+
+    pub fn agents(&self) -> Result<Vec<AgentGrant>> {
+        self.read_user(|tx, actor| {
+            let mut stmt = tx.prepare(
+                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use
+                 FROM agent_grants g JOIN accounts a ON a.id=g.agent_id
+                 WHERE g.user_id=?1 ORDER BY a.name",
+            )?;
+            let rows = stmt.query_map([actor], grant_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn agent_grants(&self, agent: &str) -> Result<Vec<AgentGrant>> {
+        self.read_user(|tx, actor| {
+            require_manager(tx, actor, agent)?;
+            let mut stmt = tx.prepare(
+                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use
+                 FROM agent_grants g JOIN accounts a ON a.id=g.user_id
+                 WHERE g.agent_id=?1 ORDER BY a.name",
+            )?;
+            let rows = stmt.query_map([agent], grant_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn set_agent_rights(&self, agent: &str, user: &str, grant: AgentRights) -> Result<()> {
+        self.write_user(|tx, actor| {
+            require_manager(tx, actor, agent)?;
+            require_user(tx, user)?;
+            if grant.can_manage || grant.can_use {
+                tx.execute(
+                    "INSERT INTO agent_grants(agent_id,user_id,can_manage,can_use) VALUES (?1,?2,?3,?4)
+                     ON CONFLICT(agent_id,user_id) DO UPDATE SET
+                     can_manage=excluded.can_manage,can_use=excluded.can_use",
+                    params![agent, user, grant.can_manage, grant.can_use]
+                )?;
+            } else {
+                tx.execute("DELETE FROM agent_grants WHERE agent_id=?1 AND user_id=?2",params![agent, user])?;
+            }
+            if actor == user && !grant.can_manage {
+                let managed: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_grants WHERE agent_id=?1 AND can_manage=1)",
+                    [agent], |row| row.get(0)
+                )?;
+                if !managed {
+                    return Err(TopicError::invalid("请至少保留一名 Agent 管理者。"));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn update_agent(&self, agent: &str, name: &str, avatar: Option<&str>) -> Result<Profile> {
+        self.write_user(|tx, actor| {
+            require_manager(tx, actor, agent)?;
+            set_profile(tx, agent, name, avatar)
+        })
+    }
+
+    pub fn rotate_agent_session(&self, agent: &str) -> Result<SignedIn> {
+        self.write_user(|tx, actor| {
+            require_manager(tx, actor, agent)?;
+            tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
+            sign_in(tx, agent)
+        })
+    }
+
+    pub fn revoke_agent_session(&self, agent: &str) -> Result<()> {
+        self.write_user(|tx, actor| {
+            require_manager(tx, actor, agent)?;
+            tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
+            Ok(())
+        })
+    }
+}
