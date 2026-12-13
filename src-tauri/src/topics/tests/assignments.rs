@@ -69,6 +69,116 @@ fn save_tree(input: CreateTopic, rev: u64) -> SaveTopic {
     }
 }
 
+fn archive_fixture(text: &str) -> CreateTopic {
+    let position = |name| text[..text.find(name).unwrap()].encode_utf16().count() - 6;
+    let sibling = position("兄弟");
+    let locked = position("受托");
+    let mut input = twins();
+    input.text = text.into();
+    input.anchors = vec![
+        TaskAnchor {
+            id: FIRST.into(),
+            from: sibling,
+            marker: sibling + 2,
+            to: sibling + 19,
+            parent_id: None,
+        },
+        TaskAnchor {
+            id: LEAF.into(),
+            from: sibling + 11,
+            marker: sibling + 13,
+            to: sibling + 19,
+            parent_id: Some(FIRST.into()),
+        },
+        TaskAnchor {
+            id: SECOND.into(),
+            from: locked,
+            marker: locked + 2,
+            to: locked + 8,
+            parent_id: None,
+        },
+    ];
+    input.anchors.sort_by_key(|a| a.from);
+    input
+}
+
+fn claim_second(repo: &TopicRepository, text: &str) {
+    repo.local().create_topic(archive_fixture(text)).unwrap();
+    let agent = new_agent(repo, "执行");
+    let id = delegate(repo, SECOND, &agent);
+    call(repo, &agent.session.token, "claim", json!({"id":id}));
+}
+
+#[test]
+fn claimed_task_allows_archiving_and_restoring_the_preceding_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let original = "- [ ] 兄弟\n  - [x] 子项\n- [ ] 受托";
+    let archived = "- [ ] 受托\n\n# 归档\n\n- [x] 兄弟\n  - [x] 子项\n";
+    let restored = "- [ ] 兄弟\n  - [x] 子项\n\n- [ ] 受托\n\n# 归档\n\n";
+    claim_second(&repo, original);
+    for (rev, text) in [(1, archived), (2, original), (3, archived), (4, restored)] {
+        let saved = repo
+            .local()
+            .save_topic(save_tree(archive_fixture(text), rev))
+            .unwrap();
+        assert_eq!(saved.summary.revision, rev + 1);
+    }
+}
+
+#[test]
+fn only_a_complete_tree_in_the_matching_archive_section_can_cross_a_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let path = "## 周一\n\n#### 🔧\n\n";
+    let original = format!("# 计划\n\n{path}- [ ] 兄弟\n  - [x] 子项\n- 记录\n- [ ] 受托");
+    let active = format!("# 计划\n\n{path}- 记录\n- [ ] 受托");
+    let heading = "# 归档\n<!-- taskrail:archive -->\n\n";
+    let completed = "- [x] 兄弟\n  - [x] 子项\n";
+    let archived = format!("{active}\n\n{heading}{path}{completed}");
+    claim_second(&repo, &original);
+    let reject = |input: CreateTopic| {
+        let text = input.text.clone();
+        let error = repo.local().save_topic(save_tree(input, 1)).unwrap_err();
+        assert_eq!(error.code, "TASK_LOCKED", "{text}");
+    };
+    for invalid in [
+        format!("{active}\n\n{completed}"),
+        format!("{active}\n\n{heading}{completed}"),
+        format!("{active}\n\n{heading}## 周二\n\n#### 🔧\n\n{completed}"),
+        format!("{active}\n\n{heading}## 周一\n\n### 🔧\n\n{completed}"),
+        format!("{active}\n\n{heading}{path}{completed}\n# 正文\n"),
+        format!("{active}\n\n```\n\n{heading}{path}```\n\n{completed}"),
+        format!("{active}\n\n$$\n\n{heading}{path}$$\n\n{completed}"),
+        format!("{active}\n\n<pre>\n\n{heading}{path}</pre>\n\n{completed}"),
+        format!("{active}\n{heading}{path}{completed}"),
+        archived.replace("<!-- taskrail:archive -->\n", ""),
+        archived.replace("[x] 子项", "[ ] 子项"),
+        archived.replace("[x] 兄弟", "[ ] 兄弟"),
+        archived.replace("子项", "改写"),
+        archived.replace("- 记录\n- [ ] 受托", "- [ ] 受托\n- 记录"),
+        archived.replacen(path, "", 1),
+    ] {
+        reject(archive_fixture(&invalid));
+    }
+    let mut renamed = archive_fixture(&archived);
+    renamed.anchors[2].id = OP.into();
+    reject(renamed);
+    let mut edited = archive_fixture(&archived);
+    edited.text = archived.replace("受托", "改写");
+    reject(edited);
+    let saved = repo
+        .local()
+        .save_topic(save_tree(archive_fixture(&archived), 1))
+        .unwrap();
+    assert_eq!(saved.text, archived);
+    let restored = repo
+        .local()
+        .save_topic(save_tree(archive_fixture(&original), 2))
+        .unwrap();
+    assert_eq!(restored.text, original);
+}
+
 #[test]
 fn latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings() {
     let dir = tempfile::tempdir().unwrap();
