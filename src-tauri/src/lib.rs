@@ -14,7 +14,6 @@ mod recovery;
 #[cfg(target_os = "windows")]
 mod single_instance;
 mod storage;
-mod sync;
 mod system_fonts;
 pub mod topics;
 mod window_material;
@@ -389,7 +388,6 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(FileState::default())
         .manage(topics::client::vault::PendingSessions::default())
-        .manage(sync::SyncState::default())
         .invoke_handler(tauri::generate_handler![
             topics::client::topic_rpc,
             topics::client::vault::read_topic_connections,
@@ -424,10 +422,6 @@ pub fn run() {
             delete_managed_file,
             watch_file,
             unwatch_file,
-            sync::sync_status, sync::sync_offer, sync::sync_pair, sync::sync_approve,
-            sync::sync_unpair, sync::sync_address, sync::sync_exchange, sync::sync_respond,
-            sync::sync_probe, sync::sync_notify, sync::sync_disconnect,
-            sync::sync_load_state, sync::sync_save_state,
             #[cfg(not(target_os = "android"))] desktop_update::desktop_update_check,
             #[cfg(not(target_os = "android"))] desktop_update::desktop_update_download,
             #[cfg(not(target_os = "android"))] desktop_update::desktop_update_install,

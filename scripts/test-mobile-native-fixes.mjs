@@ -1,66 +1,109 @@
-/** 已连接真机上的输入、撤回和私有文件删除验收；仅创建并删除本脚本的独立项目。 */
+/** 在 Android 验收实例中检查留白输入、主题删除和私有副本清理。 */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { BaseDirectory } from '@tauri-apps/api/path';
 import { connectWebview } from './native-cdp.mjs';
-const [adb, serial] = process.argv.slice(2); assert(adb && serial);
+
+const [adb, serial] = process.argv.slice(2);
+assert(adb && serial);
 const run = (...args) => execFileSync(adb, ['-s', serial, ...args], { encoding: 'utf8' });
-const phone = await connectWebview(9224), desktop = await connectWebview(9223);
-const invoke = (page, command, args = {}) => page.evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)},${JSON.stringify(args)})`);
+const phone = await connectWebview(9224);
+const invoke = (command, args = {}) => phone.evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)},${JSON.stringify(args)})`);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function wait(check) { const end = Date.now() + 60000; while (Date.now() < end) { if (await check()) return; await pause(200); } throw Error('等待真机验收状态超时'); }
-const click = async name => phone.evaluate(`(() => { const b=[...document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')??b.textContent).trim()===${JSON.stringify(name)}); if(!b) throw Error('按钮未找到：'+${JSON.stringify(name)}); b.click(); })()`);
-const capture = name => writeFileSync(`test-results/${name}.png`, execFileSync(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], { maxBuffer: 20_000_000 }));
-try {
-  assert.equal(await invoke(desktop, 'plugin:app|identifier'), 'app.taskrail.syncvalidation');
-  assert.equal(await invoke(phone, 'plugin:app|identifier'), 'app.taskrail.mobile');
-  await phone.evaluate(`document.querySelector('button[aria-label="关闭同步面板"]')?.click()`);
-  await click('更多操作'); await pause(50); await click('新增项目');
-  await wait(() => phone.evaluate(`!!document.querySelector('.modal input')`));
-  const name = `修复验收-${Date.now()}`;
-  await phone.evaluate(`(() => { const input=document.querySelector('.modal input'); input.value=${JSON.stringify(name)}; input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
-  await click('创建项目');
-  await wait(async () => (await invoke(phone, 'load_config')).projects.some(project => project.name === name));
-  const project = (await invoke(phone, 'load_config')).projects.find(project => project.name === name);
-  assert(project.path.includes('/documents/'));
-  const source = '# 留白验收\n\n- [ ] 待办\n\n# 归档\n\n- [x] 完成\n';
-  await phone.evaluate(`(() => { const v=document.querySelector('.cm-content').cmTile.view; v.dispatch({changes:{from:0,to:v.state.doc.length,insert:${JSON.stringify(source)}},selection:{anchor:0}}); v.contentDOM.blur(); })()`);
-  await pause(900);
-  run('shell', 'rm', '-f', '/sdcard/taskrail-test-ui.xml');
-  try { run('shell', 'uiautomator', 'dump', '/sdcard/taskrail-test-ui.xml'); }
-  catch (error) {
-    // 部分真机会在成功写入后终止 UIAutomator；只接受明确完成的输出，随后仍核对实际 WebView。
-    if (!String(error.stdout).includes('UI hierchary dumped to: /sdcard/taskrail-test-ui.xml')) throw error;
+
+async function wait(check) {
+  const end = Date.now() + 60000;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await pause(200);
   }
-  const xml = run('shell', 'cat', '/sdcard/taskrail-test-ui.xml');
+  throw Error('等待真机验收状态超时');
+}
+
+async function click(selector, name) {
+  await phone.evaluate(`(() => {
+    const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(node =>
+      (node.getAttribute('aria-label') ?? node.textContent).trim() === ${JSON.stringify(name)});
+    if (!button) throw Error('按钮未找到：' + ${JSON.stringify(name)});
+    button.click();
+  })()`);
+}
+
+async function checkPrivateCopy(root, text) {
+  const directory = `${root}/documents`;
+  await invoke('plugin:fs|mkdir', { path: directory, options: { recursive: true } });
+  const path = `${directory}/${crypto.randomUUID()}.md`;
+  const file = await invoke('create_file', { path, text });
+  try {
+    const draft = { path, text, baseRevision: file.revision, savedAt: Date.now() };
+    await invoke('save_recovery', { draft });
+    assert.equal((await invoke('load_recovery', { path })).text, text);
+    assert.equal((await invoke('read_file', { path })).text, text);
+  } finally {
+    await invoke('delete_managed_file', { path });
+  }
+  const missing = await phone.evaluate(`window.__TAURI_INTERNALS__.invoke('read_file',{path:${JSON.stringify(path)}}).then(()=>false,error=>error.code==='FILE_NOT_FOUND')`);
+  assert(missing, '删除后私有 Markdown 副本必须不存在');
+  assert.equal(await invoke('load_recovery', { path }), null);
+}
+
+try {
+  assert.equal(await invoke('plugin:app|identifier'), 'app.taskrail.mobile');
+  const root = (await invoke('plugin:path|resolve_directory', { directory: BaseDirectory.AppData })).replace(/\/$/, '');
+  const before = new Set((await invoke('list_topics')).map(topic => topic.id));
+  await click('button', '更多操作');
+  await click('[data-more-menu] button', '新建主题');
+  await wait(() => phone.evaluate(`document.querySelector('.cm-content')?.cmTile.view.state.doc.length === 0`));
+  const source = `# 留白验收-${crypto.randomUUID()}\n\n- [ ] 待办\n\n# 归档\n\n- [x] 完成\n`;
+  await phone.evaluate(`(() => {
+    const view = document.querySelector('.cm-content').cmTile.view;
+    if (view.state.doc.length) throw Error('需要空白主题');
+    view.dispatch({ changes: { from: 0, insert: ${JSON.stringify(source)} }, selection: { anchor: 0 } });
+    view.contentDOM.blur();
+  })()`);
+  let id;
+  await wait(async () => {
+    id = (await invoke('load_config'))?.activeTopicId;
+    return id && !before.has(id) && (await invoke('list_topics')).some(topic => topic.id === id);
+  });
+  assert.equal((await invoke('read_topic', { id })).text, source);
+  const dump = `/sdcard/taskrail-test-${id}.xml`;
+  let xml;
+  try {
+    run('shell', 'uiautomator', 'dump', dump);
+  } catch (error) {
+    if (!String(error.stdout).includes(`UI hierchary dumped to: ${dump}`)) throw error;
+  }
+  try {
+    xml = run('shell', 'cat', dump);
+  } finally {
+    run('shell', 'rm', '-f', dump);
+  }
   const bounds = /class="android.webkit.WebView"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(xml);
   assert(bounds, '无法确认 WebView 的屏幕偏移');
   const point = await phone.evaluate(`(() => { const r=document.querySelector('.cm-scroller').getBoundingClientRect();return {x:(r.left+r.width/2)*devicePixelRatio,y:(r.bottom-70)*devicePixelRatio}; })()`);
   run('shell', 'input', 'tap', String(Math.round(point.x + Number(bounds[1]))), String(Math.round(point.y + Number(bounds[2]))));
   run('shell', 'input', 'text', 'BOTTOM_NATIVE');
-  await wait(async () => (await invoke(phone, 'read_file', { path: project.path })).text.includes('BOTTOM_NATIVE'));
-  const edited = (await invoke(phone, 'read_file', { path: project.path })).text;
-  assert(edited.includes('待办\n\nBOTTOM_NATIVE')); assert(edited.endsWith('# 归档\n\n- [x] 完成\n'));
-  capture('android-blank-fixed');
-  // 通过真实复选框及其保存入口发送选择变化，不能直接改同步存储来伪造撤回。
-  await phone.evaluate(`document.querySelector('.sync-status').click()`);
-  await wait(() => phone.evaluate(`!!document.querySelector('.sync-document-row')`));
-  const toggle = () => phone.evaluate(`[...document.querySelectorAll('.sync-document-row')].find(r=>r.querySelector('.sync-document-name').textContent===${JSON.stringify(name)}).querySelector('input').click()`);
-  await toggle();
-  let id;
-  await wait(async () => { const state = await invoke(phone, 'sync_load_state'); id = Object.values(state.records).find(record => record.binding?.localId === project.id)?.document.id; return !!id; });
-  await wait(async () => !!(await invoke(desktop, 'sync_load_state')).records[id]);
-  assert(!(await invoke(desktop, 'sync_load_state')).records[id].binding);
-  await toggle();
-  await wait(async () => !(await invoke(desktop, 'sync_load_state')).records[id]);
-  assert((await invoke(phone, 'read_file', { path: project.path })).text.includes('BOTTOM_NATIVE'));
-  await click('关闭同步面板'); await click('更多操作'); await pause(50); await click('删除项目');
-  await wait(() => phone.evaluate(`!!document.querySelector('.modal')`));
-  assert((await phone.evaluate(`document.querySelector('.modal').textContent`)).includes('将删除手机上的文档和恢复草稿'));
-  await click('删除项目');
-  await wait(async () => !(await invoke(phone, 'load_config')).projects.some(value => value.id === project.id));
-  const missing = await phone.evaluate(`window.__TAURI_INTERNALS__.invoke('read_file',{path:${JSON.stringify(project.path)}}).then(()=>false,error=>error.code==='FILE_NOT_FOUND')`);
-  assert(missing, '手机删除后私有 Markdown 文件必须不存在');
-  assert.equal(await invoke(phone, 'load_recovery', { path: project.path }), null);
-  console.log('真机修复验收通过：底部留白输入可见、归档保持不变、取消选择撤回电脑待接收、手机私有正文与草稿实际删除。');
-} finally { phone.close(); desktop.close(); }
+  await wait(async () => (await invoke('read_topic', { id })).text.includes('BOTTOM_NATIVE'));
+  const edited = (await invoke('read_topic', { id })).text;
+  assert(edited.includes('待办\n\nBOTTOM_NATIVE'));
+  assert(edited.endsWith('# 归档\n\n- [x] 完成\n'));
+  mkdirSync('test-results', { recursive: true });
+  writeFileSync('test-results/android-blank-fixed.png', execFileSync(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], { maxBuffer: 20_000_000 }));
+
+  await click('button', '展开主题导航');
+  const topicButton = `button[data-topic-id="${id}"].nav-active`;
+  await wait(() => phone.evaluate(`!!document.querySelector('${topicButton}')`));
+  await phone.evaluate(`document.querySelector('${topicButton}').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))`);
+  await click('[data-project-menu] button', '删除主题');
+  await wait(() => phone.evaluate(`!!document.querySelector('.modal .primary')`));
+  assert((await phone.evaluate(`document.querySelector('.modal').textContent`)).includes('将从本机主题库永久删除该主题'));
+  await click('.modal .primary', '删除主题');
+  await wait(async () => !(await invoke('list_topics')).some(topic => topic.id === id));
+  assert.equal(await invoke('load_recovery', { path: `${root}/topics/${id}.md` }), null);
+  await checkPrivateCopy(root, edited);
+  console.log('真机验收通过，底部留白输入可见，归档原文保留，本机主题、私有副本和恢复草稿已删除。');
+} finally {
+  phone.close();
+}
