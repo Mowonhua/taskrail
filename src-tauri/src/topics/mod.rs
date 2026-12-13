@@ -5,6 +5,7 @@ pub(crate) mod backup;
 pub(crate) mod commands;
 mod members;
 mod repository;
+mod rpc;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 pub const LOCAL_ACTOR: &str = "local";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskAnchor {
     pub id: String,
     pub from: usize,
@@ -44,7 +45,8 @@ pub struct TopicDocument {
     pub anchors: Vec<TaskAnchor>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateTopic {
     pub id: String,
     pub name: String,
@@ -54,7 +56,7 @@ pub struct CreateTopic {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveTopic {
     pub id: String,
     pub expected_revision: u64,
@@ -63,13 +65,17 @@ pub struct SaveTopic {
     pub anchors: Vec<TaskAnchor>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateTopic {
     pub id: String,
     pub expected_revision: u64,
     pub name: String,
-    #[serde(default, deserialize_with = "decode_icon_change")]
+    #[serde(
+        default,
+        deserialize_with = "decode_icon_change",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub icon: Option<Option<String>>,
     pub archived: bool,
 }
