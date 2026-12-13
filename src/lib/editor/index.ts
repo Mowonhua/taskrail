@@ -32,6 +32,8 @@ import { revealViewport } from './reveal';
 import { CanvasEditor, canvasEditing, moveCanvasBlock } from './canvas';
 import { getTaskAnchors, mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsExtension, type TaskAnchor } from './task-anchors';
 import type { DragKind, EditorOptions, ProjectView, ViewMode } from './types';
+import { changesLockedTasks, interceptTaskToggle, lockedGroups, setTaskRows, taskRowsField, type TaskRowOptions } from './task-rows';
+export type { TaskDelegation, TaskRowAgent, TaskRowMeta, TaskRowOptions } from './task-rows';
 import 'katex/dist/katex.min.css';
 import './editor.css';
 export type { EditorOptions } from './types';
@@ -78,7 +80,18 @@ export class EditorController {
     this.options = options;
     // createState 读取开关初值，必须先于编辑器状态构建赋值。
     this.headingAddEnabled = options.headingAddEnabled ?? false;
-    this.view = new EditorView({ parent, state: this.createState(options.text, options.mode, options.taskAnchors) });
+    this.view = new EditorView({
+      parent, state: this.createState(options.text, options.mode, options.taskAnchors),
+      // 历史反演和部分结构命令会关闭普通事务过滤；在应用整批事务前统一检查。
+      dispatchTransactions(transactions, view) {
+        if (transactions.some(changesLockedTasks)) {
+          view.update([]);
+          options.onStatus?.(translate('受托任务已锁定'));
+          return;
+        }
+        view.update(transactions);
+      },
+    });
     this.canvasEditor = new CanvasEditor(this.view, options.openCanvas);
     if (!options.nativeSelection) this.contextMenu = new EditorContextMenu(this.view, { clipboard: options.clipboard ?? clipboard,
       undo: () => this.undo(), redo: () => this.redo(), onStatus: options.onStatus,
@@ -93,6 +106,12 @@ export class EditorController {
   get text(): string { return this.state.doc.toString(); }
   get model(): DocumentModel { return getDocumentModel(this.state); }
   get taskAnchors(): readonly TaskAnchor[] { return getTaskAnchors(this.state); }
+
+  setTaskRows(options: TaskRowOptions | null): void {
+    this.contextMenu?.invalidate();
+    this.closeGroupPrompt();
+    this.view.dispatch({ effects: setTaskRows.of(options), annotations: Transaction.addToHistory.of(false) });
+  }
 
   private get stream(): SyncStream {
     this.streamInstance ??= new SyncStream(this.view, { settled: () => this.settleSynchronizedText() });
@@ -153,6 +172,7 @@ export class EditorController {
       resourcesFacet.of(this.options),
       actionsFacet.of({ toggleTask: (from, group) => this.toggleTask(from, group), toggleFold: from => this.toggleFold(from), toggleCompletedGroup: from => this.toggleCompletedGroup(from), moveItem: (from, direction) => this.moveItem(from, direction), moveTo: (from, boundary) => this.moveTo(from, boundary), moveDrag: (kind, from, boundary) => this.moveDrag(kind, from, boundary), focusAt: from => this.focusAt(from), placeCaret: from => this.placeCaret(from), insertTaskAt: position => this.insertTaskAt(position), openCanvas: from => { this.canvasEditor.open(from); } }),
       documentField, taskAnchorsExtension(taskAnchors), canvasEditing, foldsField, expandedCompletedGroupsField, foldHistory, softBreaksField, softBreakHistory, draftFencedBlocksField, draftFencedBlockHistory, sourceScopeExtension, sourceReturnField, sourcePositionHistory, previewWindowField, revealViewport, contentVisibility, previewField, previewComposition, previewWindowPlugin, headingAddHover, markerGestures, foldMotion, syncArrivalExtension,
+      taskRowsField,
       keymap.of([...taskKeymap, ...closeBracketsKeymap, ...markdownKeymap, ...historyKeymap, ...defaultKeymap]),
       EditorView.lineWrapping,
       this.language.of(this.languageExtensions()),
@@ -302,7 +322,9 @@ export class EditorController {
     this.pendingSettle = undefined;
     this.contextMenu?.invalidate();
     this.positionGeneration++;
-    this.closeGroupPrompt(); this.view.setState(state);
+    this.closeGroupPrompt();
+    if (state.field(taskRowsField)) state = state.update({ effects: setTaskRows.of(null), annotations: Transaction.addToHistory.of(false) }).state;
+    this.view.setState(state);
     // 后台项目保存的状态可能来自旧语言；复用其历史后再同步当前界面语言。
     this.refreshLanguage();
     if (ui) this.setUIState(ui);
@@ -474,7 +496,7 @@ export class EditorController {
   toggleTask(itemFrom: number, group = false): void {
     const model = this.state.field(documentField);
     const item = model.items.find(item => item.from === itemFrom);
-    if (!item?.task) return;
+    if (!item?.task || interceptTaskToggle(this.state, itemFrom)) return;
     try {
       const changes = taskToggleChanges(model, itemFrom, group);
       const current = this.state.selection.main;
@@ -492,6 +514,7 @@ export class EditorController {
       }
       const effects = expanded.size ? setFolds.of([...this.state.field(foldsField)].filter(from => !expanded.has(from)).map(from => mapping.mapPos(from, 1))) : undefined;
       this.view.dispatch({ changes, selection, effects, annotations: isolateHistory.of('full'), userEvent: 'input.complete' });
+      if (this.model === model) return;
       this.closeGroupPrompt();
       this.options.onStatus?.(this.archiveLayoutWarning() ?? (completing ? group ? translate('整组已完成，可撤销') : translate('任务已完成，可撤销') : translate('任务已恢复，可撤销')));
     } catch (error) {
@@ -548,6 +571,8 @@ export class EditorController {
     const item = model.items.find(item => item.from === from);
     if (!item) return;
     try {
+      const target = boundary ?? item.listTo;
+      if (lockedGroups(this.state).some(group => Math.min(from, target) < group.to && Math.max(item.to, target) > group.from)) return;
       const changes = this.state.changes(moveItemChanges(model, from, boundary));
       if (changes.empty) return;
       const map = (position: number): number => position >= item.moveFrom && position < item.moveTo ? moveItemPosition(model, from, boundary, position) : changes.mapPos(position, 1);
@@ -572,6 +597,8 @@ export class EditorController {
   /** 画布整块移动与任务拖动共用指针入口；失效落点静默忽略，异常沿用状态栏反馈。 */
   private moveCanvas(from: number, boundary: number | null): void {
     if (this.state.facet(modeFacet) !== 'todo') return;
+    const target = boundary ?? this.state.doc.length;
+    if (lockedGroups(this.state).some(group => Math.min(from, target) < group.to && Math.max(from, target) > group.from)) return;
     try { moveCanvasBlock(this.view, from, boundary); }
     catch (error) { this.options.onStatus?.(error instanceof Error ? error.message : translate('无法移动画布')); }
   }
