@@ -39,6 +39,23 @@ fn edit(store: &LocalStore) {
         .unwrap();
 }
 
+fn attach_image(store: &LocalStore, bytes: &[u8]) -> (canvas_assets::CanvasAsset, String) {
+    let asset = canvas_assets::put(&store.repo.path, bytes, "image/jpeg").unwrap();
+    let canvas = json!({
+        "id":"画布","title":"图片","version":1,"elements":[],"files":{"original":asset}
+    });
+    let text = format!("一\n\n~~~canvas\n{canvas}\n~~~");
+    let conn = store.repo.connect().unwrap();
+    conn.execute("UPDATE topics SET text=?1 WHERE id=?2", [text.as_str(), ID])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO topic_asset_uploads(topic_id,asset_id) VALUES(?1,?2)",
+        [ID, &asset.id],
+    )
+    .unwrap();
+    (asset, text)
+}
+
 #[test]
 fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
     let (dir, store) = store();
@@ -59,7 +76,7 @@ fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
     .unwrap();
     let document = dir.path().join("topics/local.sqlite3");
     let jpeg = [255, 216, 255, 1];
-    let asset = canvas_assets::put(&document, &jpeg, "image/jpeg").unwrap();
+    let (asset, text) = attach_image(&store, &jpeg);
     let config = dir.path().join("config.json");
     let view = json!({"mode":"todo","cursor":5,"scrollTop":20,"folded":["清单"]});
     let mut theme: Value =
@@ -104,7 +121,7 @@ fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
             doc.text.as_str(),
             doc.summary.revision
         ),
-        ("WAL 修改", "一", 3)
+        ("WAL 修改", text.as_str(), 3)
     );
     assert_eq!(canvas_assets::read(&document, &asset).unwrap(), jpeg);
     assert_eq!(
@@ -228,9 +245,8 @@ fn rotation_only_expires_automatic_snapshots_after_success() {
     assert_eq!(backups.len(), 8);
     assert_eq!(backups[0].id, manual.id);
     assert_eq!(backups.last().unwrap().created_at, 2 * DAY);
-    let assets = store.root.join("topics/.assets");
-    fs::create_dir(&assets).unwrap();
-    fs::write(assets.join(format!("{}.jpg", "0".repeat(64))), b"broken").unwrap();
+    let (asset, _) = attach_image(&store, &[255, 216, 255, 1]);
+    fs::write(store.root.join("topics").join(asset.path), b"broken").unwrap();
     assert!(store.automatic(9 * DAY).is_err());
     assert_eq!(store.list().unwrap().len(), 8);
 }

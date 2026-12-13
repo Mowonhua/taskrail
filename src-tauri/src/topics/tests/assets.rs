@@ -32,6 +32,113 @@ fn canvas(asset: &Value) -> String {
 }
 
 #[test]
+fn local_backup_requires_upload_and_reference_and_restores_each_topic_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+    let repo = &store.repo;
+    let guest = repo
+        .register(
+            &repo.local().invite().unwrap().token,
+            "另一账户",
+            "isolated-test-password",
+            None,
+        )
+        .unwrap();
+    let user = repo.session(&guest.session.token);
+    user.create_topic(twins()).unwrap();
+    let asset = put(TOPIC, 0, JPEG)
+        .execute(repo, repo.session(&guest.session.token))
+        .unwrap()["asset"]
+        .clone();
+    let source = canvas(&asset);
+    user.save_topic(save(1, OP, &source)).unwrap();
+    let create = |id: &str, text: &str| {
+        repo.local()
+            .create_topic(CreateTopic {
+                id: id.into(),
+                text: text.into(),
+                anchors: vec![],
+                ..twins()
+            })
+            .unwrap();
+    };
+    create(OTHER, &source);
+    crate::topics::assets::register_legacy_images(repo).unwrap();
+    let backup = || {
+        let id = store.manual().unwrap().id;
+        let path = dir.path().join(format!("topics/backups/{id}.sqlite3"));
+        let count: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM images", [], |row| row.get(0))
+            .unwrap();
+        (id, path, count)
+    };
+    assert_eq!(backup().2, 0);
+    assert_eq!(
+        read(OTHER).execute(repo, repo.local()).unwrap_err().code,
+        "TOPIC_FORBIDDEN"
+    );
+    create(FIRST, "未发布图片");
+    put(FIRST, 0, JPEG).execute(repo, repo.local()).unwrap();
+    assert_eq!(backup().2, 0);
+    create(SECOND, &source);
+    for id in [OTHER, SECOND] {
+        put(id, 0, JPEG).execute(repo, repo.local()).unwrap();
+    }
+    let (id, path, count) = backup();
+    assert_eq!(count, 1);
+    let fresh = tempfile::tempdir().unwrap();
+    let restored = backup::open(fresh.path().into(), Arc::new(Mutex::new(()))).unwrap();
+    let backups = fresh.path().join("topics/backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::copy(path, backups.join(format!("{id}.sqlite3"))).unwrap();
+    restored.restore(&id).unwrap();
+    let paired = restored
+        .repo
+        .pair(&restored.repo.local().pairing_code().unwrap().token)
+        .unwrap();
+    for id in [OTHER, SECOND] {
+        let data = read(id)
+            .execute(&restored.repo, restored.repo.session(&paired.session.token))
+            .unwrap();
+        assert_eq!(data["base64"], STANDARD.encode(JPEG));
+    }
+    assert_eq!(
+        read(TOPIC).execute(repo, user).unwrap()["base64"],
+        STANDARD.encode(JPEG)
+    );
+}
+
+#[test]
+fn existing_local_canvas_images_survive_upgrade_and_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let open_local = || backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+    let original = TopicRepository::open(dir.path().join("topics/local.sqlite3")).unwrap();
+    let asset = crate::canvas_assets::put(&original.path, JPEG, "image/jpeg").unwrap();
+    let source = canvas(&json!(asset));
+    original
+        .local()
+        .create_topic(CreateTopic {
+            text: source,
+            anchors: vec![],
+            ..twins()
+        })
+        .unwrap();
+    drop(original);
+    let store = open_local();
+    let repo = &store.repo;
+    let paired = repo
+        .pair(&repo.local().pairing_code().unwrap().token)
+        .unwrap();
+    let image = || read(TOPIC).execute(repo, repo.session(&paired.session.token));
+    assert_eq!(image().unwrap()["base64"], STANDARD.encode(JPEG));
+    let snapshot = store.manual().unwrap();
+    std::fs::remove_file(dir.path().join("topics").join(asset.path)).unwrap();
+    store.restore(&snapshot.id).unwrap();
+    assert_eq!(image().unwrap()["base64"], STANDARD.encode(JPEG));
+}
+
+#[test]
 fn upload_requires_bytes_for_each_topic_and_only_live_canvas_references_can_download() {
     let dir = tempfile::tempdir().unwrap();
     let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();

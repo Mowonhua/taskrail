@@ -2,16 +2,14 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
-use super::{anchors, validate_id, Result, TaskAnchor, TopicError, TopicRepository};
-use crate::{
-    canvas_assets::{self, CanvasAsset},
-    storage,
-};
+use super::{anchors, assets, validate_id, Result, TaskAnchor, TopicError, TopicRepository};
+use crate::{canvas_assets, storage};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -80,8 +78,23 @@ pub(crate) struct LocalStore {
 pub(crate) fn open(root: PathBuf, file_gate: Arc<Mutex<()>>) -> Result<Arc<LocalStore>> {
     let topics = root.join("topics");
     ensure_directory(&topics)?;
+    let database = topics.join("local.sqlite3");
+    let existing = database.try_exists()?;
+    let repo = TopicRepository::open(database)?;
+    // 首次升级后不再从目录推断归属，避免后续恢复或新增正文认领未登记的文件。
+    let migrated = topics.join(".legacy-images-v1");
+    if !migrated.try_exists()? {
+        if existing && topics.join(".assets").is_dir() {
+            assets::register_legacy_images(&repo)?;
+        }
+        match fs::File::create_new(migrated) {
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
     Ok(Arc::new(LocalStore {
-        repo: TopicRepository::open(topics.join("local.sqlite3"))?,
+        repo,
         root,
         file_gate,
         jobs: Mutex::new(()),
@@ -243,7 +256,8 @@ impl LocalStore {
             }
             tx.execute_batch(
                 "CREATE TABLE snapshot.metadata(version INTEGER, settings TEXT);
-                 CREATE TABLE snapshot.images(id TEXT, mime TEXT, bytes BLOB);",
+                 CREATE TABLE snapshot.images(id TEXT, mime TEXT, bytes BLOB);
+                 CREATE TABLE snapshot.image_topics(topic_id TEXT, asset_id TEXT);",
             )?;
             let preferences = settings::project(self.config()?.as_ref())?;
             tx.execute(
@@ -278,32 +292,34 @@ impl LocalStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         }
+        let mut topics = conn.prepare(
+            "SELECT id,text FROM snapshot.topics WHERE deleted=0 AND instr(text,'canvas')>0",
+        )?;
+        let mut uploaded = conn
+            .prepare("SELECT 1 FROM main.topic_asset_uploads WHERE topic_id=?1 AND asset_id=?2")?;
         let mut insert = conn.prepare("INSERT INTO snapshot.images VALUES(?1, ?2, ?3)")?;
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some((id, extension)) = name.to_str().and_then(|s| s.split_once('.')) else {
-                continue;
-            };
-            if !is_digest(id) {
-                continue;
+        let mut link = conn.prepare("INSERT INTO snapshot.image_topics VALUES(?1, ?2)")?;
+        let mut copied = HashSet::new();
+        let mut rows = topics.query([])?;
+        while let Some(row) = rows.next()? {
+            let topic: String = row.get(0)?;
+            let mut linked = HashSet::new();
+            for asset in assets::referenced_assets(&row.get::<_, String>(1)?) {
+                if !linked.insert(asset.id.clone()) || !uploaded.exists([&topic, &asset.id])? {
+                    continue;
+                }
+                if !copied.contains(&asset.id) {
+                    let bytes = match canvas_assets::read(&document, &asset) {
+                        Ok(bytes) => bytes,
+                        // 丢失的图片不妨碍创建恢复前的安全副本，现存文件损坏仍须报错。
+                        Err(error) if error.code == "FILE_NOT_FOUND" => continue,
+                        Err(error) => return Err(TopicError::storage(error.message)),
+                    };
+                    insert.execute(rusqlite::params![asset.id, asset.mime_type, bytes])?;
+                    copied.insert(asset.id.clone());
+                }
+                link.execute([&topic, &asset.id])?;
             }
-            let mime = match extension {
-                "png" => "image/png",
-                "jpg" => "image/jpeg",
-                "webp" => "image/webp",
-                _ => continue,
-            };
-            let asset = CanvasAsset {
-                id: id.into(),
-                path: format!(".assets/{id}.{extension}"),
-                mime_type: mime.into(),
-                size: entry.metadata()?.len() as usize,
-                created: 0.0,
-            };
-            let bytes = canvas_assets::read(&document, &asset)
-                .map_err(|e| TopicError::storage(e.message))?;
-            insert.execute(rusqlite::params![id, mime, bytes])?;
         }
         Ok(())
     }
@@ -377,6 +393,21 @@ impl LocalStore {
             }
             canvas_assets::put(&document, bytes, &mime)
                 .map_err(|e| TopicError::storage(e.message))?;
+        }
+        // 旧快照没有逐主题上传凭证，保留活跃库原有授权。新凭证必须有同一快照的实物图片。
+        if conn
+            .prepare(
+                "SELECT 1 FROM snapshot.sqlite_schema WHERE type='table' AND name='image_topics'",
+            )?
+            .exists([])?
+        {
+            conn.execute_batch(
+                "INSERT OR IGNORE INTO main.topic_asset_uploads(topic_id,asset_id)
+                 SELECT l.topic_id,l.asset_id FROM snapshot.image_topics l
+                 JOIN snapshot.topics t ON t.id=l.topic_id
+                 JOIN snapshot.images i ON i.id=l.asset_id
+                 WHERE t.owner_id='local' AND t.deleted=0",
+            )?;
         }
         Ok(())
     }

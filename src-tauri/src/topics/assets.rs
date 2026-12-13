@@ -1,6 +1,6 @@
 use super::{
     accounts::forbidden, anchors, repository::authorize, validate_id, Result, TopicAccess,
-    TopicError, TopicRole,
+    TopicError, TopicRepository, TopicRole,
 };
 use crate::{
     canvas_assets::{self, CanvasAsset, MAX_IMAGE_BYTES},
@@ -192,13 +192,7 @@ impl TopicAccess<'_> {
                 return Err(forbidden());
             }
             let text: String = tx.query_row("SELECT text FROM topics WHERE id=?1", [topic], |r| r.get(0))?;
-            let mut asset = None;
-            anchors::visit_canvases(&text, |source| {
-                if asset.is_none() {
-                    asset = referenced_asset(source, id);
-                }
-            });
-            let asset = asset.ok_or_else(forbidden)?;
+            let asset = referenced_assets(&text).into_iter().find(|asset| asset.id == id).ok_or_else(forbidden)?;
             let bytes = canvas_assets::read(&self.repo.path, &asset)
                 .map_err(|error| TopicError::storage(error.message))?;
             Ok(Download { asset, base64: STANDARD.encode(bytes) })
@@ -206,23 +200,60 @@ impl TopicAccess<'_> {
     }
 }
 
+// 旧版在本机目录直接写图片。只从未被其他账户编辑的本机正文补登记，
+// 任一主题已有上传记录的摘要都不能靠另一篇正文认领。
+pub(super) fn register_legacy_images(repo: &TopicRepository) -> Result<()> {
+    repo.write(|tx| {
+        let mut uploads = tx.prepare("SELECT DISTINCT asset_id FROM topic_asset_uploads")?;
+        let registered = uploads.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        let mut topics = tx.prepare(
+            "SELECT id,text FROM topics t WHERE owner_id='local' AND deleted=0
+             AND instr(text,'canvas')>0 AND NOT EXISTS (
+                SELECT 1 FROM topic_operations WHERE topic_id=t.id AND (actor_id<>'local' OR kind='restore')
+             )",
+        )?;
+        let mut rows = topics.query([])?;
+        let mut insert = tx.prepare(
+            "INSERT OR IGNORE INTO topic_asset_uploads(topic_id,asset_id) VALUES (?1,?2)",
+        )?;
+        while let Some(row) = rows.next()? {
+            let topic: String = row.get(0)?;
+            for asset in referenced_assets(&row.get::<_, String>(1)?) {
+                if !registered.contains(&asset.id) && canvas_assets::read(&repo.path, &asset).is_ok() {
+                    insert.execute(params![topic, asset.id])?;
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn referenced_assets(text: &str) -> Vec<CanvasAsset> {
+    let mut assets = Vec::new();
+    anchors::visit_canvases(text, |source| {
+        if let Some(files) = canvas_files(source) {
+            assets.extend(files);
+        }
+    });
+    assets
+}
+
 // 对齐前端 parseCanvasDocument，只接受完整的版本 1 快照，保留撤销需要的文件引用。
-fn referenced_asset(source: &str, id: &str) -> Option<CanvasAsset> {
+fn canvas_files(source: &str) -> Option<Vec<CanvasAsset>> {
     let canvas = serde_json::from_str::<Value>(source).ok()?;
     if canvas["version"] != 1 || canvas["id"].as_str()?.is_empty() || !canvas["title"].is_string() {
         return None;
     }
     let files = canvas["files"].as_object()?;
-    let mut found = None;
+    let mut assets = Vec::with_capacity(files.len());
     for value in files.values() {
         if value.get("dataURL").is_some() {
             return None;
         }
         let file = CanvasAsset::deserialize(value).ok()?;
         canvas_assets::validate_asset(&file).ok()?;
-        if file.id == id {
-            found = Some(file);
-        }
+        assets.push(file);
     }
     let mut ids = HashSet::new();
     for element in canvas["elements"].as_array()? {
@@ -251,5 +282,5 @@ fn referenced_asset(source: &str, id: &str) -> Option<CanvasAsset> {
             return None;
         }
     }
-    found
+    Some(assets)
 }
