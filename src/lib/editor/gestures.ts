@@ -12,6 +12,7 @@ import { paragraphAt, paragraphLayout, replaceParagraphs } from './paragraphs';
 import { hiddenContentRanges } from './visibility';
 import { fencedBlocks } from './fenced-blocks';
 import { setTaskComments } from './task-rows';
+import { itemMenuEntries } from './task-menu';
 
 /**
  * 结构职责：表示拖动过程中的一个候选插入位置。
@@ -490,19 +491,14 @@ class MarkerGestures {
   private context = (event: MouseEvent): void => {
     if (this.view.state.facet(resourcesFacet).nativeSelection) return;
     const marker = (event.target as Element).closest<HTMLElement>('[data-list-marker]');
-    if (!marker) return;
+    if (!marker || marker.closest('[data-task-id]')) return;
     event.preventDefault();
     this.closeMenu?.();
     const from = Number(marker.dataset.listMarker);
-    const actions = this.view.state.facet(actionsFacet);
     // 菜单表面与选项复用应用的弹出菜单样式，编辑器类仅负责鼠标位置与层级。
     const menu = document.createElement('div'); menu.className = 'dropdown fm-item-menu'; menu.setAttribute('role', 'menu');
     menu.style.left = `${event.clientX}px`; menu.style.top = `${event.clientY}px`;
-    const entries: [string, () => void][] = [['折叠 / 展开', () => actions.toggleFold(from)]];
-    if (this.view.state.facet(modeFacet) === 'todo') entries.push(['上移', () => actions.moveItem(from, 'up')], ['下移', () => actions.moveItem(from, 'down')]);
-    const item = this.view.state.field(documentField).items.find(item => item.from === from);
-    if (item?.task) entries.push([item.task.checked ? '恢复任务' : '完成整组', () => actions.toggleTask(from, !item.task?.checked)]);
-    if (item?.task?.checked && this.view.state.field(documentField).tasks.some(child => child.from > item.from && child.to <= item.to && !child.task?.checked)) entries.push(['完成整组', () => actions.toggleTask(from, true)]);
+    const entries = itemMenuEntries(this.view.state, from);
     const close = (): void => { unsubscribe(); menu.remove(); window.removeEventListener('pointerdown', outside, true); this.closeMenu = null; };
     const outside = (event: Event): void => { if (!menu.contains(event.target as Node)) close(); };
     this.closeMenu = close;

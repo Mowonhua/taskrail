@@ -11,6 +11,11 @@ import { modeFacet, sourceViewFacet } from './state';
 import { sourceVisibleRanges } from './source-scope';
 import { markdownActionActive, markdownActionEnabled, runMarkdownAction, type MarkdownAction } from './markdown-actions';
 import { markerGestures } from './gestures';
+import { canDelegate, fillDelegationMenu, itemMenuEntries, taskAt, taskMenuButton, taskMenuEntries } from './task-menu';
+import type { TaskAnchor } from './task-anchors';
+
+const submenuLabels = { paragraph: '段落', insert: '插入', delegate: '委托给 Agent' };
+type SubmenuGroup = keyof typeof submenuLabels;
 
 /**
  * 结构职责：记录正文菜单的二级面板及其返回锚点。
@@ -67,6 +72,7 @@ export class EditorContextMenu {
   private disposed = false;
   /** 本次菜单指向的画布起点；只在打开瞬间读取，关闭后不得沿用旧坐标。 */
   private canvasFrom?: number;
+  private task?: TaskAnchor;
   constructor(private readonly view: EditorView, private readonly options: ContextMenuOptions) {
     view.dom.addEventListener('mousedown', this.rightMouseDown, true);
     view.dom.addEventListener('contextmenu', this.context, true);
@@ -108,10 +114,11 @@ export class EditorContextMenu {
     window.visualViewport?.removeEventListener('scroll', this.invalidate);
   }
 
-  /** 列表标记有独立结构菜单；代码语言输入框保留平台文本输入菜单。 */
+  /** 待办标记和行身共用菜单，普通列表标记保留独立的结构菜单。 */
   private ownsTarget(target: EventTarget | null): boolean {
     return target instanceof Element && this.view.dom.contains(target)
-      && !target.closest('input, textarea, select, [data-list-marker], .fm-task-comments');
+      && !target.closest('input, textarea, select, .fm-task-comments')
+      && (!target.closest('[data-list-marker]') || !!target.closest('[data-task-id]'));
   }
   private rightMouseDown = (event: MouseEvent): void => {
     // 在浏览器更新原生选区之前接管右键，选区内点击才能保留完整选区。
@@ -126,7 +133,7 @@ export class EditorContextMenu {
   private openKey = (event: KeyboardEvent): void => {
     if (event.isComposing || !this.ownsTarget(event.target)
       || !(event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey)) return;
-    event.preventDefault(); event.stopPropagation(); this.reveal(null);
+    event.preventDefault(); event.stopPropagation(); this.reveal(null, event);
   };
   private outsidePointer = (event: Event): void => {
     if (!this.containsMenu(event.target)) this.invalidate();
@@ -150,6 +157,7 @@ export class EditorContextMenu {
     this.closeSubmenu();
     this.popup?.remove(); this.popup = null;
     this.canvasFrom = undefined;
+    this.task = undefined;
   }
   private closeSubmenu(): void {
     this.submenu?.trigger.setAttribute('aria-expanded', 'false');
@@ -162,7 +170,7 @@ export class EditorContextMenu {
    * 输出说明：不修改正文，键盘右键打开时移入面板，左键或 Escape 返回锚点。
    * 实现思路：复用主题浮层，按窗口剩余空间向右或左展开并钳位。
    */
-  private openSubmenu(trigger: HTMLButtonElement, group: 'paragraph' | 'insert', focus: boolean): void {
+  private openSubmenu(trigger: HTMLButtonElement, group: SubmenuGroup, focus: boolean): void {
     if (trigger.getAttribute('aria-disabled') === 'true') return;
     if (this.submenu?.trigger === trigger) {
       if (focus) this.submenu.panel.querySelector<HTMLButtonElement>('button')?.focus();
@@ -172,9 +180,13 @@ export class EditorContextMenu {
     const panel = document.createElement('div');
     panel.className = 'dropdown fm-context-menu fm-markdown-submenu';
     panel.setAttribute('role', 'menu'); panel.setAttribute('popover', 'manual');
-    panel.setAttribute('aria-label', translate(group === 'paragraph' ? '段落' : '插入'));
+    panel.setAttribute('aria-label', translate(submenuLabels[group]));
     const entries = group === 'paragraph' ? paragraphEntries : insertEntries;
-    if (group === 'paragraph') {
+    if (group === 'delegate') {
+      if (!this.task || !canDelegate(this.view.state, this.task)) return;
+      panel.classList.add('fm-delegation-menu');
+      fillDelegationMenu(panel, this.view, this.task, () => { this.close(); this.view.focus(); });
+    } else if (group === 'paragraph') {
       panel.append(this.markdownButton(entries[0]));
       const headings = document.createElement('div'); headings.className = 'fm-menu-grid fm-heading-grid';
       headings.setAttribute('role', 'group'); headings.setAttribute('aria-label', translate('标题'));
@@ -245,13 +257,13 @@ export class EditorContextMenu {
     return button;
   }
 
-  private submenuTrigger(group: 'paragraph' | 'insert'): HTMLButtonElement {
+  private submenuTrigger(group: SubmenuGroup): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button'; button.tabIndex = -1; button.dataset.submenu = group;
     button.setAttribute('role', 'menuitem'); button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
     const entries = group === 'paragraph' ? paragraphEntries : insertEntries;
-    button.setAttribute('aria-disabled', String(!entries.some(entry => markdownActionEnabled(this.view, entry.action))));
-    const label = document.createElement('span'); label.textContent = translate(group === 'paragraph' ? '段落' : '插入');
+    button.setAttribute('aria-disabled', String(group !== 'delegate' && !entries.some(entry => markdownActionEnabled(this.view, entry.action))));
+    const label = document.createElement('span'); label.textContent = translate(submenuLabels[group]);
     const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     arrow.setAttribute('viewBox', '0 0 16 16'); arrow.setAttribute('width', '16'); arrow.setAttribute('height', '16'); arrow.setAttribute('aria-hidden', 'true');
     const path = document.createElementNS(arrow.namespaceURI, 'path');
@@ -282,27 +294,60 @@ export class EditorContextMenu {
   }
 
   /** 鼠标菜单锚定点击处，键盘菜单锚定当前选区；顶层浮层避免正文容器裁切。 */
-  private reveal(point: { x: number; y: number } | null, event?: MouseEvent): void {
+  private reveal(point: { x: number; y: number } | null, event: MouseEvent | KeyboardEvent): void {
     this.invalidate();
-    const card = event?.target instanceof Element ? event.target.closest<HTMLElement>('.fm-canvas-card') : null;
+    const element = event.target instanceof Element ? event.target : null;
+    const card = element?.closest<HTMLElement>('.fm-canvas-card');
+    const marker = element?.closest<HTMLElement>('[data-list-marker]');
+    const taskId = element?.closest<HTMLElement>('.cm-line[data-task-id]')?.dataset.taskId;
+    let taskPosition = this.view.state.selection.main.head;
     const from = card?.dataset.canvasFrom;
     this.canvasFrom = from !== undefined && this.options.canvas ? Number(from) : undefined;
-    if (point && !card) {
+    if (point && !card && !marker && event instanceof MouseEvent) {
       const geometricPosition = this.view.posAtCoords(point, false);
       // 空段落及底部留白的源文身份由已有指针定位端口决定，不能使用几何近邻覆盖它。
-      const position = event ? this.view.plugin(markerGestures)?.contextPosition(event, geometricPosition) ?? geometricPosition : geometricPosition;
+      const position = this.view.plugin(markerGestures)?.contextPosition(event, geometricPosition) ?? geometricPosition;
+      if (position !== null) taskPosition = position;
       if (position !== null && !this.view.state.selection.ranges.some(range => !range.empty && position >= range.from && position <= range.to)) {
         this.view.dispatch({ selection: { anchor: position }, userEvent: 'select.pointer' });
       }
     }
     this.view.focus();
-    const caret = point ? null : this.view.coordsAtPos(this.view.state.selection.main.head);
+    this.task = card ? undefined : taskAt(this.view.state, taskPosition, taskId);
+    const caret = point ? null : marker?.getBoundingClientRect() ?? this.view.coordsAtPos(this.view.state.selection.main.head);
     const bounds = this.view.dom.getBoundingClientRect();
     const x = point?.x ?? caret?.left ?? bounds.left;
     const y = point?.y ?? caret?.bottom ?? bounds.top;
     const menu = document.createElement('div');
     menu.className = 'dropdown fm-context-menu'; menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', translate('正文编辑')); menu.setAttribute('popover', 'manual');
+    if (this.task) {
+      const actions = taskMenuEntries(this.view, this.task);
+      if (marker) actions.push(...itemMenuEntries(this.view.state, this.task.from));
+      for (const [label, run] of actions) {
+        menu.append(taskMenuButton(translate(label), () => {
+          if (this.popup !== menu) return;
+          this.close();
+          this.view.focus();
+          run();
+        }));
+      }
+      if (canDelegate(this.view.state, this.task)) menu.append(this.submenuTrigger('delegate'));
+      if (menu.childElementCount && !marker) this.separator(menu);
+    }
+    if (!marker || !menu.childElementCount) this.appendEditingCommands(menu);
+    menu.onkeydown = this.menuKey;
+    menu.addEventListener('focusin', event => {
+      if (this.submenu && event.target !== this.submenu.trigger) this.closeSubmenu();
+    });
+    menu.oncontextmenu = event => event.preventDefault();
+    this.popup = menu; document.body.append(menu);
+    menu.showPopover?.();
+    this.positionMenu(menu, x, y);
+    (menu.querySelector<HTMLElement>('[aria-disabled="false"]') ?? menu.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
+  }
+
+  private appendEditingCommands(menu: HTMLElement): void {
     // 常用行内格式与编辑动作紧凑横排，结构能力按语义分入二级面板。
     // 只读或字面块省略无可用 Markdown 能力的区域，不将无关操作铺满菜单。
     if (inlineEntries.some(entry => markdownActionEnabled(this.view, entry.action))
@@ -322,15 +367,6 @@ export class EditorContextMenu {
     for (const entry of entries.slice(0, 2)) historyRow.append(this.editButton(entry, true));
     menu.append(clipboardRow, historyRow); this.separator(menu);
     for (const entry of entries.slice(5)) menu.append(this.editButton(entry));
-    menu.onkeydown = this.menuKey;
-    menu.addEventListener('focusin', event => {
-      if (this.submenu && event.target !== this.submenu.trigger) this.closeSubmenu();
-    });
-    menu.oncontextmenu = event => event.preventDefault();
-    this.popup = menu; document.body.append(menu);
-    menu.showPopover?.();
-    this.positionMenu(menu, x, y);
-    (menu.querySelector<HTMLElement>('[aria-disabled="false"]') ?? menu.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
   }
 
   private positionMenu(menu: HTMLElement, x: number, y: number, trigger?: DOMRect): void {
@@ -359,7 +395,7 @@ export class EditorContextMenu {
       const trigger = this.submenu.trigger; this.closeSubmenu(); trigger.focus({ preventScroll: true }); return;
     }
     if (event.key === 'ArrowRight' && active?.dataset.submenu) {
-      event.preventDefault(); event.stopPropagation(); this.openSubmenu(active, active.dataset.submenu as 'paragraph' | 'insert', true); return;
+      event.preventDefault(); event.stopPropagation(); this.openSubmenu(active, active.dataset.submenu as SubmenuGroup, true); return;
     }
     if (event.key === 'Escape' || event.key === 'Tab') {
       if (event.key === 'Escape') event.preventDefault();

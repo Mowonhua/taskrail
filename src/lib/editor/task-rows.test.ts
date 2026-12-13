@@ -165,3 +165,78 @@ it('长正文折叠至文末仍能打开评论，展开原文时评论与子项�
   expect(view.dom.querySelector('.fm-task-comments')?.textContent).toBe('讨论');
   expect(view.dom.querySelectorAll('.fm-task-checkbox')).toHaveLength(2);
 });
+
+function menuButton(label: string): HTMLButtonElement | undefined {
+  return [...document.querySelectorAll<HTMLButtonElement>('.fm-context-menu button')].find(button => button.textContent === label);
+}
+
+function contextMenu(target: Element): void {
+  target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+}
+
+it('普通单行待办右键评论，标记菜单保留排序，权限刷新撤销旧意图', () => {
+  const { view, taskAnchors: [first, second] } = create('- [ ] 一个\n- [ ] 另一个');
+  const onCommentsChange = vi.fn();
+  const onCancel = vi.fn();
+  const onRestore = vi.fn();
+  const mountComments = () => () => {};
+  bind({ mountComments, onCommentsChange });
+  contextMenu(view.dom.querySelectorAll('.cm-line[data-task-id]')[1]);
+  expect(menuButton('委托给 Agent')).toBeUndefined();
+  menuButton('评论')!.click();
+  expect(onCommentsChange).toHaveBeenCalledWith(second.id, true);
+  contextMenu(view.dom.querySelectorAll('.fm-task-checkbox')[1]);
+  expect(menuButton('上移')).toBeDefined();
+  menuButton('收起评论')!.click();
+  expect(onCommentsChange).toHaveBeenCalledWith(second.id, false);
+  bind({ rows: new Map([[first.id, { state: 'pending', canCancel: true }]]), onCancel });
+  contextMenu(view.dom.querySelector('.fm-task-checkbox')!);
+  const cancel = menuButton('撤回委托')!;
+  bind({ rows: new Map([[first.id, { state: 'running', canCancel: true, canRestore: true }]]), onCancel, onRestore });
+  cancel.click();
+  expect(onCancel).not.toHaveBeenCalled();
+  contextMenu(view.dom.querySelector('.fm-task-checkbox')!);
+  expect(menuButton('上移')).toBeUndefined();
+  menuButton('停止执行')!.click();
+  expect(onCancel).toHaveBeenCalledWith(first.id);
+  contextMenu(view.dom.querySelector('.fm-task-checkbox')!);
+  menuButton('恢复为普通待办')!.click();
+  expect(onRestore).toHaveBeenCalledWith(first.id);
+});
+
+it('键盘进入委托子菜单选择授权 Agent，主动附加上下文并取消历史', () => {
+  const { view, taskAnchors: [task] } = create('# 第一节\n\n参考段落\n\n- [ ] 办理\n\n# 第二节\n\n其他');
+  const agents = [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }];
+  const onDelegate = vi.fn();
+  bind({ agents, onDelegate, defaultAgentId: 'b' });
+  view.dispatch({ selection: { anchor: task.to } });
+  view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F10', shiftKey: true }));
+  expect(document.activeElement).toBe(menuButton('委托给 Agent'));
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }));
+  expect(document.activeElement).toBe(menuButton('甲'));
+  expect(menuButton('附带历史评论')?.getAttribute('aria-checked')).toBe('true');
+  menuButton('附带历史评论')!.click();
+  menuButton('附加上一段')!.click();
+  menuButton('附加当前章节')!.click();
+  expect(menuButton('附加上一段')?.getAttribute('aria-checked')).toBe('false');
+  menuButton('甲')!.click();
+  expect(onDelegate.mock.calls).toEqual([[{ taskId: task.id, agentId: 'a', includeHistory: false, context: [{ from: 0, to: editor.text.indexOf('# 第二节') }] }]]);
+  expect(document.querySelector('.fm-context-menu')).toBeNull();
+});
+
+it('默认快捷键只在授权且不与已有委托重叠时提交最小上下文', () => {
+  const { view, taskAnchors: [root, child, leaf, sibling] } = create();
+  const agents = [{ id: 'a', name: '甲' }];
+  const onDelegate = vi.fn();
+  const key = (position: number) => {
+    view.dispatch({ selection: { anchor: position } });
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'd', ctrlKey: true, altKey: true }));
+  };
+  bind({ agents, onDelegate, defaultAgentId: 'b' });
+  key(root.to);
+  bind({ agents, onDelegate, defaultAgentId: 'a', rows: new Map([[child.id, { state: 'pending' }]]) });
+  key(root.marker + 4);
+  key(leaf.to);
+  key(sibling.to);
+  expect(onDelegate.mock.calls).toEqual([[{ taskId: sibling.id, agentId: 'a', includeHistory: true, context: [] }]]);
+});

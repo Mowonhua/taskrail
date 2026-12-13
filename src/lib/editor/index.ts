@@ -27,6 +27,7 @@ import { codeSelection } from './selection';
 import { bracketCompletion, compositionBracketCompletion, matchingBrackets, pairedSymbols, pairingCaret, quoteDirection, singleSymbolPairs } from './paired-symbols';
 import { clipboard } from '../clipboard';
 import { EditorContextMenu } from './context-menu';
+import { taskDelegationKeymap } from './task-menu';
 import { previewWindowField, previewWindowPlugin, setPreviewWindow } from './viewport';
 import { revealViewport } from './reveal';
 import { CanvasEditor, canvasEditing, moveCanvasBlock } from './canvas';
@@ -176,14 +177,14 @@ export class EditorController {
       resourcesFacet.of(this.options),
       actionsFacet.of({ toggleTask: (from, group) => this.toggleTask(from, group), toggleFold: from => this.toggleFold(from), toggleCompletedGroup: from => this.toggleCompletedGroup(from), moveItem: (from, direction) => this.moveItem(from, direction), moveTo: (from, boundary) => this.moveTo(from, boundary), moveDrag: (kind, from, boundary) => this.moveDrag(kind, from, boundary), focusAt: from => this.focusAt(from), placeCaret: from => this.placeCaret(from), insertTaskAt: position => this.insertTaskAt(position), openCanvas: from => { this.canvasEditor.open(from); } }),
       documentField, taskAnchorsExtension(taskAnchors), canvasEditing, foldsField, expandedCompletedGroupsField, foldHistory, softBreaksField, softBreakHistory, draftFencedBlocksField, draftFencedBlockHistory, sourceScopeExtension, sourceReturnField, sourcePositionHistory, previewWindowField, revealViewport, contentVisibility, previewField, previewComposition, previewWindowPlugin, headingAddHover, markerGestures, foldMotion, syncArrivalExtension,
-      taskRowsField, openCommentsField,
+      taskRowsField, openCommentsField, taskDelegationKeymap,
       keymap.of([...taskKeymap, ...closeBracketsKeymap, ...markdownKeymap, ...historyKeymap, ...defaultKeymap]),
       EditorView.lineWrapping,
       this.language.of(this.languageExtensions()),
       EditorView.updateListener.of(update => {
         this.canvasEditor?.update(update);
         // 焦点变化不会撤销剪贴板意图；真正改变目标或视图契约的事务必须关闭菜单。
-        if (update.docChanged || !update.state.selection.eq(update.startState.selection)
+        if (update.docChanged || getTaskAnchors(update.state) !== getTaskAnchors(update.startState) || !update.state.selection.eq(update.startState.selection)
           || update.transactions.some(transaction => transaction.reconfigured)) this.contextMenu?.invalidate();
         // 分段接收的中间帧不是用户编辑：不触发正文与界面回调，应用侧会话正文已按最终文本记录，
         // 逐帧回调会让保存、版本比较和折叠键匹配看到尚未写完的正文。
