@@ -22,5 +22,5 @@
 
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
-| S-01 | 正常 | 删除线闭合标记内侧是中文括号或中文标点、外侧紧接正文时仍识别为删除线，预览隐藏标记并显示删除线样式，源码保持原文 | src/lib/markdown/markdown.test.ts::parses strikethrough next to Chinese punctuation as inline syntax, src/lib/editor/editor.test.ts::中文括号紧邻删除线标记时按 CJK 友好规则排版且不改写原文, src/lib/updater/release-notes.test.ts::中文括号紧邻删除线标记时仍然渲染 |
-| S-02 | 边界 | 标记内侧为空白、两侧不满足定界符条件或第三个波浪线紧随其后时不构成删除线，标记按原文显示 | src/lib/markdown/markdown.test.ts::parses strikethrough next to Chinese punctuation as inline syntax |
+| S-01 | 正常 | 删除线闭合标记内侧是中文括号或中文标点、外侧紧接正文时仍识别为删除线，预览隐藏标记并显示删除线样式，源码保持原文 | src/lib/markdown/markdown.test.ts::shared syntax model > parses strikethrough next to Chinese punctuation as inline syntax, src/lib/editor/editor.test.ts::唯一文档编辑事务 > 中文括号紧邻删除线标记时按 CJK 友好规则排版且不改写原文, src/lib/updater/release-notes.test.ts::更新说明渲染 > 中文括号紧邻删除线标记时仍然渲染 |
+| S-02 | 边界 | 标记内侧为空白、两侧不满足定界符条件或第三个波浪线紧随其后时不构成删除线，标记按原文显示 | src/lib/markdown/markdown.test.ts::shared syntax model > parses strikethrough next to Chinese punctuation as inline syntax |
