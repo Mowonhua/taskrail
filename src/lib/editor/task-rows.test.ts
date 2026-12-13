@@ -240,3 +240,27 @@ it('默认快捷键只在授权且不与已有委托重叠时提交最小上下�
   key(sibling.to);
   expect(onDelegate.mock.calls).toEqual([[{ taskId: sibling.id, agentId: 'a', includeHistory: true, context: [] }]]);
 });
+
+it('接取后不能通过撤销将受托任务移过普通列表项，解锁后仍能撤销', () => {
+  const source = '- [ ] 任务\n- 记录';
+  const { taskAnchors: [task] } = create(source);
+  editor.moveItem(task.from, 'down');
+  const moved = editor.text;
+  expect(moved).not.toBe(source);
+  bind({ rows: new Map([[task.id, { locked: true }]]) });
+  editor.undo();
+  expect(editor.text).toBe(moved);
+  bind();
+  editor.undo();
+  expect(editor.text).toBe(source);
+});
+
+it('受托组前的兄弟及后代一同归档时不影响锁定，撤销仍可恢复', () => {
+  const source = '- [ ] 兄弟\n  - [x] 子项\n- [ ] 受托';
+  const { taskAnchors: [first, , task] } = create(source);
+  bind({ rows: new Map([[task.id, { locked: true }]]) });
+  editor.toggleTask(first.from);
+  expect(editor.text).toContain('[x] 兄弟');
+  editor.undo();
+  expect(editor.text).toBe(source);
+});

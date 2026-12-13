@@ -1,8 +1,7 @@
 import { StateEffect, StateField, Transaction, type EditorState } from '@codemirror/state';
-import { getTaskAnchors, setTaskAnchors, type TaskAnchor } from './task-anchors';
-import { documentField } from './state';
-import { taskIsComplete } from '../markdown';
+import { invertedEffects } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
+import { getTaskAnchors, setTaskAnchors, type TaskAnchor } from './task-anchors';
 
 export interface TaskRowAgent {
   id: string;
@@ -83,7 +82,7 @@ export function setTaskComments(view: EditorView, taskId: string, open = !view.s
   options.onCommentsChange?.(taskId, open);
 }
 
-export function lockedTask(meta?: TaskRowMeta): boolean {
+function lockedTask(meta?: TaskRowMeta): boolean {
   return !!meta?.locked || meta?.state === 'running' || meta?.state === 'delivered' || meta?.state === 'cancelling';
 }
 
@@ -92,6 +91,13 @@ export function lockedGroups(state: EditorState): readonly TaskAnchor[] {
   if (!options?.rows.size) return [];
   return getTaskAnchors(state).filter(anchor => lockedTask(options.rows.get(anchor.id)));
 }
+
+// 撤销和重做只保留自己的 userEvent，需额外保留手动移动语义，区别于归档整理。
+const manualMove = StateEffect.define<null>();
+function isManualMove(transaction: Transaction): boolean {
+  return transaction.isUserEvent('move') || transaction.effects.some(effect => effect.is(manualMove));
+}
+export const taskMoveHistory = invertedEffects.of(transaction => isManualMove(transaction) ? [manualMove.of(null)] : []);
 
 export function interceptTaskToggle(state: EditorState, from: number): boolean {
   const options = state.field(taskRowsField);
@@ -110,30 +116,23 @@ export function changesLockedTasks(transaction: Transaction): boolean {
   const before = transaction.startState;
   const groups = lockedGroups(before);
   if (!groups.length) return false;
+  if (isManualMove(transaction) || transaction.isUserEvent('input.drop')) {
+    let start = before.doc.length;
+    let end = 0;
+    transaction.changes.iterChangedRanges((from, to) => {
+      start = Math.min(start, from);
+      end = Math.max(end, to);
+    });
+    if (groups.some(group => start < group.to && end > group.from)) return true;
+  }
   const after = transaction.state;
   const previous = getTaskAnchors(before);
   const current = getTaskAnchors(after);
   const nextById = new Map(current.map((anchor, index) => [anchor.id, { anchor, index }]));
   const oldById = new Map(previous.map((anchor, index) => [anchor.id, { anchor, index }]));
-  const oldModel = before.field(documentField);
-  const newModel = after.field(documentField);
-  // 只比较跨锁重排，允许兄弟任务因完成、归档或恢复而自动换位。
-  const lockedIds = new Set(groups.map(group => group.id));
-  let section = 0;
-  const sections = current.map(item => {
-    if (lockedIds.has(item.id)) section++;
-    return section;
-  });
-  section = 0;
-  for (const [index, item] of previous.entries()) {
-    if (lockedIds.has(item.id)) section++;
-    const mapped = nextById.get(item.id)?.index;
-    if (mapped === undefined || sections[mapped] === section) continue;
-    if (taskIsComplete(oldModel, oldModel.tasks[index]) === taskIsComplete(newModel, newModel.tasks[mapped])) return true;
-  }
   for (const root of groups) {
     const target = nextById.get(root.id);
-    if (!target) return true;
+    if (!target || !transaction.docChanged && root.marker !== target.anchor.marker) return true;
     const next = target.anchor;
     const start = before.doc.lineAt(root.from).from;
     const nextStart = after.doc.lineAt(next.from).from;
@@ -143,13 +142,14 @@ export function changesLockedTasks(transaction: Transaction): boolean {
       if (nextById.get(parent.id)?.anchor.parentId !== parent.parentId) return true;
       parent = parent.parentId ? oldById.get(parent.parentId)?.anchor : undefined;
     }
+    let index = oldById.get(root.id)!.index + 1;
     let mapped = target.index + 1;
-    for (let index = oldById.get(root.id)!.index + 1; index < previous.length && previous[index].from < root.to; index++, mapped++) {
-      const item = previous[index];
+    while (index < previous.length && previous[index].from < root.to) {
+      const item = previous[index++];
       if (item.id !== current[mapped]?.id || item.from - root.from !== current[mapped].from - next.from) return true;
+      mapped++;
     }
     if (current[mapped]?.from < next.to) return true;
-    if (transaction.isUserEvent('move') && transaction.changes.mapPos(root.marker, 1) !== next.marker) return true;
   }
   return false;
 }

@@ -33,7 +33,7 @@ import { revealViewport } from './reveal';
 import { CanvasEditor, canvasEditing, moveCanvasBlock } from './canvas';
 import { getTaskAnchors, mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsExtension, type TaskAnchor } from './task-anchors';
 import type { DragKind, EditorOptions, ProjectView, ViewMode } from './types';
-import { changesLockedTasks, interceptTaskToggle, lockedGroups, openCommentsField, setTaskComments, setTaskRows, taskRowsField, type TaskRowOptions } from './task-rows';
+import { changesLockedTasks, interceptTaskToggle, openCommentsField, setTaskComments, setTaskRows, taskMoveHistory, taskRowsField, type TaskRowOptions } from './task-rows';
 export type { TaskDelegation, TaskRowAgent, TaskRowMeta, TaskRowOptions } from './task-rows';
 import 'katex/dist/katex.min.css';
 import './editor.css';
@@ -177,7 +177,7 @@ export class EditorController {
       resourcesFacet.of(this.options),
       actionsFacet.of({ toggleTask: (from, group) => this.toggleTask(from, group), toggleFold: from => this.toggleFold(from), toggleCompletedGroup: from => this.toggleCompletedGroup(from), moveItem: (from, direction) => this.moveItem(from, direction), moveTo: (from, boundary) => this.moveTo(from, boundary), moveDrag: (kind, from, boundary) => this.moveDrag(kind, from, boundary), focusAt: from => this.focusAt(from), placeCaret: from => this.placeCaret(from), insertTaskAt: position => this.insertTaskAt(position), openCanvas: from => { this.canvasEditor.open(from); } }),
       documentField, taskAnchorsExtension(taskAnchors), canvasEditing, foldsField, expandedCompletedGroupsField, foldHistory, softBreaksField, softBreakHistory, draftFencedBlocksField, draftFencedBlockHistory, sourceScopeExtension, sourceReturnField, sourcePositionHistory, previewWindowField, revealViewport, contentVisibility, previewField, previewComposition, previewWindowPlugin, headingAddHover, markerGestures, foldMotion, syncArrivalExtension,
-      taskRowsField, openCommentsField, taskDelegationKeymap,
+      taskRowsField, openCommentsField, taskMoveHistory, taskDelegationKeymap,
       keymap.of([...taskKeymap, ...closeBracketsKeymap, ...markdownKeymap, ...historyKeymap, ...defaultKeymap]),
       EditorView.lineWrapping,
       this.language.of(this.languageExtensions()),
@@ -489,7 +489,7 @@ export class EditorController {
     finally { this.view.dispatch({ effects: this.mode.reconfigure(this.modeExtensions(mode)), annotations: Transaction.addToHistory.of(false) }); }
   }
   private historyKey = (event: KeyboardEvent): void => {
-    // 嵌入语言输入框使用浏览器自己的文本历史，不能把其撤销快捷键送给正文。
+    // 嵌入控件维护自己的输入历史。
     if (event.target instanceof Element && event.target.closest('.fm-code-language, .fm-task-comments')) return;
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || this.view.composing) return;
     const key = event.key.toLowerCase();
@@ -576,8 +576,6 @@ export class EditorController {
     const item = model.items.find(item => item.from === from);
     if (!item) return;
     try {
-      const target = boundary ?? item.listTo;
-      if (lockedGroups(this.state).some(group => Math.min(from, target) < group.to && Math.max(item.to, target) > group.from)) return;
       const changes = this.state.changes(moveItemChanges(model, from, boundary));
       if (changes.empty) return;
       const map = (position: number): number => position >= item.moveFrom && position < item.moveTo ? moveItemPosition(model, from, boundary, position) : changes.mapPos(position, 1);
@@ -602,8 +600,6 @@ export class EditorController {
   /** 画布整块移动与任务拖动共用指针入口；失效落点静默忽略，异常沿用状态栏反馈。 */
   private moveCanvas(from: number, boundary: number | null): void {
     if (this.state.facet(modeFacet) !== 'todo') return;
-    const target = boundary ?? this.state.doc.length;
-    if (lockedGroups(this.state).some(group => Math.min(from, target) < group.to && Math.max(from, target) > group.from)) return;
     try { moveCanvasBlock(this.view, from, boundary); }
     catch (error) { this.options.onStatus?.(error instanceof Error ? error.message : translate('无法移动画布')); }
   }
