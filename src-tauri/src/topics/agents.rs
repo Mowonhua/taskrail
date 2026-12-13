@@ -57,7 +57,7 @@ impl TopicAccess<'_> {
         self.write_user(|tx, actor| {
             let id = insert_account(tx, AccountKind::Agent, name, avatar)?;
             tx.execute(
-                "INSERT INTO agent_grants(agent_id,user_id,can_manage,can_use) VALUES (?1,?2,1,0)",
+                "INSERT INTO agent_grants(agent_id,user_id,can_manage,can_use) VALUES (?1,?2,1,1)",
                 params![id, actor],
             )?;
             sign_in(tx, &id)

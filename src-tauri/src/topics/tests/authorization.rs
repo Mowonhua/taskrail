@@ -294,6 +294,14 @@ fn agent_grants_are_independent_of_membership_and_of_each_other() {
         can_manage: false,
         can_use: true,
     };
+    assert_eq!(
+        owner.agents().unwrap()[0].rights,
+        AgentRights {
+            can_manage: true,
+            can_use: true
+        }
+    );
+    owner.set_agent_rights(id, LOCAL_ACTOR, manage).unwrap();
     assert_eq!(owner.agents().unwrap()[0].rights, manage);
     assert!(owner.set_agent_rights(id, LOCAL_ACTOR, use_only).is_err());
     assert!(owner.set_agent_rights(id, id, manage).is_err());
