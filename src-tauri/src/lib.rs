@@ -382,9 +382,12 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_fs::init())
         .manage(FileState::default())
+        .manage(topics::client::vault::PendingSessions::default())
         .manage(sync::SyncState::default())
         .invoke_handler(tauri::generate_handler![
             topics::client::topic_rpc,
+            topics::client::vault::read_topic_connections,
+            topics::client::vault::write_topic_connections,
             topics::server::topic_service_info,
             topics::server::start_topic_service,
             topics::server::stop_topic_service,

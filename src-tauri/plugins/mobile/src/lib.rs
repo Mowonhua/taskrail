@@ -1,8 +1,17 @@
-//! 手机专用能力：离线扫码与前台局域网发现权限。
-use tauri::{plugin::{Builder, TauriPlugin}, Runtime};
+use tauri::{
+    plugin::{Builder, PluginHandle, TauriPlugin},
+    Manager, Runtime,
+};
+
+pub struct Mobile<R: Runtime>(pub PluginHandle<R>);
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
-    Builder::new("taskrail-mobile").setup(|_, api| {
-        api.register_android_plugin("app.taskrail.mobilebridge", "MobilePlugin")?;
-        Ok(())
-    }).build()
+    Builder::new("taskrail-mobile")
+        .setup(|app, api| {
+            let handle =
+                api.register_android_plugin("app.taskrail.mobilebridge", "MobilePlugin")?;
+            app.manage(Mobile(handle));
+            Ok(())
+        })
+        .build()
 }

@@ -20,11 +20,15 @@ use std::{sync::Arc, time::Duration};
 use tauri::State;
 use url::{Host, Url};
 
-#[derive(Deserialize)]
+pub(crate) mod vault;
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Remote {
     url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     certificate: Option<String>,
 }
 
@@ -114,16 +118,19 @@ fn pinned_tls(certificate: &str) -> Result<ClientConfig> {
         .with_no_client_auth())
 }
 
+fn invalid_url() -> TopicError {
+    TopicError::invalid("请使用 HTTPS 服务根地址或本机回环地址。")
+}
+
 impl Remote {
-    fn request(self, rpc: &Rpc) -> Result<RequestBuilder> {
-        let invalid = || TopicError::invalid("请使用 HTTPS 服务根地址或本机回环地址。");
-        let mut url = Url::parse(&self.url).map_err(|_| invalid())?;
+    fn service_url(&self) -> Result<Url> {
+        let url = Url::parse(&self.url).map_err(|_| invalid_url())?;
         let loopback = match url.host() {
             Some(Host::Ipv4(ip)) => ip.is_loopback(),
             Some(Host::Ipv6(ip)) => ip.is_loopback(),
             Some(Host::Domain("localhost")) => true,
             Some(Host::Domain(_)) => false,
-            None => return Err(invalid()),
+            None => return Err(invalid_url()),
         };
         if !url.username().is_empty()
             || url.password().is_some()
@@ -133,8 +140,13 @@ impl Remote {
             || (url.scheme() != "https"
                 && !(url.scheme() == "http" && loopback && self.certificate.is_none()))
         {
-            return Err(invalid());
+            return Err(invalid_url());
         }
+        Ok(url)
+    }
+
+    fn request(self, rpc: &Rpc) -> Result<RequestBuilder> {
+        let mut url = self.service_url()?;
         url.set_path("/api/v1/rpc");
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut client = Client::builder()
@@ -147,7 +159,7 @@ impl Remote {
                 "localhost",
                 (
                     [127, 0, 0, 1],
-                    url.port_or_known_default().ok_or_else(invalid)?,
+                    url.port_or_known_default().ok_or_else(invalid_url)?,
                 )
                     .into(),
             );
@@ -213,10 +225,20 @@ pub(super) async fn remote_rpc(
 #[tauri::command]
 pub(crate) async fn topic_rpc(
     state: State<'_, Result<Arc<LocalStore>>>,
+    pending: State<'_, vault::PendingSessions>,
     request: Value,
     remote: Option<Value>,
 ) -> std::result::Result<Value, RpcError> {
     if let Some(remote) = remote {
+        if matches!(
+            request["action"].as_str(),
+            Some("register" | "login" | "pair")
+        ) {
+            let endpoint = decode::<Remote>(remote.clone())?;
+            let signed = remote_rpc(remote, request).await?;
+            pending.remember(endpoint, &signed)?;
+            return Ok(signed);
+        }
         return remote_rpc(remote, request).await;
     }
     let store = state.inner().clone()?;
