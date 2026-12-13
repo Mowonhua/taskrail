@@ -7,5 +7,5 @@ export { parseDocument } from './parse';
 export { taskToggleChanges, moveItemChanges, moveItemPosition, indentItemChanges } from './transactions';
 export { getHiddenRanges, searchTasks, foldKey, taskIsArchived, taskIsComplete, completedChildGroups } from './projection';
 export { markdownExtensions, mathExtension } from './syntax';
-export { archiveSections, normalizeArchiveChanges } from './archive';
-export type { ArchiveSection } from './archive';
+export { archiveSections, normalizeArchiveChanges, planArchiveLayout } from './archive';
+export type { ArchiveLayoutPlan, ArchiveSection } from './archive';

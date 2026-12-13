@@ -30,10 +30,12 @@ import { EditorContextMenu } from './context-menu';
 import { previewWindowField, previewWindowPlugin, setPreviewWindow } from './viewport';
 import { revealViewport } from './reveal';
 import { CanvasEditor, canvasEditing, moveCanvasBlock } from './canvas';
+import { getTaskAnchors, mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsExtension, type TaskAnchor } from './task-anchors';
 import type { DragKind, EditorOptions, ProjectView, ViewMode } from './types';
 import 'katex/dist/katex.min.css';
 import './editor.css';
 export type { EditorOptions } from './types';
+export { createTaskAnchors, getTaskAnchors, type TaskAnchor } from './task-anchors';
 
 /** 语法颜色必须引用主题变量，切换主题时无须重建编辑器或丢失选区与撤销历史。 */
 const themeHighlightStyle = HighlightStyle.define([
@@ -76,7 +78,7 @@ export class EditorController {
     this.options = options;
     // createState 读取开关初值，必须先于编辑器状态构建赋值。
     this.headingAddEnabled = options.headingAddEnabled ?? false;
-    this.view = new EditorView({ parent, state: this.createState(options.text, options.mode) });
+    this.view = new EditorView({ parent, state: this.createState(options.text, options.mode, options.taskAnchors) });
     this.canvasEditor = new CanvasEditor(this.view, options.openCanvas);
     if (!options.nativeSelection) this.contextMenu = new EditorContextMenu(this.view, { clipboard: options.clipboard ?? clipboard,
       undo: () => this.undo(), redo: () => this.redo(), onStatus: options.onStatus,
@@ -90,6 +92,7 @@ export class EditorController {
   get state(): EditorState { return this.view.state; }
   get text(): string { return this.state.doc.toString(); }
   get model(): DocumentModel { return getDocumentModel(this.state); }
+  get taskAnchors(): readonly TaskAnchor[] { return getTaskAnchors(this.state); }
 
   private get stream(): SyncStream {
     this.streamInstance ??= new SyncStream(this.view, { settled: () => this.settleSynchronizedText() });
@@ -119,7 +122,7 @@ export class EditorController {
    * 输出说明：不挂载视图、不触发正文回调，创建状态可交给 restoreState。
    * 实现思路：复用控制器端口与扩展，独立创建 CodeMirror 历史字段。
    */
-  createState(text: string, mode: ViewMode): EditorState {
+  createState(text: string, mode: ViewMode, taskAnchors?: readonly TaskAnchor[]): EditorState {
     return EditorState.create({ doc: text, extensions: [
       // Markdown 默认会以高优先级注册 Enter；键盘顺序统一由下方组合，保证围栏自动闭合先执行。
       markdown({ extensions: markdownExtensions, addKeymap: false }),
@@ -149,7 +152,7 @@ export class EditorController {
       this.headingAdd.of(headingAddFacet.of(this.headingAddEnabled)),
       resourcesFacet.of(this.options),
       actionsFacet.of({ toggleTask: (from, group) => this.toggleTask(from, group), toggleFold: from => this.toggleFold(from), toggleCompletedGroup: from => this.toggleCompletedGroup(from), moveItem: (from, direction) => this.moveItem(from, direction), moveTo: (from, boundary) => this.moveTo(from, boundary), moveDrag: (kind, from, boundary) => this.moveDrag(kind, from, boundary), focusAt: from => this.focusAt(from), placeCaret: from => this.placeCaret(from), insertTaskAt: position => this.insertTaskAt(position), openCanvas: from => { this.canvasEditor.open(from); } }),
-      documentField, canvasEditing, foldsField, expandedCompletedGroupsField, foldHistory, softBreaksField, softBreakHistory, draftFencedBlocksField, draftFencedBlockHistory, sourceScopeExtension, sourceReturnField, sourcePositionHistory, previewWindowField, revealViewport, contentVisibility, previewField, previewComposition, previewWindowPlugin, headingAddHover, markerGestures, foldMotion, syncArrivalExtension,
+      documentField, taskAnchorsExtension(taskAnchors), canvasEditing, foldsField, expandedCompletedGroupsField, foldHistory, softBreaksField, softBreakHistory, draftFencedBlocksField, draftFencedBlockHistory, sourceScopeExtension, sourceReturnField, sourcePositionHistory, previewWindowField, revealViewport, contentVisibility, previewField, previewComposition, previewWindowPlugin, headingAddHover, markerGestures, foldMotion, syncArrivalExtension,
       keymap.of([...taskKeymap, ...closeBracketsKeymap, ...markdownKeymap, ...historyKeymap, ...defaultKeymap]),
       EditorView.lineWrapping,
       this.language.of(this.languageExtensions()),
@@ -278,16 +281,17 @@ export class EditorController {
     settled?.();
   }
 
-  /** 外部全文替换只恢复可可靠匹配的折叠键，避免位置复用误折叠另一条目。 */
-  setText(text: string, resetHistory = false): void {
+  /** 外部全文替换只恢复可可靠匹配的折叠键，避免位置复用误折叠另一条目；未显式提供锚点时保守重建待办身份。 */
+  setText(text: string, resetHistory = false, taskAnchors?: readonly TaskAnchor[]): void {
     this.canvasEditor.invalidate();
     this.stream.abandon();
     this.pendingSettle = undefined;
     this.contextMenu?.invalidate();
     this.positionGeneration++;
     const ui = this.getUIState();
-    if (resetHistory) { this.view.setState(this.createState(text, ui.mode)); this.setUIState(ui); return; }
-    this.view.dispatch({ changes: { from: 0, to: this.state.doc.length, insert: text }, effects: refreshSourceScope.of(null), annotations: isolateHistory.of('full') });
+    if (resetHistory) { this.view.setState(this.createState(text, ui.mode, taskAnchors)); this.setUIState(ui); return; }
+    const effects = taskAnchors ? [refreshSourceScope.of(null), setTaskAnchors.of(taskAnchors)] : refreshSourceScope.of(null);
+    this.view.dispatch({ changes: { from: 0, to: this.state.doc.length, insert: text }, effects, annotations: isolateHistory.of('full') });
     this.setUIState(ui);
   }
   restoreState(state: EditorState, ui?: ProjectView): void {
@@ -550,7 +554,12 @@ export class EditorController {
       const selection = EditorSelection.create(this.state.selection.ranges.map(range => EditorSelection.range(map(range.anchor), map(range.head))), this.state.selection.mainIndex);
       const folds = [...this.state.field(foldsField)].map(map);
       const expandedGroups = [...this.state.field(expandedCompletedGroupsField)].map(map);
-      this.view.dispatch({ changes, selection, effects: [setFolds.of(folds), setExpandedCompletedGroups.of(expandedGroups)], annotations: isolateHistory.of('full'), userEvent: 'move' });
+      const anchors = mapTaskAnchors(getTaskAnchors(this.state), marker =>
+        marker >= item.moveFrom && marker < item.moveTo
+          ? moveItemPosition(model, from, boundary, marker)
+          : mapTaskMarker(changes, marker),
+      );
+      this.view.dispatch({ changes, selection, effects: [setFolds.of(folds), setExpandedCompletedGroups.of(expandedGroups), setTaskAnchors.of(anchors)], annotations: isolateHistory.of('full'), userEvent: 'move' });
     } catch (error) { this.options.onStatus?.(error instanceof Error ? error.message : translate('无法移动条目')); }
   }
 
