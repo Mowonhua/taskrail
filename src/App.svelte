@@ -46,6 +46,7 @@
   import { createCanvasAssetPort, nativeSaveCanvasFile } from './lib/canvas/assets';
   import { canvasAssetsFromText, scanCanvasBlocks } from './lib/canvas/model';
   import type { CanvasSession } from './lib/canvas/types';
+  import { createTopicBackupController, TauriTopicBackupPort } from './lib/topics/backups';
 
   let { onready }: { onready?: () => void } = $props();
   const { native, android, desktop } = platformCapabilities();
@@ -90,6 +91,7 @@
     ? ` ${formatBytes(updateStatus.downloadedBytes)}${updateStatus.totalBytes ? ` / ${formatBytes(updateStatus.totalBytes)}` : ''}`
     : '');
   let updateInstalling = $state(false);
+  let backupBusy = $state(false);
   let switching = false;
   let openGeneration = 0;
   let version = $state(0);
@@ -290,7 +292,7 @@
   });
 
   $effect(() => {
-    if (!configReady) return;
+    if (!configReady || backupController?.writebackBlocked) return;
     const p = config.preferences;
     applyTheme(document.documentElement, selectedTheme, p.theme, systemDark);
     // 回写启动首帧缓存，供 main.ts 下次同步取色；写入失败只让下次首帧回退默认主题。
@@ -476,13 +478,39 @@
     finally { themeExportBusy = false; }
   }
 
+  const backupController = native ? createTopicBackupController({
+    port: new TauriTopicBackupPort(),
+    setBusy: busy => { backupBusy = busy; },
+    beforeFlush: async () => {
+      toast = ''; toastUndo = false; clearTimeout(toastTimer);
+      await tick();
+    },
+    flushCanvas: async () => !canvasPanel || await canvasPanel.flush(),
+    flushSessions: async () => {
+      captureUI();
+      const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
+      return saved.every(Boolean);
+    },
+    flushConfig: () => { clearTimeout(configTimer); return persistConfig(); },
+    freezeAndReload: () => {
+      clearTimeout(searchTimer); clearTimeout(configTimer); clearTimeout(toastTimer);
+      updater?.dispose(); syncController?.stop();
+      for (const session of sessions.values()) { session.stopWatch(); session.saver.dispose(); }
+      sessions.clear();
+      editor?.destroy(); editor = undefined; active = null;
+      try { localStorage.removeItem(bootThemeKey); } catch { /* 存储不可用时忽略。 */ }
+      window.location.reload();
+    },
+  }) : undefined;
+
   /** 配置保存独立排队，保证较旧的界面快照不能覆盖新配置。 */
   function scheduleConfig(): void {
+    if (backupController?.writebackBlocked) return;
     clearTimeout(configTimer);
     configTimer = setTimeout(() => { void persistConfig(); }, 250);
   }
   async function persistConfig(): Promise<boolean> {
-    if (!files || !configReady) return false;
+    if (!files || !configReady || backupController?.writebackBlocked) return false;
     captureUI();
     const snapshot = JSON.parse(JSON.stringify(config)) as AppConfig;
     configQueue = configQueue.catch(() => {}).then(() => files.saveConfig(snapshot));
@@ -518,6 +546,7 @@
     else config.projectViews[active.project.id] = active.ui;
   }
   function documentChanged(): void {
+    if (backupBusy || backupController?.writebackBlocked) return;
     syncController?.markDirty(active?.project.id);
     if (switching || !active || !editor) return;
     active.state = editor.state; active.ui = editor.getUIState();
@@ -541,7 +570,7 @@
       void syncController?.sync();
     });
   }
-  $effect(() => { canvasPanel?.setLocked(updateInstalling || canvasClosing); });
+  $effect(() => { canvasPanel?.setLocked(updateInstalling || canvasClosing || backupBusy); });
   /** 摘要展开只保存阅读配置；独立安排写入，不能依赖上一次正文保存尚未结束的定时器。 */
   function editorUIChanged(): void {
     if (switching || !active || !editor) return;
@@ -715,7 +744,7 @@
     };
     current.saver = new SaveCoordinator({
       files, snapshot: disk, getText: () => current.state.doc.toString(), preserveRecovery: !!recoveryWarning || !!draft && draft.text !== disk.text,
-      canReload: () => active?.project.id !== project.id || !editor?.view.composing && !canvasSession,
+      canReload: () => !backupBusy && !backupController?.writebackBlocked && (active?.project.id !== project.id || !editor?.view.composing && !canvasSession),
       reload: (text, reason) => {
         if (active?.project.id === project.id && editor) {
           const target = editor;
@@ -741,7 +770,7 @@
       onStatus: status => { current.status = status; version += 1; },
     });
     sessions.set(project.id, current);
-    void files.watch(project.path, () => { void current.saver.checkExternal(); indexCache.delete(project.id); })
+    void files.watch(project.path, () => { if (backupBusy || backupController?.writebackBlocked) return; void current.saver.checkExternal(); indexCache.delete(project.id); })
       .then(stop => { if (sessions.has(project.id)) current.stopWatch = stop; else stop(); })
       .catch(error => notify($t("文件监听暂不可用：{error}", { error: errorMessage(error) })));
     if (draft && draft.text !== disk.text) { recovery = { project, disk, text: draft.text }; dialog = 'recovery'; }
@@ -1243,7 +1272,7 @@
     if (!mobile) return;
     return registerDrawerGestures({
       isOpen: () => sidebar,
-      blocked: () => !booted || !!dialog || !!canvasSession || syncOpen || menuOpen || searchOpen || !!crumbMenu || updateInstalling || projectActionBusy,
+      blocked: () => !booted || !!dialog || !!canvasSession || syncOpen || menuOpen || searchOpen || !!crumbMenu || updateInstalling || projectActionBusy || backupBusy,
       setOpen: open => open ? expandSidebar() : closeSidebar(),
     });
   });
@@ -1310,7 +1339,7 @@
    *  立即唤起输入法；取消这次 pointerdown 的默认行为并停止传播，编辑器的轻触手势拿不到这次按下，
    *  焦点不会转移，弹窗仍只关闭一次。 */
   function dismissDialog(event: PointerEvent): void {
-    if ((!dialog && !syncOpen) || updateInstalling || projectActionBusy) return;
+    if ((!dialog && !syncOpen) || updateInstalling || projectActionBusy || backupBusy) return;
     if (event.button !== 0) return;
     if (event.target instanceof Element && !event.target.closest('[role="dialog"]')) {
       dialog = null; syncOpen = false;
@@ -1339,7 +1368,7 @@
 
   function keydown(event: KeyboardEvent): void {
     if (canvasSession) return;
-    if (updateInstalling || projectActionBusy) { event.preventDefault(); return; }
+    if (updateInstalling || projectActionBusy || backupBusy) { event.preventDefault(); return; }
     if (event.isComposing) return;
     if (event.key === 'Escape') { closeProjectMenu(); dialog = null; searchOpen = false; closeProjectSearch(); menuOpen = false; crumbMenu = null; return; }
     if (!(event.ctrlKey || event.metaKey)) return;
@@ -1373,7 +1402,7 @@
     const documents = new SessionSyncDocuments({
       files, config: () => config, session: id => sessions.get(id), capture: captureUI,
       assets: canvasAssets,
-      composing: id => active?.project.id === id && (!!editor?.view.composing || !!canvasSession),
+      composing: id => backupBusy || Boolean(backupController?.writebackBlocked) || active?.project.id === id && (!!editor?.view.composing || !!canvasSession),
       persist: persistConfig, changed: () => { version += 1; indexCache.clear(); scheduleIndex(); },
       inspiration: ensureSyncInspiration,
       receivePath: async name => mobile ? (files as import('./lib/files/android').AndroidFilePort).managedPath(name) : files.chooseFile(true),
@@ -1444,6 +1473,7 @@
         if (android) {
           const { onBackButtonPress, exit } = await import('@tauri-apps/api/app');
           const back = await onBackButtonPress(() => {
+            if (backupBusy || backupController?.writebackBlocked) return;
             if (canvasSession) { void canvasPanel?.close(); return; }
             if (syncOpen) { syncOpen = false; return; }
             if (dialog) { dialog = null; return; }
@@ -1452,6 +1482,7 @@
             void (async () => {
               captureUI();
               const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
+              if (backupController?.writebackBlocked) return;
               if (saved.every(Boolean) && await persistConfig()) await exit(0);
               else notify($t('仍有正文或配置未保存，请处理保存失败后关闭。'));
             })();
@@ -1471,17 +1502,18 @@
           else unlistenRestore = restored;
           unlistenClose = await getCurrentWindow().onCloseRequested(async event => {
             event.preventDefault();
-            if (updateInstalling || canvasClosing) return;
+            if (updateInstalling || canvasClosing || backupBusy || backupController?.writebackBlocked) return;
             canvasClosing = true;
             try {
               await tick();
               if (canvasPanel && !await canvasPanel.flush()) return;
+              if (backupController?.writebackBlocked) return;
               captureUI();
               await captureWindowPlacement();
               const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
               const configured = await persistConfig();
-              // 安装已接管退出时，旧关闭请求不能销毁窗口。
-              if (updateInstalling) return;
+              // 安装或恢复接管生命周期时，旧关闭请求不能销毁窗口。
+              if (updateInstalling || backupController?.writebackBlocked) return;
               if (saved.every(Boolean) && configured) await getCurrentWindow().destroy();
               else notify($t("仍有正文或配置未保存，请处理保存失败后关闭。"));
             } finally { canvasClosing = false; }
@@ -1512,8 +1544,15 @@
       }
     };
     void initialize();
-    const beforeUnload = () => { void (async () => { if (canvasPanel && !await canvasPanel.flush()) return; captureUI(); void persistConfig(); for (const session of sessions.values()) void session.saver.flush(); })(); };
-    const focus = () => { for (const session of sessions.values()) void session.saver.checkExternal(); };
+    const beforeUnload = () => {
+      if (backupBusy || backupController?.writebackBlocked) return;
+      void (async () => {
+        if (canvasPanel && !await canvasPanel.flush()) return;
+        if (backupBusy || backupController?.writebackBlocked) return;
+        captureUI(); void persistConfig(); for (const session of sessions.values()) void session.saver.flush();
+      })();
+    };
+    const focus = () => { if (backupBusy || backupController?.writebackBlocked) return; for (const session of sessions.values()) void session.saver.checkExternal(); };
     const visibility = () => { if (document.hidden) beforeUnload(); };
     document.addEventListener('visibilitychange', visibility);
     const viewport = () => { if (mobile) document.documentElement.style.setProperty('--mobile-height', `${window.visualViewport?.height ?? window.innerHeight}px`); };
@@ -1534,7 +1573,7 @@
 <svelte:window onkeydown={keydown} onpointerdowncapture={event => { dismissDialog(event); dismissPopovers(event); }} onmousedowncapture={suppressDismissFocus} onclick={dismissPopovers} />
 
 <input class="canvas-bundle-input" type="file" accept=".zip,application/zip" bind:this={bundleInput} onchange={importCanvasBundle} tabindex="-1" aria-hidden="true"/>
-<div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={mobile} inert={updateInstalling || canvasClosing || cardTransitioning || projectActionBusy || syncOpen || !!canvasSession}>
+<div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={mobile} inert={updateInstalling || canvasClosing || cardTransitioning || projectActionBusy || backupBusy || syncOpen || !!canvasSession}>
 
   {#if mobile && sidebar}<button class="drawer-scrim" aria-label="关闭项目导航" onclick={() => sidebar = false}></button>{/if}
   {#if sidebar && !cardMode}
@@ -1729,12 +1768,12 @@
   </div>
 {/if}
 
-{#if toast}<div class="toast" role="status" inert={updateInstalling || projectActionBusy}><span>{toast}</span>{#if toastUndo}<button onclick={() => { if (!updateInstalling && !projectActionBusy) { editor?.undo(); toast = ''; } }}>{$t("撤销")}</button>{/if}<button aria-label={$t("关闭提示")} onclick={() => toast = ''}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>{/if}
+{#if toast}<div class="toast" role="status" inert={updateInstalling || projectActionBusy || backupBusy}><span>{toast}</span>{#if toastUndo}<button onclick={() => { if (!updateInstalling && !projectActionBusy && !backupBusy) { editor?.undo(); toast = ''; } }}>{$t("撤销")}</button>{/if}<button aria-label={$t("关闭提示")} onclick={() => toast = ''}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>{/if}
 
 {#if dialog}
   <div class="modal-backdrop" role="presentation">
     <div class="modal" class:settings-modal={dialog === 'settings'} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1" use:modalFocus>
-      <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || projectActionBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+      <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || projectActionBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'project'}
         {#if mobile}<h2 id="dialog-title">{$t('新建项目')}</h2>{:else}<p class="eyebrow">{$t("项目")}</p><h2 id="dialog-title">{$t("给一份清单一个位置")}</h2><p class="muted">{$t("关联已有 Markdown，或选择位置新建文件。")}</p>{/if}
         <label>{$t("项目名称")}<input placeholder={$t("例如：工作、阅读、生活")} bind:value={projectName}/></label>
@@ -1758,7 +1797,8 @@
       {:else if dialog === 'settings'}
         <SettingsPanel bind:preferences={config.preferences} {themes} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
-          onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}/>
+          onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
+          backups={backupController} {backupBusy}/>
       {:else if dialog === 'updates'}
         <h2 id="dialog-title">{$t("应用更新")}</h2>
         <UpdatePanel supported={native} {mobile} currentVersion={packageInfo.version} status={updateStatus}
