@@ -4,6 +4,7 @@ use serde_json::json;
 use std::sync::{Arc, Barrier};
 use tempfile::TempDir;
 
+mod assets;
 mod authorization;
 mod collab;
 

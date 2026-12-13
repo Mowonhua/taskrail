@@ -1,4 +1,5 @@
 use super::{
+    assets::UploadChunk,
     backup::LocalStore,
     collab::{Presence, Pull},
     commands::decode,
@@ -55,6 +56,11 @@ pub(super) enum Rpc {
     CollabLeave {
         topic: String,
         device_id: String,
+    },
+    PutTopicAsset(UploadChunk),
+    ReadTopicAsset {
+        topic: String,
+        id: String,
     },
     CreateTopic {
         input: CreateTopic,
@@ -185,6 +191,8 @@ impl Rpc {
             Self::CollabLeave { topic, device_id } => {
                 data(access.collab_leave(&topic, &device_id)?)
             }
+            Self::PutTopicAsset(input) => data(access.put_topic_asset(input)?),
+            Self::ReadTopicAsset { topic, id } => data(access.read_topic_asset(&topic, &id)?),
             Self::CreateTopic { input } => data(access.create_topic(input)?),
             Self::SaveTopic { input } => data(access.save_topic(input)?),
             Self::UpdateTopic { input } => data(access.update_topic(input)?),

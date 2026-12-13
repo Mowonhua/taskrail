@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS topic_activity (
     version INTEGER NOT NULL
 );
 
+-- 同一目录的文件按摘要去重，只有向该主题实际上传过的图片才可被正文引用后下载。
+CREATE TABLE IF NOT EXISTS topic_asset_uploads (
+    topic_id TEXT NOT NULL REFERENCES topics(id),
+    asset_id TEXT NOT NULL,
+    PRIMARY KEY (topic_id, asset_id)
+);
+
 CREATE TABLE IF NOT EXISTS agent_grants (
     agent_id TEXT NOT NULL REFERENCES accounts(id),
     user_id TEXT NOT NULL REFERENCES accounts(id),

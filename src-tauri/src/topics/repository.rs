@@ -11,10 +11,19 @@ use std::{
 };
 
 /// 每次请求独立连接。原生调用传入受信主体，网络请求使用 session 入口。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TopicRepository {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub(super) collab: Arc<super::collab::Collaboration>,
+    pub(super) uploads: Arc<super::assets::Uploads>,
+}
+
+impl std::fmt::Debug for TopicRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopicRepository")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TopicRepository {
@@ -38,6 +47,7 @@ impl TopicRepository {
         let repo = Self {
             path,
             collab: Arc::default(),
+            uploads: Arc::default(),
         };
         let mut conn = repo.connect()?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

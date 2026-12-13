@@ -104,12 +104,6 @@ impl Default for Collaboration {
     }
 }
 
-impl std::fmt::Debug for Collaboration {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Collaboration").finish_non_exhaustive()
-    }
-}
-
 fn busy() -> TopicError {
     TopicError::new("TOPIC_LOCKED", "当前协作连接过多，请稍后重试。")
 }

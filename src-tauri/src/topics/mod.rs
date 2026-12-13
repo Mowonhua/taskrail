@@ -1,6 +1,7 @@
 mod accounts;
 mod agents;
 mod anchors;
+mod assets;
 pub(crate) mod backup;
 mod collab;
 pub(crate) mod commands;
