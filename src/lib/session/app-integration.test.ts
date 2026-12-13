@@ -2390,3 +2390,146 @@ describe('侧栏大纲目录', () => {
     await vi.waitFor(() => expect(crumbName()).toBe('灵感'));
   });
 });
+
+describe('主题全文搜索与聚合排除', () => {
+  async function openMenuFor(project: Project): Promise<void> {
+    const item = [...document.querySelectorAll<HTMLButtonElement>('.project-list button')].find(candidate => candidate.title === project.path);
+    if (!item) throw new Error(`找不到侧栏项目：${project.name}`);
+    item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }));
+    await tick();
+  }
+
+  function searchInput(): HTMLInputElement {
+    return document.querySelector<HTMLInputElement>('[aria-label="搜索所有项目"]')!;
+  }
+
+  function filterCheckbox(labelText: string): HTMLInputElement {
+    const box = [...document.querySelectorAll('.search-filters label')]
+      .find(label => label.textContent?.includes(labelText))
+      ?.querySelector<HTMLInputElement>('input');
+    if (!box) throw new Error(`找不到搜索筛选：${labelText}`);
+    return box;
+  }
+
+  it('全文搜索覆盖主题名、标题、段落、列表与待办续行，支持只搜待办并展开折叠内容', async () => {
+    const first = '# 甲项目\n\n- [ ] 起始任务\n';
+    const second = [
+      '# 研发蓝图',
+      '',
+      '## 架构章节 独有词',
+      '',
+      '段落正文 独有词',
+      '',
+      '- 普通列表项 独有词',
+      '- [ ] 折叠父待办',
+      '  折叠续行 独有词',
+      '',
+      '```canvas',
+      '{"version":1,"id":"独有词-canvas","title":"画布","elements":[],"files":{}}',
+      '```',
+      '',
+      '<!-- 独有词-comment -->',
+      '',
+    ].join('\n');
+    const folded = 'item:- [ ] 折叠父待办\n  折叠续行 独有词';
+    await start([first, second], { [secondProject.id]: { mode: 'todo', cursor: 0, scrollTop: 0, folded: [folded] } });
+
+    button(/^搜索/).click(); await tick();
+    searchInput().value = secondProject.name;
+    searchInput().dispatchEvent(new Event('input', { bubbles: true })); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.search-results')?.textContent).toContain('主题名'));
+    expect(document.querySelector('.search-results')?.textContent).toContain(secondProject.name);
+
+    searchInput().value = '独有词';
+    searchInput().dispatchEvent(new Event('input', { bubbles: true })); await tick();
+    await vi.waitFor(() => expect(document.querySelectorAll('.search-result')).toHaveLength(4));
+    const fullText = document.querySelector('.search-results')?.textContent ?? '';
+    expect(fullText).toContain('架构章节 独有词');
+    expect(fullText).toContain('段落正文 独有词');
+    expect(fullText).toContain('普通列表项 独有词');
+    expect(fullText).toContain('折叠父待办');
+    expect(fullText).not.toContain('独有词-canvas');
+    expect(fullText).not.toContain('独有词-comment');
+
+    filterCheckbox('只搜待办').click(); await tick();
+    await vi.waitFor(() => expect(document.querySelectorAll('.search-result')).toHaveLength(1));
+    expect(document.querySelector('.search-results')?.textContent).toContain('折叠父待办');
+
+    // 点击折叠任务续行命中，自动切换项目并展开折叠正文。
+    document.querySelector<HTMLButtonElement>('.search-result')!.click(); await tick();
+    await vi.waitFor(() => expect(crumbName()).toBe(secondProject.name));
+    expect(documentInput().textContent).toContain('折叠续行 独有词');
+    expect(document.querySelector('[aria-label="折叠条目"][aria-expanded="true"]')).not.toBeNull();
+  });
+
+  it('包含归档可检索并定位已归档主题和归档分区非任务备注，不改写默认活跃项目', async () => {
+    const first = '# 甲项目\n\n- [ ] 活跃待办\n\n# 归档\n<!-- taskrail:archive -->\n\n历史归档独有备注\n\n- [x] 已完成归档任务\n';
+    const archivedSecond = '# 封存蓝图\n\n旧主题独有段落\n\n- [ ] 旧主题待办\n';
+    await files.create(firstProject.path, first);
+    await files.create(secondProject.path, archivedSecond);
+    await files.saveConfig({
+      projects: [firstProject, { ...secondProject, archived: true }],
+      activeProjectId: firstProject.id,
+      preferences: { ...defaultPreferences },
+      projectViews: {},
+    });
+    await remount();
+
+    button(/^搜索/).click(); await tick();
+    searchInput().value = '旧主题独有段落';
+    searchInput().dispatchEvent(new Event('input', { bubbles: true })); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.search-results')?.textContent).toContain('没有匹配的内容'));
+
+    filterCheckbox('包含归档').click(); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.search-results')?.textContent).toContain('旧主题独有段落'));
+    expect(document.querySelector('.search-results')?.textContent).toContain('已归档');
+    document.querySelector<HTMLButtonElement>('.search-result')!.click(); await tick();
+    await vi.waitFor(() => expect(crumbName()).toBe(secondProject.name));
+    expect(documentInput().textContent).toContain('旧主题独有段落');
+    expect((await files.loadConfig())?.activeProjectId).toBe(firstProject.id);
+
+    // 归档分区内的非任务备注在预览中隐藏，定位时自动切入归档源码视图保证原文可见。
+    button(/^搜索/).click(); await tick();
+    searchInput().value = '历史归档独有备注';
+    searchInput().dispatchEvent(new Event('input', { bubbles: true })); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.search-results')?.textContent).toContain('历史归档独有备注'));
+    document.querySelector<HTMLButtonElement>('.search-result')!.click(); await tick();
+    await vi.waitFor(() => expect(crumbName()).toBe(firstProject.name));
+    await vi.waitFor(() => expect(documentInput().textContent).toContain('历史归档独有备注'));
+  });
+
+  it('按主题退出全部待办持久化为个人偏好，仅影响聚合不影响全文搜索与正常打开', async () => {
+    await start(['- [ ] 甲聚合任务\n', '- [ ] 乙独立任务\n']);
+
+    await openMenuFor(secondProject);
+    button('退出全部待办').click(); await tick();
+    await vi.waitFor(async () => expect((await files.loadConfig())?.excludedProjectIds).toEqual([secondProject.id]));
+    // 不写入共享项目元数据。
+    expect((await files.loadConfig())?.projects.find(project => project.id === secondProject.id)).toEqual(secondProject);
+
+    // 全部待办排除乙项目，仅显示甲项目。
+    button(/全部待办/).click(); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.aggregate')?.textContent).toContain('甲聚合任务'));
+    expect(document.querySelector('.aggregate')?.textContent).not.toContain('乙独立任务');
+
+    // 退出聚合不影响全文搜索与点击定位。
+    button(/^搜索/).click(); await tick();
+    searchInput().value = '乙独立任务';
+    searchInput().dispatchEvent(new Event('input', { bubbles: true })); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.search-results')?.textContent).toContain('乙独立任务'));
+    document.querySelector<HTMLButtonElement>('.search-result')!.click(); await tick();
+    await vi.waitFor(() => expect(crumbName()).toBe(secondProject.name));
+    expect(documentInput().textContent).toContain('乙独立任务');
+
+    // 重启后偏好保持生效，可在菜单恢复加入全部待办。
+    await remount();
+    button(/全部待办/).click(); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.aggregate')?.textContent).toContain('甲聚合任务'));
+    expect(document.querySelector('.aggregate')?.textContent).not.toContain('乙独立任务');
+
+    await openMenuFor(secondProject);
+    button('加入全部待办').click(); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.aggregate')?.textContent).toContain('乙独立任务'));
+    await vi.waitFor(async () => expect((await files.loadConfig())?.excludedProjectIds).toBeUndefined());
+  });
+});

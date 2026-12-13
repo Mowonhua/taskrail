@@ -29,9 +29,9 @@
   import type { AppConfig, FilePort, FileSnapshot, Project, ProjectView, RecoveryDraft, ViewMode } from './lib/contracts';
   import { SaveCoordinator } from './lib/session/save-coordinator';
   import { errorMessage } from './lib/errors';
-  import type { ProjectSession, TaskResult } from './lib/session/types';
-  import { getHiddenRanges, parseDocument, searchTasks, taskIsArchived } from './lib/markdown';
-  import type { DocumentModel, ListItem } from './lib/markdown';
+  import type { ProjectSession, SearchResult, TaskResult } from './lib/session/types';
+  import { getHiddenRanges, parseDocument, searchDocument, searchTasks, taskIsArchived } from './lib/markdown';
+  import type { DocumentModel, DocumentPartition, DocumentSearchResult, ListItem } from './lib/markdown';
   import { countWords } from './lib/word-count';
   import { activeOutlineFrom, outlineEntries } from './lib/markdown/outline';
   import { documentPathKey, resolveDocumentResource } from './lib/resource-paths';
@@ -167,8 +167,9 @@
   let projectDropTarget = $state<{ id: string; after: boolean } | null>(null);
   let query = $state('');
   let searchOpen = $state(false);
+  let tasksOnly = $state(false);
   let includeArchived = $state(false);
-  let results = $state<TaskResult[]>([]);
+  let results = $state<SearchResult[]>([]);
   let resultLimit = $state(100);
   // 每条聚合结果保留生成它的语法快照，异步刷新时标题与引用定义不会跨版本混用。
   type AggregateResult = TaskResult & {
@@ -217,6 +218,8 @@
   let recovery = $state<{ project: Project; disk: FileSnapshot; text: string } | null>(null);
   const availableProjects = $derived(config.projects.filter(project => !project.archived));
   const archivedProjects = $derived(config.projects.filter(project => project.archived));
+  const excludedProjectIds = $derived(new Set(config.excludedProjectIds ?? []));
+  const aggregatedProjects = $derived(availableProjects.filter(project => !excludedProjectIds.has(project.id)));
   const visibleProjects = $derived(availableProjects.filter(project => project.name.toLocaleLowerCase().includes(projectFilter.toLocaleLowerCase())));
   const mode = $derived.by(() => { void version; return active?.ui.mode ?? 'todo'; });
   const previewMode = $derived.by(() => { void version; return mode === 'source' ? active?.ui.sourceView ?? 'todo' : mode; });
@@ -298,7 +301,7 @@
     document.documentElement.style.setProperty('--paragraph-indent', `${p.paragraphIndent}em`);
     if (ready) scheduleConfig();
   });
-  $effect(() => { void query; void includeArchived; if (ready && (searchOpen || screen === 'all')) scheduleIndex(); });
+  $effect(() => { void query; void includeArchived; void tasksOnly; if (ready && (searchOpen || screen === 'all')) scheduleIndex(); });
   $effect(() => {
     if (!configReady) return;
     document.documentElement.dataset.canvasPreview = config.preferences.canvasPreview ?? 'compact';
@@ -548,13 +551,25 @@
     return config.projectViews[project.id] ?? { mode: 'todo', cursor: 0, scrollTop: 0, folded: [] };
   }
 
+  /** 归档分区内的非任务备注在预览中隐藏，定位到该类内容时切到归档源码视图以保证原文可见。 */
+  function resolveLocationUI(session: ProjectSession, targetMode?: ViewMode, position?: number): ProjectView {
+    if (!targetMode) return session.ui;
+    if (targetMode === 'archive' && position !== undefined) {
+      const hidden = getHiddenRanges(getDocumentModel(session.state), 'archive');
+      if (hidden.some(range => position >= range.from && position < range.to)) {
+        return { ...session.ui, mode: 'source', sourceView: 'archive' };
+      }
+    }
+    return { ...session.ui, mode: targetMode };
+  }
+
   /**
    * 异步读文件使用代次检查，快速切换时较早的读取不能抢回当前项目。
    * 归档整理必须在当前会话与保存器就绪后执行；查询坐标属于整理前快照，须先定位再让事务映射选区。
    */
-  async function openProject(project: Project, position?: number, targetMode?: ViewMode): Promise<void> {
+  async function openProject(project: Project, position?: number, targetMode?: ViewMode, options?: { allowArchived?: boolean }): Promise<void> {
     if (mobile) sidebar = false;
-    if (project.archived || projectActionBusy) return;
+    if ((project.archived && !options?.allowArchived) || projectActionBusy) return;
     const generation = ++openGeneration;
     captureUI(); screen = 'project'; missing = null; fatal = ''; menuOpen = false; toast = '';
     try {
@@ -565,11 +580,15 @@
         if (!session) return;
       }
       if (generation !== openGeneration) { switching = false; return; }
-      switching = true; active = session; config.activeProjectId = project.id;
-      // 打开任何项目都结束“上次停留在灵感簿”的恢复标记。
-      if (config.inspiration) config.inspiration = { ...config.inspiration, active: false };
+      switching = true; active = session;
+      // 通过含归档搜索定位已归档项目时，不覆盖下次启动恢复的默认活跃项目。
+      if (!project.archived) {
+        config.activeProjectId = project.id;
+        // 打开任何项目都结束“上次停留在灵感簿”的恢复标记。
+        if (config.inspiration) config.inspiration = { ...config.inspiration, active: false };
+      }
       resourceDocumentPath = project.path;
-      editor!.restoreState(session.state, targetMode ? { ...session.ui, mode: targetMode } : session.ui); switching = false;
+      editor!.restoreState(session.state, resolveLocationUI(session, targetMode, position)); switching = false;
       version += 1; scheduleConfig();
       if (position !== undefined) { searchOpen = false; await tick(); editor!.focusAt(position); }
       // 手机端切换项目不主动聚焦编辑器：软键盘会在切换瞬间弹出，遮住刚打开的正文。
@@ -618,7 +637,7 @@
       switching = true; active = session;
       config.inspiration = { ...(config.inspiration ?? { path: session.project.path }), active: true };
       resourceDocumentPath = session.project.path;
-      editor!.restoreState(session.state, targetMode ? { ...session.ui, mode: targetMode } : session.ui); switching = false;
+      editor!.restoreState(session.state, resolveLocationUI(session, targetMode, position)); switching = false;
       version += 1; scheduleConfig();
       // 新建文件时光标落到标题后的末尾，点开即可输入。
       const cursor = position ?? (firstCreate ? session.state.doc.length : undefined);
@@ -788,19 +807,70 @@
     if (previous?.text === text) return previous.model;
     const model = parseDocument(text); indexCache.set(projectId, { text, model }); return model;
   }
+  function toSearchResult(projectId: string, projectName: string, hit: DocumentSearchResult, topicArchived: boolean): SearchResult {
+    const snippet = (hit.kind === 'task' || hit.kind === 'list') && hit.excerpt !== hit.title ? hit.excerpt : '';
+    return {
+      projectId,
+      projectName,
+      kind: hit.kind,
+      from: hit.from,
+      title: hit.title,
+      snippet,
+      section: hit.heading,
+      partition: hit.partition,
+      checked: Boolean(hit.checked),
+      topicArchived,
+    };
+  }
+  function searchKindLabel(result: SearchResult): string {
+    if (result.kind === 'task') return result.checked ? $t("已完成") : $t("待办");
+    if (result.kind === 'topic') return $t("主题名");
+    if (result.kind === 'heading') return $t("标题");
+    if (result.kind === 'list') return $t("列表");
+    return $t("段落");
+  }
+  /** 切换项目是否参与全部待办聚合；仅保存为本机个人偏好，不影响全文搜索与同步元数据。 */
+  function toggleProjectAggregation(project: Project): void {
+    const next = new Set(config.excludedProjectIds ?? []);
+    const excluded = next.has(project.id);
+    if (excluded) next.delete(project.id);
+    else next.add(project.id);
+    config.excludedProjectIds = next.size ? [...next] : undefined;
+    projectMenu = null;
+    menuOpen = false;
+    scheduleConfig();
+    if (screen === 'all') {
+      if (!excluded) aggregateResults = aggregateResults.filter(item => item.projectId !== project.id);
+      void updateIndex();
+    }
+  }
   async function updateIndex(): Promise<void> {
-    const generation = ++indexGeneration; indexing = true;
-    const found: TaskResult[] = [];
+    const generation = ++indexGeneration;
+    const runSearch = searchOpen && query.trim().length > 0;
+    const runAggregate = screen === 'all';
+    if (!runSearch && !runAggregate) {
+      if (searchOpen && !query.trim()) { results = []; resultLimit = 100; }
+      indexing = false;
+      return;
+    }
+    indexing = true;
+    const found: SearchResult[] = [];
     const allFound: AggregateResult[] = [];
-    for (const project of availableProjects) {
+    const candidates = runSearch && includeArchived ? config.projects : availableProjects;
+    for (const project of candidates) {
       if (generation !== indexGeneration) return;
+      const needsSearch = runSearch && (includeArchived || !project.archived);
+      const needsAggregate = runAggregate && !project.archived && !excludedProjectIds.has(project.id);
+      if (!needsSearch && !needsAggregate) continue;
       try {
         const text = sessions.get(project.id)?.state.doc.toString() ?? (await files.read(project.path)).text;
         const model = modelForProject(project.id, text);
-        for (const result of searchTasks(model, query, searchOpen && includeArchived)) {
-          found.push({ projectId: project.id, projectName: project.name, from: result.from, title: result.title, section: result.heading, checked: result.archived });
+        if (needsSearch) {
+          for (const hit of searchDocument(model, query, { topicName: project.name, tasksOnly, includeArchived, topicArchived: Boolean(project.archived) })) {
+            found.push(toSearchResult(project.id, project.name, hit, Boolean(project.archived)));
+          }
         }
-        if (screen === 'all') {
+        if (needsAggregate) {
           // 一级标题（含文档标题与系统归档）不进入全部待办分组，只重置二级标题的作用域；
           // 二级至六级标题按原文位置维护祖先链，任务携带整条链供聚合视图分级显示，同名章节靠位置区分。
           const chain: DocumentModel['headings'] = [];
@@ -818,27 +888,34 @@
       // 每个项目之间让出事件循环，索引不同时创建多个编辑器。
       await new Promise(resolve => setTimeout(resolve, 0));
     }
-    // 灵感簿任务参与全局搜索，但不进入全部待办聚合；文件缺失由打开流程提供重建与重新定位。
-    if (config.inspiration) {
+    // 灵感簿参与全局全文搜索，但不进入全部待办聚合；文件缺失由打开流程提供重建与重新定位。
+    if (runSearch && config.inspiration) {
       if (generation !== indexGeneration) return;
       try {
         const text = sessions.get(INSPIRATION_ID)?.state.doc.toString() ?? (await files.read(config.inspiration.path)).text;
         const model = modelForProject(INSPIRATION_ID, text);
-        for (const result of searchTasks(model, query, searchOpen && includeArchived)) {
-          found.push({ projectId: INSPIRATION_ID, projectName: $t("灵感"), from: result.from, title: result.title, section: result.heading, checked: result.archived });
+        const inspirationName = $t("灵感");
+        for (const hit of searchDocument(model, query, { topicName: inspirationName, tasksOnly, includeArchived, topicArchived: false })) {
+          found.push(toSearchResult(INSPIRATION_ID, inspirationName, hit, false));
         }
       } catch { /* 缺失的灵感簿文件不阻塞其他项目的查询。 */ }
     }
-    if (generation === indexGeneration) { results = found; resultLimit = 100; aggregateResults = allFound; indexing = false; }
+    if (generation === indexGeneration) {
+      if (runSearch) { results = found; resultLimit = 100; }
+      else if (searchOpen && !query.trim()) { results = []; resultLimit = 100; }
+      if (runAggregate) aggregateResults = allFound;
+      indexing = false;
+    }
   }
-  async function locate(result: TaskResult): Promise<void> {
+  async function locate(result: SearchResult | TaskResult): Promise<void> {
+    const partition: DocumentPartition = 'partition' in result ? result.partition : (result.checked ? 'archive' : 'todo');
     if (result.projectId === INSPIRATION_ID) {
-      await openInspiration(result.from, result.checked ? 'archive' : 'todo');
+      await openInspiration(result.from, partition);
       return;
     }
     const project = config.projects.find(item => item.id === result.projectId);
     if (project) {
-      await openProject(project, result.from, result.checked ? 'archive' : 'todo');
+      await openProject(project, result.from, partition, { allowArchived: 'topicArchived' in result ? result.topicArchived : false });
     }
   }
 
@@ -954,6 +1031,10 @@
       else {
         config.projects = config.projects.filter(item => item.id !== project.id);
         delete config.projectViews[project.id];
+        if (config.excludedProjectIds?.includes(project.id)) {
+          const remaining = config.excludedProjectIds.filter(id => id !== project.id);
+          config.excludedProjectIds = remaining.length ? remaining : undefined;
+        }
       }
       const replaceActive = active?.project.id === project.id;
       if (replaceActive) {
@@ -992,7 +1073,7 @@
     event.preventDefault();
     if (projectActionBusy) return;
     const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    projectMenu = { project, x: Math.max(8, Math.min(event.clientX || bounds.left, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY || bounds.bottom, window.innerHeight - 150)) };
+    projectMenu = { project, x: Math.max(8, Math.min(event.clientX || bounds.left, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY || bounds.bottom, window.innerHeight - 190)) };
     menuOpen = false;
     void tick().then(() => document.querySelector<HTMLElement>('[data-project-menu] button')?.focus());
   }
@@ -1517,7 +1598,7 @@
         <button role="menuitem" onclick={save}>{$t("保存")} <kbd>Ctrl S</kbd></button>
         <button role="menuitem" onclick={() => { editor?.insertTask(); menuOpen = false; }}>{$t("新增任务")} <kbd>Ctrl N</kbd></button>
         <button role="menuitem" disabled={mode !== 'todo'} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
-        <hr/>{#if active.project.id !== INSPIRATION_ID}<button role="menuitem" onclick={() => openDialog('rename')}>{$t("重命名项目")}</button><button role="menuitem" onclick={() => { if (active) openIconPicker(active.project); }}>{$t("设置项目图标")}</button>{/if}
+        <hr/>{#if active.project.id !== INSPIRATION_ID}<button role="menuitem" onclick={() => openDialog('rename')}>{$t("重命名项目")}</button><button role="menuitem" onclick={() => { if (active) openIconPicker(active.project); }}>{$t("设置项目图标")}</button>{#if !active.project.archived}<button role="menuitem" onclick={() => { if (active) toggleProjectAggregation(active.project); }}>{$t(excludedProjectIds.has(active.project.id) ? "加入全部待办" : "退出全部待办")}</button>{/if}{/if}
         <button role="menuitem" onclick={() => exportMarkdown()}>{$t("另存 Markdown 副本")}</button>
         <button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>
         {#if active.project.id !== INSPIRATION_ID}<button role="menuitem" onclick={() => openDialog('remove')}>{$t(mobile ? '删除项目' : '移除项目关联')}</button>{/if}
@@ -1529,8 +1610,10 @@
     {#if searchOpen}
       <section class="search-panel" data-global-search aria-label={$t("跨项目搜索")}>
         <div class="search-row"><input id="global-search" aria-label={$t("搜索所有项目")} placeholder={$t("搜索任务和正文…")} bind:value={query} /><button class="icon-button" aria-label={$t("关闭搜索")} onclick={() => searchOpen = false}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
-        <label class="check-label"><input type="checkbox" bind:checked={includeArchived}/> {$t("包含归档")}</label>
-        <div class="search-results">{#each results.slice(0, resultLimit) as result}<button class="search-result" onclick={() => locate(result)}><span>{result.checked ? $t("已完成") : $t("待办")} · {result.title}</span><small>{result.projectName}{result.section ? ` / ${result.section}` : ''}</small></button>{:else}<p class="muted">{indexing ? $t("正在搜索…") : $t("没有匹配的任务")}</p>{/each}{#if resultLimit < results.length}<button class="load-more" onclick={() => resultLimit += 100}>{$t('显示更多（还有 {count} 条）', { count: results.length - resultLimit })}</button>{/if}</div>
+        <div class="search-filters"><label class="check-label"><input type="checkbox" bind:checked={tasksOnly}/> {$t("只搜待办")}</label><label class="check-label"><input type="checkbox" bind:checked={includeArchived}/> {$t("包含归档")}</label></div>
+        {#if query.trim()}
+          <div class="search-results">{#each results.slice(0, resultLimit) as result}<button class="search-result" onclick={() => locate(result)}><span class="search-result-head"><span class="search-kind">{searchKindLabel(result)}</span><span class="search-title">{result.title}</span></span>{#if result.snippet}<span class="search-excerpt">{result.snippet}</span>{/if}<small class="search-meta"><span>{result.projectName}</span>{#if result.section}<span>{result.section}</span>{/if}{#if result.topicArchived || result.partition === 'archive'}<span>{$t("已归档")}</span>{/if}</small></button>{:else}<p class="muted">{indexing ? $t("正在搜索…") : $t(tasksOnly ? "没有匹配的任务" : "没有匹配的内容")}</p>{/each}{#if resultLimit < results.length}<button class="load-more" onclick={() => resultLimit += 100}>{$t('显示更多（还有 {count} 条）', { count: results.length - resultLimit })}</button>{/if}</div>
+        {/if}
       </section>
     {/if}
 
@@ -1551,7 +1634,7 @@
     {/if}
     {#if screen === 'all'}
       <section class="aggregate"><p class="eyebrow">{$t("工作空间")}</p><h1>{$t("全部待办")}<span>{aggregateResults.length}</span></h1>
-        {#each availableProjects as project}
+        {#each aggregatedProjects as project}
           {@const projectResults = aggregateResults.filter(result => result.projectId === project.id)}
           {@const limit = aggregateLimits[project.id] ?? 100}
           {@const visibleResults = projectResults.slice(0, limit)}
@@ -1622,6 +1705,7 @@
       if (event.key === 'Tab') projectMenu = null;
     }}>
     <button role="menuitem" onclick={() => { const target = projectMenu?.project; if (target) openIconPicker(target); }}>{$t("设置项目图标")}</button>
+    <button role="menuitem" onclick={() => { const target = projectMenu?.project; if (target) toggleProjectAggregation(target); }}>{$t(excludedProjectIds.has(projectMenu.project.id) ? "加入全部待办" : "退出全部待办")}</button>
     <button role="menuitem" onclick={() => { if (projectMenu) void retireProject(projectMenu.project, true); }}>{$t("归档项目")}</button>
     <button role="menuitem" onclick={() => { const target = projectMenu?.project; openDialog('remove'); removeTarget = target ?? null; }}>{$t("删除项目")}</button>
   </div>

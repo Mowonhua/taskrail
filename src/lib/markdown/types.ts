@@ -46,3 +46,34 @@ export interface HiddenRange { from: number; to: number; parentFrom: number | nu
  * 约束条件：标题与摘要从原文截取，不改写 Markdown。
  */
 export interface TaskSearchResult { item: ListItem; from: number; to: number; title: string; excerpt: string; heading: string; archived: boolean; depth: number; ancestorTos: number[] }
+/** 结构职责：标识全文搜索命中的原文分区，决定跳转打开的文档视图。 */
+export type DocumentPartition = 'todo' | 'archive';
+/** 结构职责：标识全文搜索命中的语义类别。 */
+export type DocumentSearchKind = 'topic' | 'heading' | 'task' | 'list' | 'text';
+/** 结构职责：控制单篇文档全文检索的范围与归档筛选。 */
+export interface DocumentSearchOptions {
+  /** 主题名称；非空且未限定只搜待办时参与匹配，定位到文档起点。 */
+  topicName?: string;
+  /** 为 true 时仅检索待办条目。 */
+  tasksOnly?: boolean;
+  /** 为 true 时包含文档内归档分区、已完成根任务以及已归档主题。 */
+  includeArchived?: boolean;
+  /** 所属主题是否已归档；未开启 includeArchived 时整篇跳过。 */
+  topicArchived?: boolean;
+}
+/**
+ * 结构职责：提供可定位原文并区分内容类型的全文搜索命中。
+ * 字段说明：from/to 为原始 Markdown 的 UTF-16 坐标；partition 表示原文所在分区，
+ * archived 表示命中因归档内容或已归档主题属于归档筛选范围；checked 仅任务命中携带。
+ */
+export interface DocumentSearchResult {
+  kind: DocumentSearchKind;
+  from: number;
+  to: number;
+  title: string;
+  excerpt: string;
+  heading: string;
+  partition: DocumentPartition;
+  archived: boolean;
+  checked?: boolean;
+}

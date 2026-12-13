@@ -4,6 +4,7 @@
  */
 import type { EditorState } from '@codemirror/state';
 import type { Project, ProjectView } from '../contracts';
+import type { DocumentPartition, DocumentSearchKind } from '../markdown';
 import type { SaveCoordinator, SaveStatus } from './save-coordinator';
 
 /** 结构职责：保留项目的唯一编辑状态；挂载后 state 与 EditorView 当前状态同步。 */
@@ -19,3 +20,16 @@ export interface ProjectSession {
 }
 /** 结构职责：表示只读搜索投影；from 仅作为定位锚点，不允许直接修改搜索副本。 */
 export interface TaskResult { projectId: string; projectName: string; from: number; title: string; section: string; checked: boolean }
+/** 结构职责：表示跨文档全文搜索命中；partition 指示原文所在分区，topicArchived 指示所属主题已归档。 */
+export interface SearchResult {
+  projectId: string;
+  projectName: string;
+  kind: DocumentSearchKind;
+  from: number;
+  title: string;
+  snippet: string;
+  section: string;
+  partition: DocumentPartition;
+  checked: boolean;
+  topicArchived: boolean;
+}
