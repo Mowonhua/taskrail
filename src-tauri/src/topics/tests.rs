@@ -4,6 +4,7 @@ use serde_json::json;
 use std::sync::{Arc, Barrier};
 use tempfile::TempDir;
 
+mod assignments;
 mod authorization;
 
 const TOPIC: &str = "8473139f-c3a4-4246-9aac-4202c4365368";

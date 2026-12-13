@@ -4,9 +4,12 @@ mod anchors;
 pub(crate) mod backup;
 pub(crate) mod client;
 pub(crate) mod commands;
+mod comments;
+mod delegation;
 mod members;
 mod repository;
 mod rpc;
+mod scope;
 pub mod server;
 #[cfg(test)]
 mod tests;

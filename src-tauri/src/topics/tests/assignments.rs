@@ -1,0 +1,620 @@
+use super::*;
+use crate::topics::rpc::Rpc;
+use serde_json::Value;
+use uuid::Uuid;
+
+const LEAF: &str = "dab837fb-7ba3-4481-a54d-3182b6058c7e";
+const SIBLING: &str = "cf2549f8-7fbd-4c97-9872-7ab23f6fb67b";
+const LOCAL: &str = "";
+
+fn tree() -> CreateTopic {
+    serde_json::from_value(
+        json!({"id":TOPIC,"name":"树","text":"- [ ] P\n  - [ ] A\n  - [ ] B\n- [ ] C",
+        "anchors":[{"id":FIRST,"from":0,"marker":2,"to":27},
+                   {"id":LEAF,"from":10,"marker":12,"to":17,"parentId":FIRST},
+                   {"id":SIBLING,"from":20,"marker":22,"to":27,"parentId":FIRST},
+                   {"id":SECOND,"from":28,"marker":30,"to":35}]}),
+    )
+    .unwrap()
+}
+
+fn rpc(repo: &TopicRepository, token: &str, action: &str, params: Value) -> Result<Value> {
+    let access = if token == LOCAL {
+        repo.local()
+    } else {
+        repo.session(token)
+    };
+    Rpc::parse(json!({"action":action,"params":params}))?.execute(repo, access)
+}
+
+fn call(repo: &TopicRepository, token: &str, action: &str, params: Value) -> Value {
+    rpc(repo, token, action, params).unwrap_or_else(|e| panic!("{action} failed: {e:?}"))
+}
+
+fn new_agent(repo: &TopicRepository, name: &str) -> SignedIn {
+    repo.local().create_agent(name, None).unwrap()
+}
+
+fn delegate(repo: &TopicRepository, task: &str, agent: &SignedIn) -> Value {
+    let rev = repo.local().read_topic(TOPIC).unwrap().summary.revision;
+    call(
+        repo,
+        LOCAL,
+        "delegate",
+        json!({"topic":TOPIC,"task":task,"agent":agent.profile.id,"expectedRevision":rev}),
+    )["id"]
+        .clone()
+}
+
+fn post(repo: &TopicRepository, task: &str, body: &str) -> Value {
+    call(
+        repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":task,"body":body}),
+    )
+}
+
+fn inbox(repo: &TopicRepository, token: &str) -> Value {
+    call(repo, token, "inbox", json!({}))
+}
+
+fn save_tree(input: CreateTopic, rev: u64) -> SaveTopic {
+    SaveTopic {
+        id: TOPIC.to_owned(),
+        text: input.text,
+        anchors: input.anchors,
+        expected_revision: rev,
+        operation_id: Uuid::new_v4().to_string(),
+    }
+}
+
+#[test]
+fn latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "执行");
+    let token = &agent.session.token;
+    let id = delegate(&repo, LEAF, &agent);
+    let overlap = json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id,"expectedRevision":1});
+    assert_eq!(
+        rpc(&repo, LOCAL, "delegate", overlap).unwrap_err().code,
+        "TASK_LOCKED"
+    );
+    let sibling = delegate(&repo, SIBLING, &agent);
+    let mut input = save_tree(tree(), 1);
+    input.text = input.text.replace('A', "新");
+    repo.local().save_topic(input).unwrap();
+    let claimed = call(&repo, token, "claim", json!({"id":id}));
+    assert_eq!(claimed["text"], "- [ ] 新");
+    assert_eq!(claimed["tasks"], json!([LEAF]));
+    assert!(rpc(&repo, token, "read_topic", json!({"id":TOPIC})).is_err());
+    let check = |input: SaveTopic| {
+        anchors::validate(&input.text, &input.anchors).unwrap();
+        assert_eq!(
+            repo.local().save_topic(input).unwrap_err().code,
+            "TASK_LOCKED"
+        );
+    };
+    check(save_tree(tree(), 2));
+    let mut input = save_tree(tree(), 2);
+    input.text = input.text.replace('A', "新");
+    let mut toggled = input.clone();
+    toggled.text = toggled.text.replacen("[ ]", "[x]", 1);
+    check(toggled);
+    let mut reparented = input.clone();
+    reparented.anchors[0].id = OP.into();
+    for i in [1, 2] {
+        reparented.anchors[i].parent_id = Some(OP.into());
+    }
+    check(reparented);
+    let mut moved = input.clone();
+    moved.text = "- [ ] C\n- [ ] P\n  - [ ] 新\n  - [ ] B".into();
+    moved.anchors.rotate_right(1);
+    for (i, t) in moved.anchors.iter_mut().enumerate() {
+        let shift = if i == 0 { -28 } else { 8 };
+        t.from = t.from.checked_add_signed(shift).unwrap();
+        t.to = t.to.checked_add_signed(shift).unwrap();
+        t.marker = t.marker.checked_add_signed(shift).unwrap();
+    }
+    check(moved);
+    let mut indent = input.clone();
+    indent.text = indent.text.replace("  - [ ] 新", "   - [ ] 新");
+    indent.anchors[0].to += 1;
+    indent.anchors[1].marker += 1;
+    indent.anchors[1].to += 1;
+    for t in &mut indent.anchors[2..] {
+        t.from += 1;
+        t.marker += 1;
+        t.to += 1;
+    }
+    check(indent);
+    input.text = input.text.replace('B', "改");
+    repo.local().save_topic(input).unwrap();
+    assert_eq!(
+        call(&repo, token, "claim", json!({"id":sibling}))["text"],
+        "- [ ] 改"
+    );
+    assert!(repo.local().delete_topic(TOPIC, 3).is_err());
+    assert!(repo.local().update_topic(archive(3)).is_err());
+}
+
+#[test]
+fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "小墨");
+    let other = new_agent(&repo, "旁观");
+    let token = &agent.session.token;
+    let root = post(&repo, LEAF, "旧楼");
+    post(&repo, LEAF, "其他楼");
+    let args = json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id,"expectedRevision":1,
+        "context":[{"from":28,"to":35}],"includeHistory":false});
+    let id = call(&repo, LOCAL, "delegate", args)["id"].clone();
+    let mut change = save_tree(tree(), 1);
+    change.text = change.text.replace('C', "变");
+    repo.local().save_topic(change).unwrap();
+    assert_eq!(inbox(&repo, token)[0]["kind"], "pending");
+    let claim = call(&repo, token, "claim", json!({"id":id}));
+    assert_eq!(claim["context"], json!(["- [ ] C"]));
+    assert_eq!(claim["comments"], json!([]));
+    let target = json!({"topic":TOPIC,"task":LEAF});
+    assert_eq!(call(&repo, token, "comments", target.clone()), json!([]));
+    post(&repo, LEAF, "@小墨");
+    call(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":LEAF,"body":"只讨论","mentions":[other.profile.id],"replyTo":root["id"]}),
+    );
+    assert_eq!(inbox(&repo, token), json!([]));
+    assert_eq!(inbox(&repo, &other.session.token), json!([]));
+    let mention = call(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":LEAF,"body":"请看","mentions":[agent.profile.id,agent.profile.id],"replyTo":root["id"]}),
+    );
+    call(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":LEAF,"body":"稍后","replyTo":root["id"]}),
+    );
+    let events = inbox(&repo, token);
+    assert_eq!(events.as_array().unwrap().len(), 1);
+    let floor = events[0]["comments"].as_array().unwrap();
+    assert_eq!(
+        floor
+            .iter()
+            .map(|c| c["body"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["旧楼", "只讨论", "请看"]
+    );
+    assert_eq!(
+        call(&repo, token, "comments", target.clone()),
+        events[0]["comments"]
+    );
+    call(&repo, token, "ack", json!({"through":events[0]["id"]}));
+    let answer = call(
+        &repo,
+        token,
+        "post_comment",
+        json!({"topic":TOPIC,"task":LEAF,"body":"问","replyTo":mention["id"],
+        "assignmentId":id,"fence":1,"mentions":[LOCAL_ACTOR]}),
+    );
+    assert_eq!(answer["rootId"], root["id"]);
+    assert_eq!(inbox(&repo, LOCAL).as_array().unwrap().len(), 1);
+    for mentions in [json!([]), json!([agent.profile.id])] {
+        call(
+            &repo,
+            LOCAL,
+            "post_comment",
+            json!({"topic":TOPIC,"task":LEAF,"body":"答","replyTo":answer["id"],"mentions":mentions}),
+        );
+    }
+    let repo = open(&dir);
+    let first = call(&repo, token, "inbox", json!({"limit":1}));
+    assert_eq!(first[0]["kind"], "reply");
+    assert_eq!(first[0]["comments"].as_array().unwrap().len(), 1);
+    let next = call(&repo, token, "inbox", json!({"after":first[0]["id"]}));
+    assert_eq!(next.as_array().unwrap().len(), 1);
+    assert_eq!(next[0]["kind"], "mention");
+    assert_eq!(next[0]["comments"].as_array().unwrap().len(), 7);
+    assert!(rpc(
+        &repo,
+        token,
+        "comments",
+        json!({"topic":TOPIC,"task":SECOND})
+    )
+    .is_err());
+    assert!(rpc(
+        &repo,
+        token,
+        "post_comment",
+        json!({"topic":TOPIC,"task":LEAF,"body":"无租约"})
+    )
+    .is_err());
+    assert!(rpc(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":SECOND,"body":"跨任务","replyTo":answer["id"]})
+    )
+    .is_err());
+    call(&repo, LOCAL, "restore_todo", json!({"id":id}));
+    assert_eq!(inbox(&repo, token), json!([]));
+    assert!(rpc(&repo, token, "comments", target).is_err());
+    assert_eq!(
+        call(&repo, LOCAL, "task_activity", json!({"topic":TOPIC}))[1]["commentCount"],
+        9
+    );
+}
+
+#[test]
+fn review_is_explicit_and_only_the_delegator_owner_or_reviewer_can_accept() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "执行");
+    let reviewer = new_agent(&repo, "验收");
+    let editor = member(&repo, TopicRole::Editor);
+    let token = &agent.session.token;
+    let review = &reviewer.session.token;
+    let args = json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id,"reviewer":reviewer.profile.id,"expectedRevision":1});
+    let mut invalid = args.clone();
+    invalid["autoComplete"] = json!(true);
+    assert!(rpc(&repo, LOCAL, "delegate", invalid).is_err());
+    let mut invalid = args.clone();
+    invalid["reviewer"] = json!(agent.profile.id);
+    assert!(rpc(&repo, LOCAL, "delegate", invalid).is_err());
+    let historical = post(&repo, LEAF, "历史");
+    let id = call(&repo, LOCAL, "delegate", args)["id"].clone();
+    let key = json!({"id":id});
+    let claim = call(&repo, token, "claim", key.clone());
+    assert_eq!(claim["comments"][0]["id"], historical["id"]);
+    assert!(rpc(&repo, LOCAL, "accept", key.clone()).is_err());
+    assert!(rpc(&repo, review, "assignment", key.clone()).is_err());
+    let mut delivery = json!({"id":id,"fence":1,"body":"初稿"});
+    assert_eq!(
+        call(&repo, token, "deliver", delivery.clone())["state"],
+        "delivered"
+    );
+    let notice = inbox(&repo, review);
+    assert_eq!(notice[0]["kind"], "delivery");
+    assert_eq!(
+        notice[0]["comments"][0]["mentions"],
+        json!([reviewer.profile.id])
+    );
+    assert_eq!(inbox(&repo, LOCAL), json!([]));
+    call(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":FIRST,"body":"谢谢","replyTo":notice[0]["commentId"]}),
+    );
+    assert_eq!(
+        call(&repo, token, "assignment", key.clone())["assignment"]["state"],
+        "delivered"
+    );
+    for denied in [token, &editor.session.token] {
+        assert!(rpc(&repo, denied, "accept", key.clone()).is_err());
+    }
+    assert_eq!(
+        call(&repo, token, "resume", json!({"id":id,"fence":1}))["fence"],
+        2
+    );
+    assert_eq!(
+        rpc(&repo, token, "deliver", delivery.clone())
+            .unwrap_err()
+            .code,
+        "STALE_LEASE"
+    );
+    assert!(rpc(&repo, review, "accept", key.clone()).is_err());
+    delivery["fence"] = json!(2);
+    call(&repo, token, "deliver", delivery);
+    assert_eq!(
+        call(&repo, review, "accept", key.clone())["state"],
+        "completed"
+    );
+    let doc = repo.local().read_topic(TOPIC).unwrap();
+    assert_eq!(doc.summary.revision, 2);
+    assert_eq!(doc.anchors, tree().anchors);
+    assert_eq!(doc.text, "- [x] P\n  - [x] A\n  - [x] B\n- [ ] C");
+    assert!(call(&repo, token, "assignment", key)["text"].is_null());
+    let auto = call(
+        &repo,
+        LOCAL,
+        "delegate",
+        json!({"topic":TOPIC,"task":SECOND,"expectedRevision":2,"agent":agent.profile.id,"autoComplete":true}),
+    );
+    call(&repo, token, "claim", json!({"id":auto["id"]}));
+    assert_eq!(
+        call(
+            &repo,
+            token,
+            "deliver",
+            json!({"id":auto["id"],"fence":1,"body":"完成"})
+        )["state"],
+        "completed"
+    );
+    assert!(repo
+        .local()
+        .read_topic(TOPIC)
+        .unwrap()
+        .text
+        .ends_with("- [x] C"));
+}
+
+#[test]
+fn late_actions_cannot_cross_stop_reassignment_or_backup_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = backup::open(dir.path().into(), Arc::new(std::sync::Mutex::new(()))).unwrap();
+    let repo = &store.repo;
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(repo, "执行");
+    let token = &agent.session.token;
+    let first = delegate(repo, FIRST, &agent);
+    assert_eq!(
+        call(repo, LOCAL, "cancel", json!({"id":first}))["state"],
+        "cancelled"
+    );
+    assert!(rpc(repo, token, "claim", json!({"id":first})).is_err());
+    let second = delegate(repo, FIRST, &agent);
+    assert_eq!(
+        call(repo, token, "decline", json!({"id":second,"reason":"忙"}))["state"],
+        "declined"
+    );
+    for (action, expected) in [("confirm_stop", "cancelled"), ("force_end", "force_ended")] {
+        let id = delegate(repo, FIRST, &agent);
+        let key = json!({"id":id});
+        call(repo, token, "claim", key.clone());
+        call(repo, token, "heartbeat", json!({"id":id,"fence":1}));
+        assert_eq!(
+            call(repo, LOCAL, "cancel", key.clone())["state"],
+            "cancelling"
+        );
+        assert_eq!(inbox(repo, token)[0]["kind"], "cancelling");
+        assert!(rpc(
+            repo,
+            token,
+            "deliver",
+            json!({"id":id,"fence":1,"body":"晚到"})
+        )
+        .is_err());
+        let result = if action == "confirm_stop" {
+            call(repo, token, action, json!({"id":id,"fence":1}))
+        } else {
+            call(repo, LOCAL, action, key.clone())
+        };
+        assert_eq!(result["state"], expected);
+        let replacement = delegate(repo, FIRST, &agent);
+        call(repo, token, "claim", json!({"id":replacement}));
+        assert!(rpc(
+            repo,
+            token,
+            "post_comment",
+            json!({"topic":TOPIC,"task":LEAF,"assignmentId":id,"fence":1,"body":"晚到"})
+        )
+        .is_err());
+        assert!(rpc(repo, LOCAL, "restore_todo", key).is_err());
+        call(repo, LOCAL, "restore_todo", json!({"id":replacement}));
+    }
+    let id = delegate(repo, FIRST, &agent);
+    let key = json!({"id":id});
+    call(repo, token, "claim", key.clone());
+    let comment = post(repo, FIRST, "保留");
+    let snapshot = store.manual().unwrap();
+    call(repo, LOCAL, "delete_comment", json!({"id":comment["id"]}));
+    store.restore(&snapshot.id).unwrap();
+    assert_eq!(
+        call(repo, LOCAL, "assignment", key)["assignment"]["state"],
+        "force_ended"
+    );
+    assert!(rpc(
+        repo,
+        token,
+        "deliver",
+        json!({"id":id,"fence":1,"body":"晚到"})
+    )
+    .is_err());
+    assert_eq!(
+        call(repo, LOCAL, "comments", json!({"topic":TOPIC,"task":FIRST}))[0]["body"],
+        "保留"
+    );
+    delegate(repo, FIRST, &agent);
+}
+
+#[test]
+fn reviewer_fallback_revocation_and_timeout_are_rechecked_on_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "执行");
+    let reviewer = new_agent(&repo, "验收");
+    let token = &agent.session.token;
+    let args = json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id,"reviewer":reviewer.profile.id,"expectedRevision":1});
+    let id = call(&repo, LOCAL, "delegate", args)["id"].clone();
+    repo.connect()
+        .unwrap()
+        .execute(
+            "UPDATE topic_delegations SET updated_at=updated_at-310000",
+            [],
+        )
+        .unwrap();
+    assert_eq!(inbox(&repo, LOCAL)[0]["kind"], "timeout");
+    assert_eq!(inbox(&repo, LOCAL).as_array().unwrap().len(), 1);
+    call(&repo, token, "claim", json!({"id":id}));
+    assert_eq!(inbox(&repo, LOCAL), json!([]));
+    repo.local()
+        .revoke_agent_session(&reviewer.profile.id)
+        .unwrap();
+    call(
+        &repo,
+        token,
+        "deliver",
+        json!({"id":id,"fence":1,"body":"交付"}),
+    );
+    let notices = inbox(&repo, LOCAL);
+    assert_eq!(notices.as_array().unwrap().len(), 1);
+    assert_eq!(notices[0]["kind"], "delivery");
+    assert_eq!(notices[0]["comments"][0]["mentions"], json!([LOCAL_ACTOR]));
+    call(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":FIRST,"body":"继续","mentions":[agent.profile.id]}),
+    );
+    assert_eq!(inbox(&repo, token).as_array().unwrap().len(), 1);
+    repo.local()
+        .set_agent_rights(
+            &agent.profile.id,
+            LOCAL_ACTOR,
+            AgentRights {
+                can_use: false,
+                can_manage: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(inbox(&repo, token), json!([]));
+    assert_eq!(call(&repo, token, "assignments", json!({})), json!([]));
+    assert!(rpc(&repo, token, "resume", json!({"id":id,"fence":1})).is_err());
+    assert!(rpc(
+        &repo,
+        token,
+        "comments",
+        json!({"topic":TOPIC,"task":FIRST})
+    )
+    .is_err());
+    assert_eq!(
+        call(&repo, LOCAL, "accept", json!({"id":id}))["state"],
+        "completed"
+    );
+}
+
+#[test]
+fn only_commenters_can_post_and_only_authors_can_change_their_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let member = member(&repo, TopicRole::Viewer);
+    let token = &member.session.token;
+    let args = json!({"topic":TOPIC,"task":FIRST,"body":"你好","mentions":[LOCAL_ACTOR]});
+    assert!(rpc(&repo, token, "post_comment", args.clone()).is_err());
+    repo.local()
+        .set_member(TOPIC, &member.profile.id, Some(TopicRole::Commenter))
+        .unwrap();
+    let c = call(&repo, token, "post_comment", args);
+    let edit = json!({"id":c["id"],"body":"修改"});
+    assert!(rpc(&repo, LOCAL, "edit_comment", edit.clone()).is_err());
+    assert_eq!(call(&repo, token, "edit_comment", edit)["body"], "修改");
+    for liked in [true, true, false] {
+        assert_eq!(
+            call(
+                &repo,
+                LOCAL,
+                "like_comment",
+                json!({"id":c["id"],"liked":liked})
+            )["likes"],
+            i64::from(liked)
+        );
+    }
+    call(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":FIRST,"body":"回复","replyTo":c["id"]}),
+    );
+    assert_eq!(inbox(&repo, token)[0]["comments"][0]["body"], "回复");
+    repo.local()
+        .set_member(TOPIC, &member.profile.id, None)
+        .unwrap();
+    assert_eq!(inbox(&repo, token), json!([]));
+    assert!(rpc(&repo, token, "delete_comment", json!({"id":c["id"]})).is_err());
+    repo.local()
+        .set_member(TOPIC, &member.profile.id, Some(TopicRole::Commenter))
+        .unwrap();
+    call(&repo, token, "delete_comment", json!({"id":c["id"]}));
+    assert_eq!(
+        call(
+            &repo,
+            LOCAL,
+            "comments",
+            json!({"topic":TOPIC,"task":FIRST})
+        ),
+        json!([])
+    );
+}
+
+fn member(repo: &TopicRepository, role: TopicRole) -> SignedIn {
+    let invite = repo.local().invite().unwrap();
+    let user = repo
+        .register(&invite.token, "成员", "temporary-example-pass", None)
+        .unwrap();
+    repo.local()
+        .set_member(TOPIC, &user.profile.id, Some(role))
+        .unwrap();
+    user
+}
+
+#[test]
+fn reviewer_discussion_only_reaches_executor_on_explicit_contact_and_rechecks_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "执行");
+    let reviewer = new_agent(&repo, "验收");
+    let token = &agent.session.token;
+    let id = call(
+        &repo,
+        LOCAL,
+        "delegate",
+        json!({
+            "topic":TOPIC,"task":FIRST,"agent":agent.profile.id,"reviewer":reviewer.profile.id,
+            "expectedRevision":1,"includeHistory":false
+        }),
+    )["id"]
+        .clone();
+    call(&repo, token, "claim", json!({"id":id}));
+    call(
+        &repo,
+        token,
+        "deliver",
+        json!({"id":id,"fence":1,"body":"交付"}),
+    );
+    let root = post(&repo, FIRST, "另开讨论");
+    let args = json!({"topic":TOPIC,"task":FIRST,
+        "replyTo":root["id"],"body":"普通讨论","mentions":[reviewer.profile.id]});
+    let question = call(&repo, LOCAL, "post_comment", args);
+    let mut answer = json!({"topic":TOPIC,"task":FIRST,"assignmentId":id,"fence":1,
+        "replyTo":question["id"],"body":"答复"});
+    call(
+        &repo,
+        &reviewer.session.token,
+        "post_comment",
+        answer.clone(),
+    );
+    assert_eq!(inbox(&repo, token), json!([]));
+    answer["mentions"] = json!([agent.profile.id]);
+    call(&repo, &reviewer.session.token, "post_comment", answer);
+    assert_eq!(
+        inbox(&repo, token)[0]["comments"].as_array().unwrap().len(),
+        4
+    );
+    repo.local()
+        .revoke_agent_session(&reviewer.profile.id)
+        .unwrap();
+    let notices = inbox(&repo, LOCAL);
+    assert_eq!(
+        notices
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["kind"] == "delivery")
+            .count(),
+        1
+    );
+    assert_eq!(inbox(&repo, LOCAL), notices);
+}

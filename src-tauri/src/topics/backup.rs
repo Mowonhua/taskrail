@@ -30,6 +30,7 @@ const TABLES: &[&str] = &[
     "topic_operations",
     "comments",
     "topic_comments",
+    "topic_comment_likes",
     "delegations",
     "topic_delegations",
     "delegation_events",
@@ -325,10 +326,11 @@ impl LocalStore {
         let _files = self.file_gate.lock().map_err(TopicError::storage)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active_tables = tables(&tx, "main")?;
-        if active_tables != tables(&tx, "snapshot")? {
+        let snapshot_tables = tables(&tx, "snapshot")?;
+        if active_tables != snapshot_tables && snapshot_tables != TABLES[..3] {
             return Err(invalid());
         }
-        for table in &active_tables {
+        for table in &snapshot_tables {
             let compatible: bool = tx.query_row(
                 "SELECT (SELECT json_group_array(name) FROM pragma_table_info(?1, 'main')) =
                         (SELECT json_group_array(name) FROM pragma_table_info(?1, 'snapshot'))",
@@ -344,7 +346,7 @@ impl LocalStore {
         // 持有活跃库写锁期间，另一个连接仍能从 WAL 读取最后一次提交的完整状态。
         self.create(false, now())?;
         tx.pragma_update(None, "defer_foreign_keys", true)?;
-        restore_topics(&tx, &active_tables[1..])?;
+        restore_topics(&tx, &active_tables[1..], &snapshot_tables[1..])?;
         if tx.prepare("PRAGMA main.foreign_key_check")?.exists([])? {
             return Err(invalid());
         }
@@ -380,7 +382,7 @@ impl LocalStore {
     }
 }
 
-fn restore_topics(conn: &Connection, children: &[&str]) -> Result<()> {
+fn restore_topics(conn: &Connection, children: &[&str], snapshot: &[&str]) -> Result<()> {
     // 旧备份可能包含其他所有者的数据，恢复时也按所有者筛选。
     if conn
         .prepare(
@@ -391,6 +393,11 @@ fn restore_topics(conn: &Connection, children: &[&str]) -> Result<()> {
     {
         return Err(invalid());
     }
+    conn.execute(
+        "DELETE FROM topic_inbox WHERE topic_id IN
+        (SELECT id FROM main.topics WHERE owner_id='local')",
+        [],
+    )?;
     for table in children.iter().rev() {
         if *table == "topic_task_ids" {
             continue;
@@ -423,7 +430,7 @@ fn restore_topics(conn: &Connection, children: &[&str]) -> Result<()> {
          WHERE topic_id IN (SELECT id FROM snapshot.topics WHERE owner_id='local')
          EXCEPT SELECT id,topic_id FROM main.topic_task_ids;",
     )?;
-    for table in children {
+    for table in snapshot {
         if *table == "topic_task_ids" {
             continue;
         }
@@ -433,7 +440,14 @@ fn restore_topics(conn: &Connection, children: &[&str]) -> Result<()> {
         ))?;
     }
     conn.execute_batch(
-        "UPDATE main.topic_operations SET summary=NULL, request_hash=NULL
+        "INSERT INTO delegation_events(topic_id,assignment_id,actor,state,created_at,reason)
+         SELECT topic_id,id,'local','force_ended',unixepoch()*1000,'备份恢复，未确认停止'
+         FROM topic_delegations WHERE state IN ('pending','running','cancelling','delivered')
+           AND topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');
+         UPDATE topic_delegations SET state='force_ended', fence=fence+1, updated_at=unixepoch()*1000
+         WHERE state IN ('pending','running','cancelling','delivered')
+           AND topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');
+         UPDATE main.topic_operations SET summary=NULL, request_hash=NULL
          WHERE topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');
          INSERT INTO main.topic_operations(topic_id,revision,actor_id,kind)
          SELECT id,revision,owner_id,'restore' FROM main.topics WHERE owner_id='local';",
