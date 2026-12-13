@@ -401,7 +401,7 @@ export class SaveCoordinator {
       while (this.hasLocalChanges) {
         const snapshot = this.readLocalSnapshot();
         await this.persistRecovery(snapshot);
-        if (this.conflict) return false;
+        if (this.conflict || this.disposed) return false;
         this.options.onStatus({ kind: 'saving', message: translate('正在保存…') });
         try {
           this.baseline = await this.writeSnapshot(snapshot);
@@ -420,6 +420,7 @@ export class SaveCoordinator {
       // 清除草稿也必须排在所有已提交的恢复写入之后，避免旧草稿复活。
       await this.recoveryQueue;
       if (this.conflict) return false;
+      if (this.disposed) return false;
       if (!this.preserveRecovery) await this.clearRecoveryDraft();
       if (this.hasLocalChanges) return this.saveLatest();
       this.options.onStatus({ kind: 'saved', message: translate('所有更改已保存') });
@@ -562,6 +563,10 @@ export class SaveCoordinator {
 
   private reportError(error: unknown): void {
     this.options.onStatus({ kind: 'error', message: errorMessage(error) });
+  }
+
+  async protectChanges(): Promise<void> {
+    if (this.hasLocalChanges) await this.persistRecovery();
   }
 
   dispose(): void {

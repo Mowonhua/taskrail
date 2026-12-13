@@ -31,11 +31,13 @@
     onImport: (event: Event) => Promise<void>;
     onExport: () => Promise<void>;
     onRemove: () => void;
+    onServices?: () => void;
+    onAgents?: () => void;
     backups?: TopicBackupController;
     backupBusy?: boolean;
   }
 
-  let { preferences = $bindable(), themes, material, desktop, configReady, importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove, backups, backupBusy = false }: Props = $props();
+  let { preferences = $bindable(), themes, material, desktop, configReady, importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove, onServices, onAgents, backups, backupBusy = false }: Props = $props();
   let helpDetails: HTMLDetailsElement;
   let themeInput: HTMLInputElement;
   const transparencyAvailable = $derived(desktop && material === 'acrylic');
@@ -119,6 +121,12 @@
   <header class="settings-heading"><h2 id="dialog-title">{$t('阅读与外观')}</h2></header>
 
   <div class="settings-preferences" inert={backupBusy}>
+  {#if onServices}
+    <div class="settings-theme-actions file-buttons">
+      <button type="button" onclick={onServices}>{$t('服务与连接')}</button>
+      {#if onAgents}<button type="button" onclick={onAgents}>{$t('Agent 管理')}</button>{/if}
+    </div>
+  {/if}
   <section class="settings-section" aria-labelledby="settings-interface-heading">
     <h3 id="settings-interface-heading">{$t('界面')}</h3>
     <ThemeSelect inline id="settings-locale" label={$t('语言')} bind:value={() => preferences.locale ?? 'zh-CN', value => preferences.locale = value as LocalePreference}

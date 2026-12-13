@@ -3,6 +3,17 @@
  * 定义范围：仅包含协作模块新增的界面字符串；与既有词典重复的通用词继续复用既有译文。
  */
 export const collaborationMessages: Readonly<Record<string, string>> = {
+  "主题标识无效。": "Invalid topic ID.",
+  "连接未能保存到此设备。": "Could not save connections on this device.",
+  "无法读取已保存的连接，本次更改仅在当前窗口有效。": "Could not read saved connections. Changes apply only to this window.",
+  "远端画布图片暂不可用。": "Remote canvas images are currently unavailable.",
+  "此主题含画布图片，请使用完整文档导出。": "This topic contains canvas images. Export the full document instead.",
+  "刷新主题": "Refresh topics",
+  "迁移主题": "Migrate topic",
+  "将「{name}」的正文与归档复制到目标服务。原主题、评论和委托记录保留在原处。": "Copy the body and archive of “{name}” to the selected service. The original topic, comments and assignment history stay where they are.",
+  "目标服务": "Destination",
+  "选择目标服务": "Select a destination",
+  "将从远端服务永久删除该主题及其编辑记录。": "This will permanently delete the topic and its editing history from the remote service.",
   "关闭面板": "Close",
   "关闭局域网": "Disable LAN",
   "状态未知": "Unknown",
