@@ -5,6 +5,7 @@
 import 'fake-indexeddb/auto';
 import { defaultPreferences } from '../config-defaults';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EditorView } from '@codemirror/view';
 import { mount, tick, unmount } from 'svelte';
 import App from '../../App.svelte';
 import { BrowserFilePort } from '../browser-files';
@@ -135,6 +136,8 @@ async function dispatchNativeInvoke(command: string, args?: Record<string, unkno
   if (command === 'topic_service_info') return { running: false, lan: false, urls: [] };
   if (command === 'topic_rpc') {
     const { action } = args?.request as { action: string };
+    if (action === 'collab_pull') return new Promise(() => {});
+    if (action === 'task_activity') return [];
     if (action === 'role') return 'owner';
     if (action === 'profile') return { id: 'local', name: '本机用户', kind: 'user', avatar: null };
     if (action === 'agents' || action === 'members') return [];
@@ -2328,6 +2331,10 @@ describe('主界面多服务接线', () => {
   let remote: BrowserTopicPort;
   let role: string;
   let delayRead: Promise<void> | undefined;
+  let offline: boolean;
+  let stored: unknown[];
+  let loadingList: Promise<void> | undefined;
+  let pull: ((value: unknown) => void) | undefined;
   const requests: string[] = [];
 
   beforeEach(async () => {
@@ -2335,17 +2342,27 @@ describe('主界面多服务接线', () => {
     requests.length = 0;
     role = 'owner';
     delayRead = undefined;
+    offline = false;
+    stored = [];
+    loadingList = undefined;
+    pull = undefined;
     remote = new BrowserTopicPort({ dbName: crypto.randomUUID() });
     const text = '- [ ] 远端待办\n';
     await remote.create({ ...firstTopic, name: '远端主题', text, anchors: createTaskAnchors(parseDocument(text)) });
     desktopBoundary.invoke.mockImplementation(async (command, payload) => {
       const args = payload as Record<string, unknown>;
+      if (command === 'read_topic_connections') return stored;
+      if (command === 'write_topic_connections') { stored = args.connections as unknown[]; return; }
       if (command !== 'topic_rpc' || !args.remote) return dispatchNativeInvoke(String(command), args);
       const { action, params } = args.request as { action: string; params: Record<string, unknown> };
       requests.push(action);
       if (action === 'pair') return { profile, session: { token, id: 'device', purpose: 'session', expires: Date.now() / 1000 + 3600 } };
       expect(args.remote).toEqual({ url, token });
-      if (action === 'list_topics') return remote.list();
+      if (offline) throw { code: 'TOPIC_NETWORK', message: '断网' };
+      if (action === 'collab_pull') return new Promise(resolve => { pull = resolve; });
+      if (action === 'collab_leave') return null;
+      if (action === 'task_activity' || action === 'agents') return [];
+      if (action === 'list_topics') { await loadingList; return remote.list(); }
       if (action === 'role') return role;
       if (action === 'profile') return profile;
       if (action === 'members') return [{ profile, role }];
@@ -2416,6 +2433,96 @@ describe('主界面多服务接线', () => {
     expect((await connect()).id).toBe(topic.id);
     expect(JSON.stringify(await files.loadConfig())).not.toMatch(/service\.example|device-token/);
     expect(desktopBoundary.invoke.mock.calls).toContainEqual(['write_topic_connections', { connections: [] }]);
+  });
+
+  it('活动主题接收远端事务后只撤销本人的历史，降为只读后禁止重做', async () => {
+    const topic = await connect();
+    await switchTopic(topic);
+    await vi.waitFor(() => expect(pull).toBeDefined());
+    await paste('自己输入\n');
+    await shortcut('s');
+    await vi.waitFor(async () => expect((await remote.read(firstTopic.id)).text).toContain('自己输入'));
+    const saved = await remote.read(firstTopic.id);
+    const updated = await remote.save({
+      ...saved, expectedRevision: saved.revision, operationId: crypto.randomUUID(), text: saved.text + '\n同事输入',
+    });
+    const first = pull;
+    first!({ role, revision: saved.revision, event: 1, presence: [] });
+    await vi.waitFor(() => expect(pull).not.toBe(first));
+    const previous = pull;
+    pull!({ role, document: updated, revision: updated.revision, event: 2, presence: [] });
+    await vi.waitFor(() => expect(documentInput().textContent).toContain('同事输入'));
+    await shortcut('z');
+    expect(documentInput().textContent).not.toContain('自己输入');
+    expect(documentInput().textContent).toContain('同事输入');
+    await vi.waitFor(() => expect(pull).not.toBe(previous));
+    role = 'viewer';
+    pull!({ role, revision: updated.revision, event: 2, presence: [] });
+    await vi.waitFor(() => expect(documentInput().getAttribute('contenteditable')).toBe('false'));
+    await shortcut('y');
+    expect(documentInput().textContent).not.toContain('自己输入');
+  });
+
+  it('断网自动保存为待同步草稿，上线重放并保留远端非重叠编辑', async () => {
+    const topic = await connect();
+    await switchTopic(topic);
+    offline = true;
+    await paste('离线添加\n');
+    await shortcut('s');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('等待同步'));
+    const before = await remote.read(firstTopic.id);
+    expect(before.text).not.toContain('离线添加');
+    await remote.save({ ...before, text: before.text + '\n另一端', expectedRevision: before.revision, operationId: crypto.randomUUID() });
+    offline = false;
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(async () => expect((await remote.read(firstTopic.id)).text).toBe('离线添加\n' + before.text + '\n另一端'));
+    await vi.waitFor(() => expect(documentInput().textContent).toContain('另一端'));
+  });
+
+  it('断网期间同处改动保留双方，经明确选择采用远端', async () => {
+    const topic = await connect();
+    await switchTopic(topic);
+    offline = true;
+    const view = EditorView.findFromDOM(documentInput())!;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '我的版本' } });
+    await shortcut('s');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('等待同步'));
+    const before = await remote.read(firstTopic.id);
+    const text = '团队版本';
+    await remote.save({ ...before, text, anchors: createTaskAnchors(parseDocument(text)), expectedRevision: before.revision, operationId: crypto.randomUUID() });
+    offline = false;
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => expect(button('比较并处理')).toBeDefined());
+    button('比较并处理').click(); await tick();
+    const versions = [...document.querySelectorAll<HTMLTextAreaElement>('.compare textarea')].map(input => input.value);
+    expect(versions[0]).toContain('我的版本');
+    expect(versions[1]).toContain('团队版本');
+    button('选用最新版本').click();
+    await vi.waitFor(() => expect(documentInput().textContent).toContain('团队版本'));
+    expect((await remote.read(firstTopic.id)).text).toBe(text);
+  });
+
+  it.each([true, false])('重启按凭据恢复列表和远端身份，本机输入优先（已输入=%s）', async typed => {
+    const topic = await connect();
+    await switchTopic(topic);
+    await vi.waitFor(async () => expect((await files.loadConfig())?.activeTopicId).toBe(topic.id));
+    let release!: () => void;
+    loadingList = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await remount();
+      expect(documentInput().getAttribute('contenteditable')).toBe('true');
+      expect(document.querySelectorAll('.project-list button')).toHaveLength(1);
+      if (typed) await paste('本机新输入');
+    } finally { release(); }
+    await vi.waitFor(() => expect(document.querySelector(`[data-topic-id="${topic.id}"]`)).not.toBeNull());
+    if (typed) {
+      await vi.waitFor(async () => expect(await topicStore.list()).toHaveLength(2));
+      expect(documentInput().textContent).toContain('本机新输入');
+    } else {
+      await vi.waitFor(() => expect(crumbName()).toBe('远端主题'));
+      expect(documentInput().textContent).toContain('远端待办');
+    }
+    expect(requests.filter(action => action === 'pair')).toHaveLength(1);
   });
 
   it('断开后忽略迟到的文档读取', async () => {

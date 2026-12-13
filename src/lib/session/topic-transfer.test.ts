@@ -7,6 +7,8 @@ import { createCanvasAssetPort } from '../canvas/assets';
 import { serializeCanvasDocument } from '../canvas/model';
 import { getTaskAnchors } from '../editor/task-anchors';
 import { BrowserTopicPort } from '../topics';
+import { topicAssets } from '../live';
+import { migrateTopicCopy } from './migrate-topic';
 import {
   collectLegacySources,
   createStandaloneTopicState,
@@ -93,6 +95,43 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
         req.onblocked = () => resolve();
       });
     }
+  });
+
+  it('跨服务迁移先上传图片再发布正文，按目标主题读回校验，上传失败保留原件', async () => {
+    const dbName = crypto.randomUUID();
+    const target = new BrowserTopicPort({ dbName });
+    openPorts.push(target);
+    dbNames.push(dbName);
+    const assets = createCanvasAssetPort(false);
+    const sourceId = crypto.randomUUID();
+    const bytes = samplePng();
+    bytes[23] = 1;
+    const asset = await assets.put(topicResourcePath('topics', sourceId), bytes, 'image/png');
+    const json = serializeCanvasDocument({
+      version: 1, id: 'board', title: '画布', elements: [], files: { image: asset },
+    });
+    const text = ['```canvas', json, '```'].join('\n');
+    const doc = { id: sourceId, text, name: '原件', anchors: [], revision: 1, archived: false };
+    const id = crypto.randomUUID();
+    const chunks: string[] = [];
+    const remote = topicAssets({ async rpc<T>(action: string, params: Record<string, unknown>) {
+      expect(params.topic).toBe(id);
+      expect(params.id).toBe(asset.id);
+      if (action === 'put_topic_asset') {
+        expect((await target.read(id)).text).toBe('');
+        chunks.push(String(params.base64));
+        return { nextOffset: bytes.length, asset } as T;
+      }
+      expect(action).toBe('read_topic_asset');
+      expect((await target.read(id)).text).toBe(text);
+      return { asset, base64: chunks.join('') } as T;
+    } }, id, topicResourcePath('topics', id));
+    const copy = await migrateTopicCopy(doc, assets, target, remote, 'topics', id);
+    expect(copy.text).toBe(text);
+    expect(chunks).toHaveLength(1);
+    await expect(migrateTopicCopy(doc, assets, target, remote, 'topics', crypto.randomUUID())).rejects.toMatchObject({ code: 'TOPIC_FORBIDDEN' });
+    expect(await target.list()).toHaveLength(1);
+    expect(await assets.read(topicResourcePath('topics', sourceId), asset)).toEqual(bytes);
   });
 
   it('旧 Markdown 迁入只读不写原文件，安全转移画布附件到共享 topics/.assets 并完整 ZIP 往返', async () => {

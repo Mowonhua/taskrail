@@ -1,10 +1,12 @@
-import { RemoteTopicPort, type Role } from '../collaboration/client';
+import { OfflineTopicPort, type OfflineOptions, type LiveClient } from '../live';
+import { RemoteTopicPort, rpc, type Role } from '../collaboration/client';
 import { serviceScopeKey, type ServiceConnection } from '../collaboration/connections';
 import { translate } from '../i18n';
 import { TopicError } from '../topics/errors';
 import type { CreateTopicInput, SaveTopicInput, TopicPort, TopicSummary, UpdateTopicInput } from '../topics';
 
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type Events = Omit<OfflineOptions, 'scope' | 'port' | 'client'>;
 
 export function canWrite(role: Role | undefined): boolean {
   return role === 'owner' || role === 'editor';
@@ -18,24 +20,32 @@ export function disconnected(): TopicError {
 export class ServiceTopics implements TopicPort {
   private closed = false;
 
+  readonly client: LiveClient;
+  readonly offline: OfflineTopicPort;
+
   private constructor(
     readonly prefix: string,
     readonly connectionId: string,
-    private readonly port: TopicPort,
-  ) {}
+    remote: RemoteTopicPort,
+    events: (library: ServiceTopics) => Events,
+  ) {
+    this.client = { rpc: (action, params) => rpc(action, params, remote.remote) };
+    this.offline = new OfflineTopicPort({ scope: prefix, client: this.client, port: remote, ...events(this) });
+  }
 
-  static async connect(connection: ServiceConnection): Promise<ServiceTopics> {
+  static async connect(connection: ServiceConnection, events: (library: ServiceTopics) => Events = () => ({})): Promise<ServiceTopics> {
     if (!connection.remote || connection.profile.kind !== 'user') throw disconnected();
     const port = new RemoteTopicPort(connection.remote);
     const key = serviceScopeKey(port.remote, connection.profile.id);
     if (key !== connection.id) throw disconnected();
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
     const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-    return new ServiceTopics('r_' + hash + '_', key, port);
+    return new ServiceTopics('r_' + hash + '_', key, port, events);
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.closed = true;
+    return this.offline.dispose();
   }
 
   virtualId(id: string): string {
@@ -50,7 +60,7 @@ export class ServiceTopics implements TopicPort {
     return raw;
   }
 
-  private scoped<T extends TopicSummary>(value: T, expected?: string): T {
+  scoped<T extends TopicSummary>(value: T, expected?: string): T {
     const id = this.virtualId(value.id);
     if (expected && id !== expected) throw new TopicError('TOPIC_INVALID', translate('主题标识无效。'));
     return { ...value, id };
@@ -58,29 +68,29 @@ export class ServiceTopics implements TopicPort {
 
   async list() {
     if (this.closed) throw disconnected();
-    const summaries = await this.port.list();
+    const summaries = await this.offline.list();
     if (this.closed) throw disconnected();
     return summaries.map(summary => this.scoped(summary));
   }
 
   async read(id: string) {
-    return this.scoped(await this.port.read(this.rawId(id)), id);
+    return this.scoped(await this.offline.read(this.rawId(id)), id);
   }
 
   async create(input: CreateTopicInput) {
-    return this.scoped(await this.port.create({ ...input, id: this.rawId(input.id) }), input.id);
+    return this.scoped(await this.offline.create({ ...input, id: this.rawId(input.id) }), input.id);
   }
 
   async save(input: SaveTopicInput) {
-    return this.scoped(await this.port.save({ ...input, id: this.rawId(input.id) }), input.id);
+    return this.scoped(await this.offline.save({ ...input, id: this.rawId(input.id) }), input.id);
   }
 
   async update(input: UpdateTopicInput) {
-    return this.scoped(await this.port.update({ ...input, id: this.rawId(input.id) }), input.id);
+    return this.scoped(await this.offline.update({ ...input, id: this.rawId(input.id) }), input.id);
   }
 
   async remove(id: string, expectedRevision: number) {
-    await this.port.remove(this.rawId(id), expectedRevision);
+    await this.offline.remove(this.rawId(id), expectedRevision);
     if (this.closed) throw disconnected();
   }
 }
