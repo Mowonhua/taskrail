@@ -1,32 +1,36 @@
 /** 在真实触屏浏览器中验证浮层外部关闭与导航手势。 */
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
-const browser = await chromium.launch({ channel: process.env.TASKRAIL_BROWSER ?? 'msedge', headless: true });
-const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-await page.addInitScript(() => {
-  localStorage.setItem('taskrail:file:navigation.md', JSON.stringify({ path: 'navigation.md', text: '# 手机导航\n\n- [ ] 任务\n', revision: 'initial' }));
-  localStorage.setItem('taskrail:config', JSON.stringify({ projects: [{ id: 'navigation', name: '手机导航', path: 'navigation.md' }], activeProjectId: 'navigation', preferences: { theme: 'light' }, projectViews: {} }));
-});
+const launchOptions = process.env.TASKRAIL_CHROMIUM
+  ? { executablePath: process.env.TASKRAIL_CHROMIUM, headless: true }
+  : { channel: process.env.TASKRAIL_BROWSER ?? 'msedge', headless: true };
+const browser = await chromium.launch(launchOptions);
+const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN', isMobile: true, hasTouch: true });
 try {
   await page.goto(`${process.env.TASKRAIL_URL ?? 'http://127.0.0.1:1420'}/?mobile-preview`);
-  await page.waitForSelector('.app-shell.booted');
-  for (const [trigger, popup] of [['更多操作', '[data-more-menu][role="menu"]'], ['搜索', '.search-panel'], ['切换项目', '.crumb-menu']]) {
+  await page.waitForSelector('.app-shell.booted .cm-content');
+  await page.keyboard.insertText('# 手机导航\n\n- [ ] 任务\n');
+  await page.locator('.unsaved-mark').waitFor({ state: 'detached' });
+  const blank = { x: 20, y: 730 };
+  for (const [trigger, popup] of [['更多操作', '[data-more-menu][role="menu"]'], ['搜索', '.search-panel'], ['切换主题', '.crumb-menu']]) {
     await page.getByRole('button', { name: trigger, exact: true }).tap();
     await page.locator(popup).waitFor();
-    await page.touchscreen.tap(350, 730);
+    assert(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.cm-content'), blank), `${trigger}外部的点击位置应在正文中`);
+    await page.touchscreen.tap(blank.x, blank.y);
     await page.waitForTimeout(80);
     assert.equal(await page.locator(popup).count(), 0, `${trigger}在正文空白处触屏按下后关闭`);
+    assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Markdown 任务文档', `${trigger}关闭后焦点不落回正文`);
   }
   await page.getByRole('button', { name: '更多操作', exact: true }).tap();
   assert.equal(await page.getByRole('menuitem', { name: '快捷键', exact: true }).count(), 0);
   assert.equal(await page.getByRole('menuitem', { name: '检查更新', exact: true }).count(), 1);
-  await page.touchscreen.tap(350, 730);
+  await page.touchscreen.tap(blank.x, blank.y);
   // 弹窗外触屏只关闭弹窗，不把焦点交回正文（否则会立即唤起输入法）。
   await page.locator('[aria-label="Markdown 任务文档"]').tap();
   await page.getByRole('button', { name: '更多操作', exact: true }).tap();
-  await page.getByRole('menuitem', { name: '新增项目', exact: true }).tap();
-  await page.locator('.modal[role="dialog"]').first().waitFor();
-  await page.touchscreen.tap(350, 730);
+  await page.getByRole('menuitem', { name: '重命名主题', exact: true }).tap();
+  await page.getByRole('dialog', { name: '重命名主题' }).waitFor();
+  await page.touchscreen.tap(blank.x, blank.y);
   await page.waitForTimeout(80);
   assert.equal(await page.locator('.modal[role="dialog"]').count(), 0, '弹窗外触屏关闭弹窗');
   assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Markdown 任务文档', '弹窗外关闭后焦点不落回正文');
