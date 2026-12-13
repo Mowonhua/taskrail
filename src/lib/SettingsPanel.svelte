@@ -11,6 +11,8 @@
   import { composeFontStack, DEFAULT_FONT_STACK, GENERIC_FAMILIES, parseFontStack, probeFontInstalled, quoteFontFamily } from './font-stack';
   import FontSelect from './FontSelect.svelte';
   import ThemeSelect from './ThemeSelect.svelte';
+  import TopicBackups from './topics/TopicBackups.svelte';
+  import type { TopicBackupController } from './topics/backups';
 
   /**
    * 结构职责：将设置展示与应用的配置、主题文件及原生能力边界连接。
@@ -29,9 +31,11 @@
     onImport: (event: Event) => Promise<void>;
     onExport: () => Promise<void>;
     onRemove: () => void;
+    backups?: TopicBackupController;
+    backupBusy?: boolean;
   }
 
-  let { preferences = $bindable(), themes, material, desktop, configReady, importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove }: Props = $props();
+  let { preferences = $bindable(), themes, material, desktop, configReady, importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove, backups, backupBusy = false }: Props = $props();
   let helpDetails: HTMLDetailsElement;
   let themeInput: HTMLInputElement;
   const transparencyAvailable = $derived(desktop && material === 'acrylic');
@@ -114,6 +118,7 @@
 <div class="settings-panel">
   <header class="settings-heading"><h2 id="dialog-title">{$t('阅读与外观')}</h2></header>
 
+  <div class="settings-preferences" inert={backupBusy}>
   <section class="settings-section" aria-labelledby="settings-interface-heading">
     <h3 id="settings-interface-heading">{$t('界面')}</h3>
     <ThemeSelect inline id="settings-locale" label={$t('语言')} bind:value={() => preferences.locale ?? 'zh-CN', value => preferences.locale = value as LocalePreference}
@@ -195,4 +200,9 @@
       {#if canRemoveTheme}<button onclick={onRemove}>{$t('移除主题')}</button>{/if}
     </div>
   </details>
+  </div>
+
+  {#if backups}
+    <TopicBackups controller={backups} {configReady} busy={backupBusy} />
+  {/if}
 </div>
