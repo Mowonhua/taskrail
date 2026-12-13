@@ -75,7 +75,7 @@
   import './lib/canvas/canvas.css';
   import { createCanvasAssetPort, nativeSaveCanvasFile } from './lib/canvas/assets';
   import { scanCanvasBlocks } from './lib/canvas/model';
-  import type { CanvasSession } from './lib/canvas/types';
+  import type { CanvasAssetPort, CanvasSession } from './lib/canvas/types';
   import { createTopicBackupController, TauriTopicBackupPort } from './lib/topics/backups';
 
   let { onready }: { onready?: () => void } = $props();
@@ -557,14 +557,23 @@
     return untrack(() => watchTopic(session, controller));
   });
 
-  function assetsFor(id: string) {
+  function assetsFor(id: string): CanvasAssetPort {
     const port = portFor(id);
-    if (!(port instanceof ServiceTopics)) {
-      if (!native || !sessions.get(id)?.saver.isPersisted) return canvasAssets;
-      const upload = topicAssets(localClient, id, topicResourcePath(topicsDir, id));
-      return { put: upload.put, read: canvasAssets.read.bind(canvasAssets) };
-    }
-    return topicAssets(port.client, port.rawId(id), topicResourcePath(topicsDir, id));
+    const path = topicResourcePath(topicsDir, id);
+    if (port instanceof ServiceTopics) return topicAssets(port.client, port.rawId(id), path);
+    if (!native) return canvasAssets;
+    const assets = topicAssets(localClient, id, path);
+    const saver = sessions.get(id)?.saver;
+    if (!saver || saver.isPersisted) return assets;
+    return {
+      read: assets.read,
+      async put(path, bytes, mime) {
+        if (!saver.isPersisted && (!await saver.flush() || !saver.isPersisted)) {
+          throw new Error($t('部分草稿尚未同步。'));
+        }
+        return assets.put(path, bytes, mime);
+      },
+    };
   }
 
   function libraryFor(id: string): ServiceTopics | undefined {
@@ -2175,16 +2184,15 @@
     const newlyImportedLegacyKeys = new Set(config.importedLegacyKeys ?? []);
     const excludedNext = new Set(config.excludedProjectIds ?? []);
     const succeededFileIds = new Set<string>();
+    const destination = { topics, canvasAssets, topicsDir, assetsFor: native ? assetsFor : undefined };
 
     try {
       for (const source of legacySources) {
         if (!selectedLegacyKeys.includes(source.key)) continue;
         try {
           const doc = await importMarkdownTopic({
-            topics,
+            ...destination,
             files,
-            canvasAssets,
-            topicsDir,
             name: source.name,
             sourcePath: source.path,
             icon: source.icon,
@@ -2212,7 +2220,7 @@
               ? { bytes: new Uint8Array(await item.file.arrayBuffer()) }
               : { rawText: await item.file.text() }
             : await readNativeImport(item.path, android, item.kind === 'zip');
-          const options = { topics, canvasAssets, topicsDir, name: item.name };
+          const options = { ...destination, name: item.name };
           const doc = 'bytes' in source
             ? await importZipTopic({ ...options, bytes: source.bytes })
             : await importMarkdownTopic({ ...options, files, ...source });

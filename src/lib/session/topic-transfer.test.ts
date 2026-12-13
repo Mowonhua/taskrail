@@ -97,6 +97,29 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     }
   });
 
+  it('重复复制与回迁均重建待办身份，保留父子层级、归档和原件', async () => {
+    const dbName = crypto.randomUUID();
+    const topics = new BrowserTopicPort({ dbName });
+    dbNames.push(dbName);
+    openPorts.push(topics);
+    const assets = createCanvasAssetPort(false);
+    const text = '- [ ] 父任务\n  - [ ] 子任务\n\n# 归档\n\n- [x] 已完成';
+    const anchors = [...getTaskAnchors(createStandaloneTopicState(text))];
+    const original = await topics.create({ id: crypto.randomUUID(), text, name: '原件', icon: 'emoji:📝', anchors });
+    const copy = (doc: typeof original) => migrateTopicCopy(doc, assets, topics, assets, 'topics', crypto.randomUUID());
+    const first = await copy(original);
+    const second = await copy(original);
+    const returned = await copy(first);
+    const all = [original, first, second, returned];
+    const ids = all.flatMap(doc => doc.anchors.map(anchor => anchor.id));
+    expect(new Set(ids).size).toBe(12);
+    for (const doc of all) {
+      expect(doc).toMatchObject({ text, name: original.name, icon: original.icon });
+      expect(doc.anchors.map(anchor => anchor.parentId)).toEqual([null, doc.anchors[0].id, null]);
+    }
+    expect(await topics.read(original.id)).toEqual(original);
+  });
+
   it('跨服务迁移先上传图片再发布正文，按目标主题读回校验，上传失败保留原件', async () => {
     const dbName = crypto.randomUUID();
     const target = new BrowserTopicPort({ dbName });
@@ -110,8 +133,9 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     const json = serializeCanvasDocument({
       version: 1, id: 'board', title: '画布', elements: [], files: { image: asset },
     });
-    const text = ['```canvas', json, '```'].join('\n');
-    const doc = { id: sourceId, text, name: '原件', anchors: [], revision: 1, archived: false };
+    const text = ['- [ ] 待办', '', '```canvas', json, '```'].join('\n');
+    const anchors = [...getTaskAnchors(createStandaloneTopicState(text))];
+    const doc = { id: sourceId, text, name: '原件', anchors, revision: 1, archived: true };
     const id = crypto.randomUUID();
     const chunks: string[] = [];
     const remote = topicAssets({ async rpc<T>(action: string, params: Record<string, unknown>) {
@@ -128,6 +152,8 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     } }, id, topicResourcePath('topics', id));
     const copy = await migrateTopicCopy(doc, assets, target, remote, 'topics', id);
     expect(copy.text).toBe(text);
+    expect(copy.archived).toBe(true);
+    expect(copy.anchors[0].id).not.toBe(anchors[0].id);
     expect(chunks).toHaveLength(1);
     await expect(migrateTopicCopy(doc, assets, target, remote, 'topics', crypto.randomUUID())).rejects.toMatchObject({ code: 'TOPIC_FORBIDDEN' });
     expect(await target.list()).toHaveLength(1);
@@ -190,6 +216,45 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     expect(roundtripped.anchors).toHaveLength(1);
     expect(roundtripped.anchors[0].id).not.toBe(imported.anchors[0].id);
     expect(await canvasAssets.read(topicResourcePath('topics', roundtripped.id), asset)).toEqual(png);
+  });
+
+  it('原生旧文件和 ZIP 必须向各自空白目标上传，裸正文不能借共享目录获取图片', async () => {
+    const dbName = crypto.randomUUID();
+    const topics = new BrowserTopicPort({ dbName });
+    openPorts.push(topics);
+    dbNames.push(dbName);
+    const canvasAssets = createCanvasAssetPort(false);
+    const bytes = samplePng();
+    const sourcePath = 'old/legacy.md';
+    const asset = await canvasAssets.put(sourcePath, bytes, 'image/png');
+    const canvas = serializeCanvasDocument({ version: 1, id: 'old', title: '', elements: [], files: { image: asset } });
+    const text = ['```canvas', canvas, '```'].join('\n');
+    const files = { read: async (path: string) => ({ path, text, revision: '1' }) };
+    const uploads: string[] = [];
+    const options = {
+      topics, canvasAssets, topicsDir: 'native', files, name: '导入',
+      assetsFor: (id: string) => topicAssets({ async rpc<T>(action: string, params: Record<string, unknown>) {
+        expect(action).toBe('put_topic_asset');
+        expect(params.topic).toBe(id);
+        expect((await topics.read(id)).text).toBe('');
+        const uploaded = Uint8Array.from(atob(String(params.base64)), c => c.charCodeAt(0));
+        expect(uploaded).toEqual(bytes);
+        uploads.push(id);
+        const saved = await canvasAssets.put(topicResourcePath('native', id), uploaded, 'image/png');
+        return { nextOffset: bytes.length, asset: saved } as T;
+      } }, id, topicResourcePath('native', id)),
+    };
+    const legacy = await importMarkdownTopic({ ...options, sourcePath, archived: true });
+    expect(legacy.archived).toBe(true);
+    const zip = await exportTopicZip({ ...options, text, topicId: legacy.id });
+    const copy = await importZipTopic({ ...options, bytes: zip });
+    expect(copy.text).toBe(text);
+    expect(uploads).toEqual([legacy.id, copy.id]);
+    await expect(importMarkdownTopic({ ...options, rawText: text })).rejects.toThrow('ZIP');
+    await expect(importMarkdownTopic({ ...options, sourcePath: 'native/forged.md' })).rejects.toThrow('ZIP');
+    const failed = { ...options, assetsFor: () => ({ ...canvasAssets, put: async () => { throw new Error('上传失败'); } }) };
+    await expect(importZipTopic({ ...failed, bytes: zip })).rejects.toThrow('上传失败');
+    expect(await topics.list()).toHaveLength(2);
   });
 
   it('独立状态勾选聚合待办遵守父子整组确认规则并保持待办 UUID 稳定', () => {

@@ -5,7 +5,7 @@
 import { EditorState } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { translate } from '../i18n';
 import type { AppConfig, FilePort } from '../contracts';
 import type { CanvasAssetPort } from '../canvas/types';
@@ -180,75 +180,114 @@ export async function migrateCanvasAssets(
   destPath: string,
   text: string,
   canvasAssets: CanvasAssetPort,
+  target = canvasAssets,
 ): Promise<void> {
   const assets = canvasAssetsFromText(text);
   for (const asset of assets) {
     const bytes = await canvasAssets.read(sourcePath, asset);
-    await canvasAssets.put(destPath, bytes, asset.mimeType);
-    await canvasAssets.read(destPath, asset);
+    const saved = await target.put(destPath, bytes, asset.mimeType);
+    if (saved.id !== asset.id || saved.size !== asset.size || saved.path !== asset.path) {
+      throw new Error(translate('画布图片校验失败。'));
+    }
+    await target.read(destPath, asset);
   }
 }
 
-export interface ImportMarkdownTopicOptions {
+interface ImportTopicOptions {
   topics: TopicPort;
-  files: Pick<FilePort, 'read'>;
   canvasAssets: CanvasAssetPort;
+  assetsFor?: (id: string) => CanvasAssetPort;
   topicsDir: string;
   name: string;
+  icon?: string;
+}
+
+export interface ImportMarkdownTopicOptions extends ImportTopicOptions {
+  files: Pick<FilePort, 'read'>;
   /** 本地或旧版来源文件路径；只读不写，同时用于转移同目录 .assets/ 附件。 */
   sourcePath?: string;
   /** 浏览器文件选择器直接读取的 Markdown 正文。 */
   rawText?: string;
-  icon?: string;
   archived?: boolean;
 }
 
-/**
- * 函数职责：把单篇 Markdown（旧配置来源或新选文件）导入为本机主题。
- * 实现思路：先读取来源与转移画布附件，全部校验通过后生成稳定待办锚点并原子建档。
- */
-export async function importMarkdownTopic(options: ImportMarkdownTopicOptions): Promise<TopicDocument> {
-  const topicId = crypto.randomUUID();
-  const destPath = topicResourcePath(options.topicsDir, topicId);
-  let text: string;
-  if (options.sourcePath !== undefined) {
-    text = (await options.files.read(options.sourcePath)).text;
-    await migrateCanvasAssets(options.sourcePath, destPath, text, options.canvasAssets);
-  } else {
-    text = (options.rawText ?? '').replace(/\r\n/g, '\n');
-    // 浏览器和 Android 文件选择器只授予当前文件的读取权，附件须由已有资源库或完整包提供。
-    for (const asset of canvasAssetsFromText(text)) {
-      try { await options.canvasAssets.read(destPath, asset); }
-      catch { throw new Error(translate('缺少画布图片，请导入含附件的完整 ZIP 包。')); }
-    }
+async function importTopic(
+  options: ImportTopicOptions,
+  transfer: (path: string, target: CanvasAssetPort) => Promise<string>,
+): Promise<TopicDocument> {
+  const { topics, canvasAssets, assetsFor } = options;
+  const id = crypto.randomUUID();
+  const input = { id, name: options.name.trim(), icon: options.icon };
+  const path = topicResourcePath(options.topicsDir, id);
+  let empty: TopicDocument | undefined;
+  // 原生端首次上传前建档。正文发布前只能从磁盘复验本次成功上传的图片。
+  let uploaded: string | undefined;
+  const target: CanvasAssetPort = assetsFor ? {
+    async put(dest, bytes, mime) {
+      empty ??= await topics.create({ ...input, text: '', anchors: [] });
+      const saved = await assetsFor(id).put(dest, bytes, mime);
+      uploaded = saved.id;
+      return saved;
+    },
+    read(dest, asset) {
+      if (dest !== path || uploaded !== asset.id) throw new Error(translate('画布图片校验失败。'));
+      return canvasAssets.read(dest, asset);
+    },
+  } : canvasAssets;
+  try {
+    const text = await transfer(path, target);
+    const anchors = createTaskAnchors(parseDocument(text));
+    if (!empty) return topics.create({ ...input, text, anchors });
+    return await topics.save({ id, expectedRevision: empty.revision, operationId: crypto.randomUUID(), text, anchors });
+  } catch (error) {
+    if (empty) await topics.remove(id, empty.revision).catch(() => {});
+    throw error;
   }
-  const anchors = createTaskAnchors(parseDocument(text));
-  const created = await options.topics.create({
-    id: topicId,
-    name: options.name.trim(),
-    icon: options.icon,
-    text,
-    anchors,
-  });
-  if (options.archived) {
-    const archivedSummary = await options.topics.update({
-      id: created.id,
-      expectedRevision: created.revision,
-      name: created.name,
-      icon: created.icon ?? null,
-      archived: true,
-    });
-    return { ...archivedSummary, text: created.text, anchors: created.anchors };
-  }
-  return created;
 }
 
-export interface ImportZipTopicOptions {
-  topics: TopicPort;
-  canvasAssets: CanvasAssetPort;
-  topicsDir: string;
+async function directoryKey(path: string): Promise<string> {
+  const directory = isTauri() ? await invoke<string>('canonical_file_path', { path, create: false }) : path;
+  return documentPathKey(directory).replace(/\/+$/, '');
+}
+
+export async function importMarkdownTopic(options: ImportMarkdownTopicOptions): Promise<TopicDocument> {
+  const created = await importTopic(options, async (dest, target) => {
+    const { sourcePath, files, canvasAssets } = options;
+    const text = sourcePath !== undefined
+      ? (await files.read(sourcePath)).text
+      : (options.rawText ?? '').replace(/\r\n/g, '\n');
+    const assets = canvasAssetsFromText(text);
+    if (!assets.length) return text;
+    const missing = translate('缺少画布图片，请导入含附件的完整 ZIP 包。');
+    if (sourcePath !== undefined) {
+      const directory = sourcePath.slice(0, Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\')) + 1);
+      if (options.assetsFor && await directoryKey(directory) === await directoryKey(options.topicsDir)) throw new Error(missing);
+      await migrateCanvasAssets(sourcePath, dest, text, canvasAssets, target);
+    } else {
+      if (options.assetsFor) throw new Error(missing);
+      for (const asset of assets) {
+        try { await canvasAssets.read(dest, asset); }
+        catch { throw new Error(missing); }
+      }
+    }
+    return text;
+  });
+  return options.archived ? archiveImportedTopic(options.topics, created) : created;
+}
+
+export async function archiveImportedTopic(topics: TopicPort, created: TopicDocument): Promise<TopicDocument> {
+  const summary = await topics.update({
+    id: created.id,
+    expectedRevision: created.revision,
+    name: created.name,
+    icon: created.icon ?? null,
+    archived: true,
+  });
+  return { ...created, ...summary };
+}
+
+export interface ImportZipTopicOptions extends ImportTopicOptions {
   bytes: Uint8Array;
-  name: string;
 }
 
 /**
@@ -258,15 +297,9 @@ export async function importZipTopic(options: ImportZipTopicOptions): Promise<To
   if (options.bytes.byteLength > MAX_CANVAS_BUNDLE_BYTES) {
     throw new Error(translate('完整文档包不能超过 128 MiB。'));
   }
-  const topicId = crypto.randomUUID();
-  const destPath = topicResourcePath(options.topicsDir, topicId);
-  const imported = await importBundle({ bytes: options.bytes, documentPath: destPath, port: options.canvasAssets });
-  const anchors = createTaskAnchors(parseDocument(imported.text));
-  return options.topics.create({
-    id: topicId,
-    name: options.name.trim(),
-    text: imported.text,
-    anchors,
+  return importTopic(options, async (documentPath, port) => {
+    const imported = await importBundle({ bytes: options.bytes, documentPath, port });
+    return imported.text;
   });
 }
 
