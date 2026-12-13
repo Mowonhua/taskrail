@@ -1,0 +1,134 @@
+import { mount, unmount } from 'svelte';
+import type { TaskAnchor } from '../topics/types';
+import { topicErrorCode } from '../topics/errors';
+import {
+  assignmentRows, canDelegate, changeAssignment, delegateTask, rowAgent, unavailable, type RowAction,
+} from './assignment';
+import { preferenceKey, readPreferences, validShortcut, type AssignmentPreferences } from './preferences';
+import type {
+  AgentGrant, Assignment, DelegationRequest, DiscussionOptions, Profile, Role, TaskActivity,
+} from './types';
+import InlineDiscussion from './InlineDiscussion.svelte';
+
+export function createDiscussion(options: DiscussionOptions) {
+  return new Discussion({ ...options });
+}
+
+export class Discussion {
+  readonly options: DiscussionOptions;
+  agents = $state.raw<Profile[]>([]);
+  preferences: AssignmentPreferences;
+  role = $state<Role>('viewer');
+  version = $state(0);
+  focus = $state.raw<{ task: string; commentId: string } | null>(null);
+  private activity: ReturnType<typeof assignmentRows>;
+  private panels = new Set<() => void>();
+  private request = 0;
+  private disposed = false;
+  private extra?: Promise<[{ profile: Profile; role: Role }[], Assignment[]]>;
+
+  constructor(options: DiscussionOptions) {
+    this.options = options;
+    this.activity = assignmentRows([], [], options.profile, options.role);
+    this.role = options.role;
+    this.preferences = readPreferences(options);
+  }
+
+  async refresh(anchors: readonly TaskAnchor[], role = this.role) {
+    if (this.disposed) return null;
+    const { topic, rpc, profile, serviceId } = this.options;
+    const request = ++this.request;
+    this.role = role;
+    try {
+      const [activity, grants] = await Promise.all([
+        rpc<TaskActivity[]>('task_activity', { topic }),
+        canDelegate(profile, role) ? rpc<AgentGrant[]>('agents', {}) : [],
+      ]);
+      if (this.disposed || request !== this.request) return null;
+      this.activity = assignmentRows(activity, anchors, profile, role);
+      this.agents = grants.filter(grant => grant.rights.canUse).map(grant => grant.profile);
+      this.extra = undefined;
+      this.version++;
+      const { defaultAgentId, shortcut, reviewer } = this.preferences;
+      const agents = this.agents.filter(agent => agent.id !== reviewer).map(rowAgent);
+      return {
+        topicId: JSON.stringify([serviceId, profile.id, topic]),
+        rows: this.activity.rows, agents, shortcut,
+        defaultAgentId: agents.some(agent => agent.id === defaultAgentId) ? defaultAgentId : undefined,
+        mountComments: this.mountComments,
+      };
+    } catch (error) {
+      if (this.disposed || request !== this.request) return null;
+      if (['UNAUTHORIZED', 'TOPIC_FORBIDDEN', 'TOPIC_NOT_FOUND'].includes(topicErrorCode(error) ?? '')) this.destroy();
+      throw error;
+    }
+  }
+
+  savePreferences(value: AssignmentPreferences) {
+    if (this.disposed || !canDelegate(this.options.profile, this.role) || !validShortcut(value.shortcut)
+      || value.reviewer && (value.autoComplete || value.defaultAgentId === value.reviewer)) throw unavailable();
+    const json = JSON.stringify(value);
+    localStorage.setItem(preferenceKey(this.options), json);
+    this.preferences = JSON.parse(json);
+  }
+
+  async delegate(request: DelegationRequest, expectedRevision: number) {
+    if (this.disposed || !canDelegate(this.options.profile, this.role) ||
+      !this.activity.rows.get(request.taskId)?.canDelegate) throw unavailable();
+    return delegateTask(this.options, this.agents, this.preferences, request, expectedRevision);
+  }
+
+  activeId(task: string) {
+    return this.activity.active.get(task)?.id ?? null;
+  }
+
+  async change(action: RowAction, task: string, expectedId = this.activeId(task)) {
+    const assignment = this.activity.active.get(task);
+    if (this.disposed || !assignment || assignment.id !== expectedId) throw unavailable();
+    return changeAssignment(this.options, this.role, action, assignment);
+  }
+
+  async context(task: string) {
+    const { topic, rpc, profile } = this.options;
+    const group = this.activity.groups.get(task);
+    const pending = this.extra ??= Promise.all([
+      rpc<{ profile: Profile; role: Role }[]>('members', { topic }),
+      rpc<Assignment[]>('assignments', { topic }),
+    ]);
+    const [members, assignments] = await pending.catch(error => {
+      if (this.extra === pending) this.extra = undefined;
+      throw error;
+    });
+    const people = members.map(member => member.profile);
+    if (group && (group.state === 'running' || group.state === 'delivered')) {
+      people.push(group.agent);
+      if (group.state === 'delivered' && group.reviewer) people.push(group.reviewer);
+    }
+    return {
+      people: people.filter(person => person.id !== profile.id),
+      history: assignments.filter(item => item.task === task || item.id === group?.id),
+    };
+  }
+
+  focusComment(task: string, commentId: string) {
+    this.focus = { task, commentId };
+  }
+
+  readonly mountComments = (host: HTMLElement, task: string, close: () => void) => {
+    if (this.disposed) return () => {};
+    const panel = mount(InlineDiscussion, { target: host, props: { discussion: this, task, close } });
+    const cleanup = () => {
+      if (this.panels.delete(cleanup)) void unmount(panel);
+    };
+    this.panels.add(cleanup);
+    return cleanup;
+  };
+
+  destroy() {
+    this.disposed = true;
+    for (const cleanup of this.panels) cleanup();
+    this.extra = undefined;
+    this.agents = [];
+    this.focus = null;
+  }
+}

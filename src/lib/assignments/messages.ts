@@ -23,4 +23,4 @@ export const states = derived(language, t => ({
 
 export const timestamp = derived(locale, current => new Intl.DateTimeFormat(current, {
   month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-}).format);
+}));
