@@ -1,0 +1,290 @@
+use super::{
+    anchors, validate_id, CreateTopic, Result, SaveTopic, TopicDocument, TopicError, TopicSummary,
+    UpdateTopic,
+};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// 每次请求独立连接，调用方在阻塞线程传入已认证的主体。
+#[derive(Clone, Debug)]
+pub struct TopicRepository {
+    path: PathBuf,
+}
+
+impl TopicRepository {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if path.as_os_str().is_empty() || path == Path::new(":memory:") {
+            return Err(TopicError::invalid("主题数据库需要文件路径。"));
+        }
+        let path = std::path::absolute(path).map_err(TopicError::storage)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(TopicError::storage)?;
+        }
+        let repo = Self { path };
+        let mut conn = repo.connect()?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("schema.sql"))?;
+        tx.commit()?;
+        Ok(repo)
+    }
+
+    fn connect(&self) -> Result<Connection> {
+        let conn = Connection::open(&self.path)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        Ok(conn)
+    }
+
+    fn write<T>(&self, op: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = op(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    pub fn list_topics(&self, actor: &str) -> Result<Vec<TopicSummary>> {
+        validate_actor(actor)?;
+        let conn = self.connect()?;
+        let mut statement = conn.prepare(
+            "SELECT id,name,icon,archived,revision FROM topics
+             WHERE owner_id=?1 AND deleted=0 ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([actor], summary)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn read_topic(&self, actor: &str, id: &str) -> Result<TopicDocument> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction()?;
+        let summary = authorize(&tx, actor, id)?;
+        let (text, json): (String, String) =
+            tx.query_row("SELECT text,anchors FROM topics WHERE id=?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        let anchors = serde_json::from_str(&json).map_err(TopicError::storage)?;
+        Ok(TopicDocument {
+            summary,
+            text,
+            anchors,
+        })
+    }
+
+    pub fn create_topic(&self, actor: &str, input: CreateTopic) -> Result<TopicDocument> {
+        validate_actor(actor)?;
+        validate_id(&input.id)?;
+        validate_name(&input.name)?;
+        let json = anchors::validate(&input.text, &input.anchors)?;
+        self.write(|tx| {
+            let created = tx.execute(
+                "INSERT INTO topics(id,owner_id,name,icon,text,anchors) VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(id) DO NOTHING",
+                params![input.id, actor, input.name, input.icon, input.text, json],
+            )?;
+            if created == 0 {
+                return Err(TopicError::new("TOPIC_EXISTS", "主题标识已被使用。"));
+            }
+            register_tasks(tx, &input.id, &json)?;
+            let summary = TopicSummary {
+                id: input.id,
+                name: input.name,
+                icon: input.icon,
+                archived: false,
+                revision: 1,
+            };
+            record(tx, actor, &summary, "create", None)?;
+            Ok(TopicDocument {
+                summary,
+                text: input.text,
+                anchors: input.anchors,
+            })
+        })
+    }
+
+    pub fn save_topic(&self, actor: &str, input: SaveTopic) -> Result<TopicDocument> {
+        validate_id(&input.operation_id)?;
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &input).map_err(TopicError::storage)?;
+        let digest = format!("{:x}", hash.finalize());
+        self.write(|tx| {
+            let mut summary = authorize(tx, actor, &input.id)?;
+            // 先核对权限，再重放同一请求。正文由匹配的请求提供，日志仅保存当时的元数据。
+            let previous: Option<Option<String>> = tx.query_row(
+                "SELECT CASE WHEN topic_id=?2 AND actor_id=?3 AND request_hash=?4 THEN summary END
+                 FROM topic_operations WHERE operation_id=?1",
+                params![input.operation_id, input.id, actor, digest],
+                |row| row.get(0),
+            ).optional()?;
+            if let Some(previous) = previous {
+                let json = previous
+                    .ok_or_else(|| TopicError::invalid("保存操作标识已被其他请求使用。"))?;
+                summary = serde_json::from_str(&json).map_err(TopicError::storage)?;
+            } else {
+                advance(&mut summary, input.expected_revision)?;
+                let json = anchors::validate(&input.text, &input.anchors)?;
+                register_tasks(tx, &input.id, &json)?;
+                tx.execute(
+                    "UPDATE topics SET revision=?2,text=?3,anchors=?4 WHERE id=?1",
+                    params![input.id, summary.revision, input.text, json],
+                )?;
+                record(
+                    tx,
+                    actor,
+                    &summary,
+                    "save",
+                    Some((&input.operation_id, &digest)),
+                )?;
+            }
+            Ok(TopicDocument {
+                summary,
+                text: input.text,
+                anchors: input.anchors,
+            })
+        })
+    }
+
+    pub fn update_topic(&self, actor: &str, input: UpdateTopic) -> Result<TopicSummary> {
+        self.write(|tx| {
+            let mut summary = authorize(tx, actor, &input.id)?;
+            advance(&mut summary, input.expected_revision)?;
+            validate_name(&input.name)?;
+            summary.name = input.name;
+            summary.icon = input.icon;
+            summary.archived = input.archived;
+            tx.execute(
+                "UPDATE topics SET revision=?2,name=?3,icon=?4,archived=?5 WHERE id=?1",
+                params![
+                    summary.id,
+                    summary.revision,
+                    summary.name,
+                    summary.icon,
+                    summary.archived
+                ],
+            )?;
+            record(tx, actor, &summary, "update", None)?;
+            Ok(summary)
+        })
+    }
+
+    pub fn delete_topic(&self, actor: &str, id: &str, expected_revision: u64) -> Result<()> {
+        self.write(|tx| {
+            let mut summary = authorize(tx, actor, id)?;
+            advance(&mut summary, expected_revision)?;
+            tx.execute(
+                "UPDATE topics SET revision=?2,deleted=1,name='',icon=NULL,text='',anchors='[]'
+                 WHERE id=?1",
+                params![id, summary.revision],
+            )?;
+            tx.execute(
+                "UPDATE topic_operations SET summary=NULL,request_hash=NULL WHERE topic_id=?1",
+                [id],
+            )?;
+            record(tx, actor, &summary, "delete", None)
+        })
+    }
+}
+
+fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {
+    Ok(TopicSummary {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        icon: row.get(2)?,
+        archived: row.get(3)?,
+        revision: row.get(4)?,
+    })
+}
+
+fn validate_actor(actor: &str) -> Result<()> {
+    if actor.trim().is_empty() {
+        return Err(TopicError::new("TOPIC_FORBIDDEN", "缺少用户身份。"));
+    }
+    Ok(())
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        return Err(TopicError::invalid("主题名称不能为空。"));
+    }
+    Ok(())
+}
+
+fn authorize(tx: &Transaction<'_>, actor: &str, id: &str) -> Result<TopicSummary> {
+    validate_actor(actor)?;
+    validate_id(id)?;
+    let (topic, owner): (TopicSummary, String) = tx
+        .query_row(
+            "SELECT id,name,icon,archived,revision,owner_id FROM topics WHERE id=?1 AND deleted=0",
+            [id],
+            |row| Ok((summary(row)?, row.get(5)?)),
+        )
+        .optional()?
+        .ok_or_else(|| TopicError::new("TOPIC_NOT_FOUND", "主题不存在。"))?;
+    if owner != actor {
+        return Err(TopicError::new("TOPIC_FORBIDDEN", "无权访问此主题。"));
+    }
+    Ok(topic)
+}
+
+fn advance(summary: &mut TopicSummary, expected: u64) -> Result<()> {
+    if summary.revision != expected {
+        return Err(TopicError::new(
+            "TOPIC_CONFLICT",
+            "主题已更新，请保留草稿并重新读取。",
+        ));
+    }
+    summary.revision += 1;
+    Ok(())
+}
+
+fn register_tasks(tx: &Transaction<'_>, topic_id: &str, json: &str) -> Result<()> {
+    let reused: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM json_each(?1) a
+         JOIN topic_task_ids t ON t.id=json_extract(a.value,'$.id') WHERE t.topic_id<>?2)",
+        params![json, topic_id],
+        |row| row.get(0),
+    )?;
+    if reused {
+        return Err(TopicError::invalid("待办标识已属于其他主题。"));
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO topic_task_ids(id,topic_id)
+        SELECT json_extract(value,'$.id'),?2 FROM json_each(?1)",
+        params![json, topic_id],
+    )?;
+    Ok(())
+}
+
+fn record(
+    tx: &Transaction<'_>,
+    actor: &str,
+    summary: &TopicSummary,
+    kind: &str,
+    save: Option<(&str, &str)>,
+) -> Result<()> {
+    let (operation_id, request_hash) = save.unzip();
+    let json = save
+        .map(|_| serde_json::to_string(summary))
+        .transpose()
+        .map_err(TopicError::storage)?;
+    tx.execute(
+        "INSERT INTO topic_operations
+         (topic_id,revision,actor_id,kind,operation_id,request_hash,summary)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            summary.id,
+            summary.revision,
+            actor,
+            kind,
+            operation_id,
+            request_hash,
+            json
+        ],
+    )?;
+    Ok(())
+}
