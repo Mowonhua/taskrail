@@ -3,6 +3,7 @@ use super::super::{
     rpc::{Identity, Rpc},
     Result, TopicError, TopicRepository,
 };
+use crate::agent_mcp::{McpBody, McpService};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -29,27 +30,37 @@ pub(super) enum Backend {
 }
 
 impl Backend {
-    fn call(&self, body: &[u8], token: String) -> Result<Value> {
-        let value =
-            serde_json::from_slice(body).map_err(|_| TopicError::invalid("无效的 JSON 请求。"))?;
+    fn dispatch(&self, value: Value, token: String) -> Result<Value> {
         let rpc = Rpc::parse(value)?;
         match self {
             Self::Embedded(store) => rpc.embedded(store, Identity::Session(token)),
             Self::Standalone(repo) => rpc.execute(repo, repo.session(&token)),
         }
     }
+
+    fn mcp(self: &Arc<Self>, origin: url::Url) -> std::io::Result<McpService> {
+        let repo = match self.as_ref() {
+            Self::Embedded(store) => &store.repo,
+            Self::Standalone(repo) => repo,
+        };
+        let backend = self.clone();
+        McpService::new(repo.clone(), &[origin], move |token, request| {
+            backend.dispatch(request, token.to_owned())
+        })
+        .ok_or_else(|| std::io::Error::other("缺少 MCP 服务地址。"))
+    }
 }
 
-fn response(status: StatusCode, body: Value) -> Response<Full<Bytes>> {
+fn response(status: StatusCode, body: Value) -> Response<McpBody> {
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "application/json")
         .header(CACHE_CONTROL, "no-store")
-        .body(Full::new(Bytes::from(body.to_string())))
+        .body(Full::new(Bytes::from(body.to_string())).boxed())
         .expect("固定响应头有效")
 }
 
-fn error(error: TopicError) -> Response<Full<Bytes>> {
+fn error(error: TopicError) -> Response<McpBody> {
     let status = match error.code {
         "UNAUTHORIZED" | "INVALID_CREDENTIALS" => StatusCode::UNAUTHORIZED,
         "TOPIC_FORBIDDEN" => StatusCode::FORBIDDEN,
@@ -70,9 +81,18 @@ fn error(error: TopicError) -> Response<Full<Bytes>> {
 async fn handle(
     req: Request<Incoming>,
     backend: Arc<Backend>,
+    mcp: McpService,
     jobs: Arc<Semaphore>,
-) -> Result<Response<Full<Bytes>>> {
+) -> Result<Response<McpBody>> {
+    let permit = || {
+        jobs.try_acquire_owned()
+            .map_err(|_| TopicError::new("TOPIC_LOCKED", "服务正忙，请稍后重试。"))
+    };
     match (req.method(), req.uri().path()) {
+        (_, "/mcp") => {
+            let _permit = permit()?;
+            return Ok(mcp.handle(req).await);
+        }
         (&Method::GET, "/api/v1/health") => {
             return Ok(response(StatusCode::OK, json!({"service":"taskrail"})))
         }
@@ -108,13 +128,13 @@ async fn handle(
         .await
         .map_err(|_| TopicError::new("REQUEST_TOO_LARGE", "无法读取请求或请求过大。"))?
         .to_bytes();
-    let permit = jobs
-        .try_acquire_owned()
-        .map_err(|_| TopicError::new("TOPIC_LOCKED", "服务正忙，请稍后重试。"))?;
+    let permit = permit()?;
     spawn_blocking(move || {
         let _permit = permit;
+        let value =
+            serde_json::from_slice(&body).map_err(|_| TopicError::invalid("无效的 JSON 请求。"))?;
         backend
-            .call(&body, token)
+            .dispatch(value, token)
             .map(|data| response(StatusCode::OK, data))
     })
     .await
@@ -124,10 +144,11 @@ async fn handle(
 async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     backend: Arc<Backend>,
+    mcp: McpService,
     jobs: Arc<Semaphore>,
 ) {
     let service = service_fn(move |request| {
-        let call = handle(request, backend.clone(), jobs.clone());
+        let call = handle(request, backend.clone(), mcp.clone(), jobs.clone());
         async move { Ok::<_, Infallible>(call.await.unwrap_or_else(error)) }
     });
     let _ = http1::Builder::new()
@@ -141,6 +162,10 @@ pub(super) async fn serve(
     tls: Option<TlsAcceptor>,
     backend: Arc<Backend>,
 ) -> std::io::Result<()> {
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let origin = url::Url::parse(&format!("{scheme}://{}", listener.local_addr()?))
+        .map_err(std::io::Error::other)?;
+    let mcp = backend.mcp(origin)?;
     let mut connections = JoinSet::new();
     let jobs = Arc::new(Semaphore::new(8));
     loop {
@@ -167,14 +192,15 @@ pub(super) async fn serve(
         }
         let tls = tls.clone();
         let backend = backend.clone();
+        let mcp = mcp.clone();
         let jobs = jobs.clone();
         connections.spawn(timeout(Duration::from_secs(30), async move {
             if let Some(tls) = tls {
                 if let Ok(stream) = tls.accept(socket).await {
-                    serve_connection(stream, backend, jobs).await;
+                    serve_connection(stream, backend, mcp, jobs).await;
                 }
             } else {
-                serve_connection(socket, backend, jobs).await;
+                serve_connection(socket, backend, mcp, jobs).await;
             }
         }));
     }

@@ -6,6 +6,7 @@ import { derived, readonly, writable } from 'svelte/store';
 import { coreMessages } from './core-messages';
 import { appMessages } from './app-messages';
 import { editorMessages } from './editor-messages';
+import { taskRowMessages } from './task-row-messages';
 import { platformMessages } from './platform-messages';
 import { collaborationMessages } from './collaboration-messages';
 
@@ -54,7 +55,10 @@ export function setLocalePreference(preference: LocalePreference): void {
 /** 函数职责：翻译调用时语言下的界面文案；输入说明：不得传入用户正文；输出说明：插值后的文本；实现思路：委托当前语言翻译器。 */
 export const translate: Translator = (source, parameters) => createTranslator(currentLocale)(source, parameters);
 
-const messages: Record<string, string> = { ...coreMessages, ...appMessages, ...editorMessages, ...platformMessages, ...collaborationMessages };
+const messages: Record<string, string> = {
+  ...coreMessages, ...appMessages, ...editorMessages, ...platformMessages,
+  ...collaborationMessages, ...taskRowMessages,
+};
 let currentPreference: LocalePreference = 'zh-CN';
 let currentLocale: Locale = 'zh-CN';
 const languageStore = writable<Locale>(currentLocale);

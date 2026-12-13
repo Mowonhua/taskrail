@@ -11,8 +11,9 @@ fn main() {
         // 因此所有 Windows 链接目标都需要 Common Controls v6 的激活清单。
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
-        // 两个二进制目标已由 Tauri 嵌入清单，禁止链接器重复生成。
+        // 各二进制目标已由 Tauri 嵌入清单，禁止链接器重复生成。
         println!("cargo:rustc-link-arg-bin=taskrail=/MANIFEST:NO");
         println!("cargo:rustc-link-arg-bin=taskrail-server=/MANIFEST:NO");
+        println!("cargo:rustc-link-arg-bin=taskrail-agent=/MANIFEST:NO");
     }
 }

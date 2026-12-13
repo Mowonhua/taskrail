@@ -1,0 +1,211 @@
+mod client;
+mod workspace;
+
+use crate::{
+    agent_mcp::ToolServer,
+    agent_tools::{ToolError, ACTIONS},
+};
+use clap::{builder::PathBufValueParser, Arg, ArgAction, Command};
+use client::{config_error, service_url, RpcClient};
+use rmcp::ServiceExt;
+use serde_json::{json, Map, Value};
+use std::{
+    env,
+    io::{self, IsTerminal, Read, Write},
+    path::PathBuf,
+    sync::Arc,
+};
+use workspace::{Binding, WorkspaceConnection};
+
+fn command() -> Command {
+    let mut command = Command::new("taskrail-agent")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Taskrail Agent 命令行与 STDIO MCP")
+        .long_about("Taskrail Agent 命令行与 STDIO MCP。既可使用 --workspace 和 --url 选取本机连接，也可由宿主成对注入 TASKRAIL_AGENT_URL 和 TASKRAIL_AGENT_TOKEN。")
+        .arg_required_else_help(true)
+        .subcommand_required(true)
+        .arg(Arg::new("workspace")
+            .long("workspace")
+            .global(true)
+            .value_name("DIR")
+            .value_parser(PathBufValueParser::new())
+            .help("连接所属工作区，也可设置 TASKRAIL_AGENT_WORKSPACE"))
+        .arg(Arg::new("url")
+            .long("url")
+            .global(true)
+            .value_name("URL")
+            .help("选定服务地址，也可设置 TASKRAIL_AGENT_URL"))
+        .subcommand(Command::new("connect")
+            .about("从标准输入读取 Agent 会话令牌并绑定工作区与服务")
+            .arg(Arg::new("certificate")
+                .long("certificate")
+                .value_name("BASE64_DER")
+                .help("服务公布的局域网 HTTPS 证书")))
+        .subcommand(Command::new("disconnect").about("移除当前工作区与服务的本机绑定"))
+        .subcommand(Command::new("mcp").about("为宿主启动 STDIO MCP"));
+    for action in ACTIONS {
+        command = command.subcommand(
+            Command::new(action.name)
+                .about(action.description)
+                .after_help(action.parameters_help())
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("从标准输入读取参数 JSON 对象"),
+                ),
+        );
+    }
+    command
+}
+
+fn get_env(key: &str) -> Result<Option<String>, ToolError> {
+    env::var_os(key)
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| config_error("Agent 连接环境变量须为 UTF-8。"))
+        })
+        .transpose()
+}
+
+fn read_token() -> Result<String, ToolError> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err(config_error("请从宿主或凭证管理器通过管道传入令牌。"));
+    }
+    let mut token = String::new();
+    stdin
+        .lock()
+        .take(256)
+        .read_to_string(&mut token)
+        .map_err(|_| ToolError::unauthorized())?;
+    if token.len() == 256 {
+        return Err(ToolError::unauthorized());
+    }
+    Ok(token.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+fn read_parameters() -> Result<Map<String, Value>, ToolError> {
+    let invalid = || {
+        ToolError::new(
+            "INVALID_ARGUMENT",
+            "标准输入须为不超过 4 MiB 的参数 JSON 对象。",
+        )
+    };
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid())?;
+    if bytes.len() > LIMIT {
+        return Err(invalid());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| invalid())
+}
+
+fn print(value: Value) -> Result<(), ToolError> {
+    writeln!(io::stdout().lock(), "{value}")
+        .map_err(|_| ToolError::new("OUTPUT_FAILED", "无法写入标准输出。"))
+}
+
+pub async fn run() -> Result<(), String> {
+    run_command().await.map_err(|error| error.to_string())
+}
+
+async fn run_command() -> Result<(), ToolError> {
+    let args = command().get_matches();
+    let (name, params) = args.subcommand().expect("已选择子命令");
+    let request = ACTIONS
+        .iter()
+        .find(|action| action.name == name)
+        .map(|action| {
+            let parameters = if params.get_flag("json") {
+                read_parameters()?
+            } else {
+                Map::new()
+            };
+            action.request(parameters)
+        })
+        .transpose()?;
+
+    let env_url = get_env("TASKRAIL_AGENT_URL")?;
+    let env_token = get_env("TASKRAIL_AGENT_TOKEN")?;
+    let env_cert = get_env("TASKRAIL_AGENT_CERTIFICATE")?;
+    let selected_url = args.get_one::<String>("url");
+    if env_token.is_some() && (selected_url.is_some() || matches!(name, "connect" | "disconnect")) {
+        return Err(config_error(
+            "通过环境注入的令牌只与 TASKRAIL_AGENT_URL 一起使用。",
+        ));
+    }
+    let url = service_url(
+        selected_url
+            .map(String::as_str)
+            .or(env_url.as_deref())
+            .ok_or_else(|| config_error("请指定 --url 或 TASKRAIL_AGENT_URL。"))?,
+    )?;
+    let (client, profile) = if let Some(token) = env_token {
+        let client = RpcClient::new(&url, env_cert.as_deref(), token)?;
+        let profile = client.verified_profile(None).await?;
+        (client, profile)
+    } else {
+        if env_cert.is_some() {
+            return Err(config_error("TASKRAIL_AGENT_CERTIFICATE 用于环境注入连接。保存连接时请用 connect --certificate。"));
+        }
+        let workspace = args
+            .get_one::<PathBuf>("workspace")
+            .cloned()
+            .or_else(|| env::var_os("TASKRAIL_AGENT_WORKSPACE").map(PathBuf::from));
+        let connection = WorkspaceConnection::new(workspace.as_deref(), &url)?;
+        match name {
+            "connect" => {
+                let certificate = params.get_one::<String>("certificate").cloned();
+                let token = read_token()?;
+                let client = RpcClient::new(&url, certificate.as_deref(), token.clone())?;
+                let profile = client.verified_profile(None).await?;
+                connection.save(Binding {
+                    origin: url.origin().ascii_serialization(),
+                    certificate,
+                    agent: profile["id"].as_str().expect("Agent 标识已校验").to_owned(),
+                    token,
+                })?;
+                return print(profile);
+            }
+            "disconnect" => {
+                connection.remove()?;
+                return print(json!(null));
+            }
+            _ => {
+                let binding = connection.load()?;
+                let client = RpcClient::new(&url, binding.certificate.as_deref(), binding.token)?;
+                let profile = client.verified_profile(Some(&binding.agent)).await?;
+                (client, profile)
+            }
+        }
+    };
+    if name == "mcp" {
+        let service = ToolServer::Stdio(Arc::new(move |request| {
+            let client = client.clone();
+            Box::pin(async move { client.call(request).await })
+        }));
+        let running = service
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|_| ToolError::new("MCP_TRANSPORT_ERROR", "无法建立 STDIO MCP 连接。"))?;
+        running
+            .waiting()
+            .await
+            .map_err(|_| ToolError::new("MCP_TRANSPORT_ERROR", "STDIO MCP 连接异常结束。"))?;
+        return Ok(());
+    }
+    if name == "profile" {
+        return print(profile);
+    }
+    print(
+        client
+            .call(request.expect("操作子命令已生成 RPC 请求"))
+            .await?,
+    )
+}
