@@ -5,6 +5,7 @@
 import type { ProjectView, ViewMode } from '../contracts';
 import type { ClipboardPort } from '../clipboard';
 import type { CanvasAsset, CanvasSession } from '../canvas/types';
+import type { TaskAnchor } from './task-anchors';
 
 /**
  * 结构职责：注入文档和应用反馈端口。
@@ -16,6 +17,8 @@ export interface EditorOptions {
   nativeSelection?: boolean;
   text: string;
   mode: ViewMode;
+  /** 持久化的待办锚点身份；仅按坐标对齐初始正文，缺失项生成新 UUID。 */
+  taskAnchors?: readonly TaskAnchor[];
   onChange: (text: string) => void;
   /** 纯折叠/展开状态变化时通知应用保存界面配置，不触发正文保存或修改文本历史。 */
   onUIChange?: () => void;

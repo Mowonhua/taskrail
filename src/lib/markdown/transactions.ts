@@ -122,14 +122,14 @@ export function moveItemChanges(model: DocumentModel, sourceFrom: number, before
 export function moveItemPosition(model: DocumentModel, sourceFrom: number, beforeFrom: number | null, position: number): number {
   const source = requireItem(model, sourceFrom);
   if (position < source.moveFrom || position > source.moveTo) return position;
-  const target = moveTarget(model, source, beforeFrom).position;
-  if (target === source.moveFrom || target === source.moveTo) return position;
+  const target = moveTarget(model, source, beforeFrom);
+  if (target.position === source.moveFrom || target.position === source.moveTo) return position;
   const last = model.items.filter(item => item.parentFrom === source.parentFrom && item.listFrom === source.listFrom).at(-1)!;
-  if (target === last.moveTo) {
+  if (target.listFrom === source.listFrom && target.position === last.moveTo) {
     return last.to - (source.moveTo - source.moveFrom) + (source.moveTo - source.to) + position - source.moveFrom;
   }
-  const prefix = target > 0 && model.text[target - 1] !== '\n' ? (model.text.includes('\r\n') ? 2 : 1) : 0;
-  return target - (target > source.moveFrom ? source.moveTo - source.moveFrom : 0) + prefix + position - source.moveFrom;
+  const prefix = target.position > 0 && model.text[target.position - 1] !== '\n' ? (model.text.includes('\r\n') ? 2 : 1) : 0;
+  return target.position - (target.position > source.moveFrom ? source.moveTo - source.moveFrom : 0) + prefix + position - source.moveFrom;
 }
 /**
  * 函数职责：整体缩进或反缩进列表项，包括代码与隐藏后代。

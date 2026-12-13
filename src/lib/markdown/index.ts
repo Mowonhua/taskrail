@@ -8,5 +8,5 @@ export { taskToggleChanges, moveItemChanges, moveItemPosition, indentItemChanges
 export { getHiddenRanges, searchTasks, foldKey, taskIsArchived, taskIsComplete, completedChildGroups } from './projection';
 export { searchDocument } from './search';
 export { markdownExtensions, mathExtension } from './syntax';
-export { archiveSections, normalizeArchiveChanges } from './archive';
-export type { ArchiveSection } from './archive';
+export { archiveSections, normalizeArchiveChanges, planArchiveLayout } from './archive';
+export type { ArchiveLayoutPlan, ArchiveSection } from './archive';
