@@ -87,7 +87,6 @@ describe('BrowserTopicPort', () => {
     });
     await firstPort.close();
 
-    // 重新实例化端口模拟页面刷新重开，并核验 list() 事务只访问 summaries 存储。
     const reopened = createIsolatedPort();
     const transactionSpy = vi.spyOn(IDBDatabase.prototype, 'transaction');
     const summaries = await reopened.list();
@@ -139,7 +138,6 @@ describe('BrowserTopicPort', () => {
 
     await expect(port.remove(TOPIC_1, 1)).rejects.toMatchObject({ code: 'TOPIC_CONFLICT' });
 
-    // 同一基线并发发起两个不同操作：只能成功一个，另一个报 TOPIC_CONFLICT。
     const [first, second] = await Promise.allSettled([
       port.save({
         id: TOPIC_1,
@@ -211,7 +209,6 @@ describe('BrowserTopicPort', () => {
     expect((await port.read(TOPIC_1)).revision).toBe(3);
     expect((await port.read(TOPIC_1)).text).toBe('- [ ] v3');
 
-    // 同一 operationId 夹带不同正文必须拒绝。
     await expect(port.save({
       ...firstInput,
       text: '- [ ] 被篡改',
@@ -249,7 +246,6 @@ describe('BrowserTopicPort', () => {
     expect(swapped.text).toBe(identicalText);
     expect(swapped.anchors.map(anchor => anchor.id)).toEqual([ANCHOR_B, ANCHOR_A]);
 
-    // 复用同一 operationId 但锚点顺序不同应被识别为负载不一致。
     await expect(port.save({
       id: TOPIC_1,
       expectedRevision: 1,
@@ -275,7 +271,6 @@ describe('BrowserTopicPort', () => {
       anchors: [{ id: ANCHOR_A, from: 0, marker: 2, to: 7, parentId: null }],
     });
 
-    // 省略 icon 保留既有图标；传 null 清除图标。
     const renamed = await port.update({
       id: TOPIC_1,
       expectedRevision: 1,
@@ -305,7 +300,6 @@ describe('BrowserTopicPort', () => {
     });
     expect('icon' in cleared).toBe(false);
 
-    // 写一条操作日志后删除，验证删除同步清理摘要、正文与操作日志。
     const saved = await port.save({
       id: TOPIC_1,
       expectedRevision: 3,
@@ -320,7 +314,6 @@ describe('BrowserTopicPort', () => {
     await expect(port.read(TOPIC_1)).rejects.toMatchObject({ code: 'TOPIC_NOT_FOUND' });
     await expect(port.remove(TOPIC_1, 4)).rejects.toMatchObject({ code: 'TOPIC_NOT_FOUND' });
 
-    // 删除后同 ID 与同 operationId 可重新创建并保存，无旧操作日志残留。
     await port.create({ id: TOPIC_1, name: '重建', text: '新正文', anchors: [] });
     const resaved = await port.save({
       id: TOPIC_1,
@@ -332,7 +325,6 @@ describe('BrowserTopicPort', () => {
     expect(resaved.revision).toBe(2);
     expect(resaved.text).toBe('二次正文');
 
-    // 边界非法输入返回 TOPIC_INVALID。
     await expect(port.read('not-a-uuid')).rejects.toMatchObject({ code: 'TOPIC_INVALID' });
     await expect(port.create({
       id: TOPIC_2,

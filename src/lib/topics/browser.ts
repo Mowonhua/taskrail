@@ -322,7 +322,6 @@ export class BrowserTopicPort implements TopicPort {
   }
 
   async list(): Promise<TopicSummary[]> {
-    // 仅打开 summaries 只读事务，不读取 Markdown 正文、锚点或操作日志。
     return this.runTransaction<TopicSummary[]>([STORE_SUMMARIES], 'readonly', (transaction, _fail, finish) => {
       const request = transaction.objectStore(STORE_SUMMARIES).getAll();
       request.onsuccess = () => {

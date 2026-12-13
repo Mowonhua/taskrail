@@ -2455,7 +2455,6 @@ describe('主题全文搜索与聚合排除', () => {
     await vi.waitFor(() => expect(document.querySelectorAll('.search-result')).toHaveLength(1));
     expect(document.querySelector('.search-results')?.textContent).toContain('折叠父待办');
 
-    // 点击折叠任务续行命中，自动切换项目并展开折叠正文。
     document.querySelector<HTMLButtonElement>('.search-result')!.click(); await tick();
     await vi.waitFor(() => expect(crumbName()).toBe(secondProject.name));
     expect(documentInput().textContent).toContain('折叠续行 独有词');
@@ -2488,7 +2487,6 @@ describe('主题全文搜索与聚合排除', () => {
     expect(documentInput().textContent).toContain('旧主题独有段落');
     expect((await files.loadConfig())?.activeProjectId).toBe(firstProject.id);
 
-    // 归档分区内的非任务备注在预览中隐藏，定位时自动切入归档源码视图保证原文可见。
     button(/^搜索/).click(); await tick();
     searchInput().value = '历史归档独有备注';
     searchInput().dispatchEvent(new Event('input', { bubbles: true })); await tick();
@@ -2507,12 +2505,10 @@ describe('主题全文搜索与聚合排除', () => {
     // 不写入共享项目元数据。
     expect((await files.loadConfig())?.projects.find(project => project.id === secondProject.id)).toEqual(secondProject);
 
-    // 全部待办排除乙项目，仅显示甲项目。
     button(/全部待办/).click(); await tick();
     await vi.waitFor(() => expect(document.querySelector('.aggregate')?.textContent).toContain('甲聚合任务'));
     expect(document.querySelector('.aggregate')?.textContent).not.toContain('乙独立任务');
 
-    // 退出聚合不影响全文搜索与点击定位。
     button(/^搜索/).click(); await tick();
     searchInput().value = '乙独立任务';
     searchInput().dispatchEvent(new Event('input', { bubbles: true })); await tick();
@@ -2521,7 +2517,6 @@ describe('主题全文搜索与聚合排除', () => {
     await vi.waitFor(() => expect(crumbName()).toBe(secondProject.name));
     expect(documentInput().textContent).toContain('乙独立任务');
 
-    // 重启后偏好保持生效，可在菜单恢复加入全部待办。
     await remount();
     button(/全部待办/).click(); await tick();
     await vi.waitFor(() => expect(document.querySelector('.aggregate')?.textContent).toContain('甲聚合任务'));

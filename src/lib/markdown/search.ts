@@ -15,7 +15,6 @@ const HEADING_RE = /^(ATX|Setext)Heading[1-6]$/;
 const STRIPPED_MARKS = new Set(['CommentBlock', 'Comment', 'HeaderMark', 'ListMark', 'TaskMarker', 'QuoteMark', 'CodeMark', 'TableDelimiter']);
 const TEXT_BLOCKS = new Set(['Paragraph', 'FencedCode', 'CodeBlock', 'MathBlock', 'Table']);
 
-/** 合并并按起点排序重叠区间，供文本提取跳过排除区域。 */
 function mergeExclusions(ranges: TextRange[], floor: number, ceil: number): TextRange[] {
   const merged: TextRange[] = [];
   for (const raw of ranges) {
@@ -185,7 +184,6 @@ export function searchDocument(model: DocumentModel, query: string, options: Doc
   const archiveSectionAt = (pos: number): ArchiveSection | undefined => sections.find(section => pos >= section.headingTo && pos < section.to);
   const inArchiveSection = (pos: number): boolean => sections.some(section => pos >= section.from && pos < section.to);
 
-  // 预先清理所有非系统归档头标题，供章节归属上下文与标题命中复用。
   const userHeadings = model.headings
     .filter(heading => !inArchiveHeader(heading.from))
     .map(heading => ({
