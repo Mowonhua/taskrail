@@ -1,16 +1,18 @@
 <script lang="ts">
   /** 文件职责：组织扁平主题导航、唯一编辑视图、全文检索、聚合待办、迁移导入导出与保存反馈。 */
   import { defaultPreferences } from './lib/config-defaults';
-  import { onMount, tick } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { onMount, tick, untrack } from 'svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     AccountAvatar, AgentPanel, ServicePanel, SharePanel,
-    createLocalConnection, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey,
+    createLocalConnection, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, rpc,
     type Profile, type Role, type ServiceConnection,
   } from './lib/collaboration';
   import { ConnectionVault } from './lib/collaboration/vault';
   import { canWrite, disconnected, ServiceTopics } from './lib/session/service-topics';
-  import { setTopicWritable } from './lib/session/topic-permissions';
+  import { migrateTopicCopy } from './lib/session/migrate-topic';
+  import { applyRemoteDocument, showPresence, subscribeTopic, topicAssets, type LiveClient, type OfflineOptions } from './lib/live';
+  import { publishSelection, setTopicWritable } from './lib/session/topic-permissions';
   import { topicErrorCode } from './lib/topics/errors';
   import { locale, t, setLocalePreference } from './lib/i18n';
   import { fly } from 'svelte/transition';
@@ -67,7 +69,7 @@
   import CanvasPanel from './lib/canvas/CanvasPanel.svelte';
   import './lib/canvas/canvas.css';
   import { createCanvasAssetPort, nativeSaveCanvasFile } from './lib/canvas/assets';
-  import { canvasAssetsFromText, scanCanvasBlocks } from './lib/canvas/model';
+  import { scanCanvasBlocks } from './lib/canvas/model';
   import type { CanvasSession } from './lib/canvas/types';
   import { createTopicBackupController, TauriTopicBackupPort } from './lib/topics/backups';
 
@@ -285,6 +287,128 @@
     return textOutsideRanges(model.text, [...hidden, ...canvases]);
   });
 
+  const offlineServices = new SvelteSet<string>();
+  const conflicts = new SvelteMap<string, { local: TopicDocument; external: TopicDocument }>();
+  const conflict = $derived(activeTopic && conflicts.get(activeTopic.id));
+  const localClient: LiveClient = { rpc: (action, params) => rpc(action, params, null) };
+  const liveSession = $derived.by(() => {
+    void version;
+    return native && screen === 'project' && active?.saver.isPersisted ? active : null;
+  });
+  let live: ReturnType<typeof subscribeTopic> | undefined;
+
+  function offlineEvents(library: ServiceTopics): Omit<OfflineOptions, 'scope' | 'client' | 'port'> {
+    const current = () => !disposed && libraries.get(library.prefix) === library;
+    return {
+      onOffline: offline => {
+        if (!current()) return;
+        if (offline) offlineServices.add(library.prefix);
+        else offlineServices.delete(library.prefix);
+      },
+      onRevoked: id => {
+        if (!current()) return;
+        if (id) removeTopics(new Set([library.virtualId(id)]));
+        else {
+          changeConnections(connections.filter(item => item.id !== library.connectionId));
+          if (selectedService === library.connectionId) selectedService = LOCAL_CONNECTION_ID;
+        }
+      },
+      onRole: (id, role) => {
+        if (current()) applyRole(library.virtualId(id), role);
+      },
+      onConflict: (local, external) => {
+        if (!current()) return;
+        const id = library.virtualId(local.id);
+        conflicts.set(id, { local, external });
+        if (active?.topic.id === id && editor) setTopicWritable(editor.view, false);
+      },
+      onSaved: doc => {
+        if (!current()) return;
+        const id = library.virtualId(doc.id);
+        const session = sessions.get(id);
+        if (session) void session.saver.checkExternal();
+        else if (topicSummaries.some(item => item.id === id)) upsertTopicSummary(toSummary(library.scoped(doc)));
+      },
+    };
+  }
+
+  function replay(library: ServiceTopics): void {
+    void library.offline.syncPending().then(results => {
+      if (disposed || libraryFor(library.prefix) !== library) return;
+      if (results.some(result => result.status === 'rejected')) notify($t('部分草稿尚未同步。'));
+      if (results.length) scheduleIndex();
+    }).catch(error => {
+      if (!disposed && libraries.get(library.prefix) === library) notify(errorMessage(error));
+    });
+  }
+
+  function watchTopic(session: TopicSession, controller: EditorController) {
+    const id = session.topic.id;
+    const port = portFor(id);
+    const library = port instanceof ServiceTopics ? port : undefined;
+    const topic = library?.rawId(id) ?? id;
+    const view = controller.view;
+    const { saver } = session;
+    const revision = () => Number(saver.diskSnapshot.revision);
+    const current = () => !disposed && active === session && screen === 'project' && sessions.get(id) === session;
+    const busy = () => switching || backupBusy || backupController?.writebackBlocked || view.composing || !!canvasSession;
+    showPresence(view, [], revision());
+    publishSelection(view, () => live?.publish());
+    const subscription = subscribeTopic({
+      client: library?.client ?? localClient,
+      topic, revision,
+      selection: () => current() && !busy() && !saver.hasLocalChanges && !conflicts.has(id) && revision() > 0
+        ? view.state.selection.main : null,
+      onDocument: async doc => {
+        if (!current() || busy() || conflicts.has(id)) return;
+        if (saver.hasLocalChanges && !await saver.flush()) return;
+        if (current() && !busy() && revision() !== doc.revision) await saver.checkExternal();
+      },
+      onRole: role => {
+        if (!current() || roles.get(id) === role) return;
+        applyRole(id, role);
+        void library?.offline.noteRole(topic, role).catch(error => { if (current()) notify(errorMessage(error)); });
+      },
+      onEvent: () => {
+        if (!current()) return;
+        if (library && (offlineServices.delete(library.prefix) || revision() < 0)) replay(library);
+        if (screen === 'all' || searchOpen) scheduleIndex();
+      },
+      onPresence: cursors => { if (current()) showPresence(view, cursors, revision()); },
+      onRevoked: error => {
+        if (!current()) return;
+        if (library) void library.offline.revoke(topic, error).catch(cause => notify(errorMessage(cause)));
+        else removeTopics(new Set([id]));
+      },
+      onError: error => {
+        if (!current()) return;
+        if (library && topicErrorCode(error) === 'TOPIC_NETWORK') offlineServices.add(library.prefix);
+      },
+    });
+    live = subscription;
+    return () => {
+      subscription.stop();
+      if (live === subscription) live = undefined;
+    };
+  }
+
+  $effect(() => {
+    const session = liveSession;
+    const controller = editor;
+    if (!session || !controller) return;
+    return untrack(() => watchTopic(session, controller));
+  });
+
+  function assetsFor(id: string) {
+    const port = portFor(id);
+    if (!(port instanceof ServiceTopics)) {
+      if (!native || !sessions.get(id)?.saver.isPersisted) return canvasAssets;
+      const upload = topicAssets(localClient, id, topicResourcePath(topicsDir, id));
+      return { put: upload.put, read: canvasAssets.read.bind(canvasAssets) };
+    }
+    return topicAssets(port.client, port.rawId(id), topicResourcePath(topicsDir, id));
+  }
+
   function libraryFor(id: string): ServiceTopics | undefined {
     if (!id.startsWith('r_')) return undefined;
     return libraries.get(id.slice(0, id.lastIndexOf('_') + 1));
@@ -308,13 +432,18 @@
   }
 
   function editable(id: string): boolean {
-    return !native || canWrite(roles.get(id));
+    return !native || canWrite(roles.get(id)) && !conflicts.has(id);
   }
 
   function applyRole(id: string, role: Role): void {
+    if (active?.topic.id === id && !canWrite(role) && canvasSession && !canvasSession.readOnly) {
+      void canvasPanel?.flush();
+      closeCanvas();
+    }
     roles.set(id, role);
     if (active?.topic.id === id && editor) {
-      setTopicWritable(editor.view, canWrite(role));
+      setTopicWritable(editor.view, editable(id));
+      if (!canWrite(role)) void active.saver.protectChanges().catch(error => notify(errorMessage(error)));
       active.state = editor.state;
     }
   }
@@ -332,8 +461,10 @@
     } catch (error) {
       if (!disposed && (!remote || libraryFor(id) === port)) {
         const code = topicErrorCode(error);
+        if (code === 'TOPIC_NETWORK' && port instanceof ServiceTopics && roles.has(id)) return;
         if (code === 'TOPIC_FORBIDDEN' || code === 'TOPIC_NOT_FOUND' || code === 'UNAUTHORIZED') {
-          removeTopics(new Set([id]));
+          if (port instanceof ServiceTopics) await port.offline.revoke(raw, error);
+          else removeTopics(new Set([id]));
         }
       }
       throw error;
@@ -344,6 +475,7 @@
     if (!ids.size) return;
     ++openGeneration;
     ++indexGeneration;
+    if (active && ids.has(active.topic.id)) void canvasPanel?.flush();
     captureUI();
     for (const id of ids) {
       const session = sessions.get(id);
@@ -354,6 +486,7 @@
       }
       indexCache.delete(id);
       roles.delete(id);
+      conflicts.delete(id);
       delete aggregateLimits[id];
     }
     if (topicMenu && ids.has(topicMenu.topic.id)) topicMenu = null;
@@ -402,8 +535,9 @@
       refreshes.delete(old.id);
       for (const [prefix, library] of libraries) {
         if (library.connectionId !== old.id) continue;
-        library.close();
         libraries.delete(prefix);
+        offlineServices.delete(prefix);
+        void library.close().catch(error => notify(errorMessage(error)));
         for (const topic of topicSummaries) if (topic.id.startsWith(prefix)) removed.add(topic.id);
       }
     }
@@ -422,12 +556,12 @@
     try {
       if (connection.sessionExpires * 1000 <= Date.now()) throw disconnected();
       const existing = [...libraries.values()].find(item => item.connectionId === key);
-      const library = existing ?? await ServiceTopics.connect(connection);
+      const library = existing ?? await ServiceTopics.connect(connection, offlineEvents);
       if (!current()) return;
+      libraries.set(library.prefix, library);
       const summaries = await library.list();
       if (!current()) return;
       const visible = new Set(summaries.map(item => item.id));
-      libraries.set(library.prefix, library);
       removeTopics(new Set(topicSummaries.filter(item =>
         item.id.startsWith(library.prefix) && !visible.has(item.id)).map(item => item.id)));
       for (const summary of summaries) {
@@ -436,6 +570,7 @@
         else void session.saver.checkExternal();
       }
       if (active && visible.has(active.topic.id)) await checkRole(active.topic.id);
+      if (!offlineServices.has(library.prefix)) replay(library);
       scheduleIndex();
     } catch (error) {
       if (!current()) return;
@@ -449,7 +584,7 @@
     }
   }
 
-  async function restoreConnections(): Promise<void> {
+  async function restoreConnections(resumeId: string | undefined, generation: number): Promise<void> {
     if (!vault) return;
     try {
       const list = await vault.read();
@@ -457,13 +592,27 @@
       connections = list.filter(item => item.kind === 'remote' && item.sessionExpires * 1000 > Date.now());
       if (connections.length !== list.length) {
         notify($t('请重新登录。'));
-        await vault.write(connections);
+        void vault.write(connections).catch(() => notify($t('连接未能保存到此设备。')));
       }
     } catch {
       notify($t('无法读取已保存的连接，本次更改仅在当前窗口有效。'));
     } finally {
       vaultLoaded = true;
     }
+    // 首帧本机编辑器已可用。每个服务独立恢复，任何用户输入或切换都优先于远端续读。
+    for (const connection of connections) {
+      void refreshService(connection).then(async () => {
+        if (disposed || !resumeId || generation !== openGeneration || !resumeAllowed()) return;
+        if (libraryFor(resumeId)?.connectionId !== connection.id) return;
+        const topic = topicSummaries.find(item => item.id === resumeId && !item.archived);
+        if (topic) await openTopic(topic, undefined, undefined, { resume: true });
+      }).catch(error => { if (!disposed) notify(errorMessage(error)); });
+    }
+  }
+
+  function resumeAllowed(): boolean {
+    return !!active && !active.saver.isPersisted && !active.saver.hasLocalChanges &&
+      !editor?.view.composing && !dialog && !searchOpen && !canvasSession && !menuOpen && !topicMenu && screen === 'project';
   }
 
   function toSummary(doc: TopicDocument | TopicSummary): TopicSummary {
@@ -819,9 +968,8 @@
         openLink: openDocumentLink,
         openCanvas,
         resolveCanvasImage: async asset => {
-          if (resourceTopicId.startsWith('r_')) throw new Error($t('远端画布图片暂不可用。'));
           const path = resourceDocumentPath;
-          const bytes = await canvasAssets.read(path, asset);
+          const bytes = await assetsFor(resourceTopicId).read(path, asset);
           return new Blob([bytes as BlobPart], { type: asset.mimeType });
         },
         headingAddEnabled: config.preferences.headingAdd ?? false,
@@ -857,11 +1005,6 @@
   /** 画布占用唯一正文会话；关闭时先完成附件与正文保存，再恢复编辑焦点。 */
   function openCanvas(session: CanvasSession): void {
     if (canvasSession) return;
-    if (resourceTopicId.startsWith('r_')) {
-      session.close();
-      notify($t('远端画布图片暂不可用。'));
-      return;
-    }
     menuOpen = false; searchOpen = false; topicMenu = null; crumbMenu = null;
     canvasSession = session;
   }
@@ -870,7 +1013,7 @@
     canvasSession = null;
     void tick().then(() => {
       previous?.close();
-      void active?.saver.checkExternal();
+      if (active && active.resourcePath === resourceDocumentPath) void active.saver.checkExternal();
     });
   }
   $effect(() => { canvasPanel?.setLocked(updateInstalling || canvasClosing || backupBusy); });
@@ -1001,7 +1144,9 @@
         if (active?.topic.id === current.topic.id && editor) {
           switching = true;
           try {
-            editor.setText(text, true, anchors);
+            if (native && anchors && reason === 'external') {
+              applyRemoteDocument(editor.view, { text, anchors }, () => !canvasSession);
+            } else editor.setText(text, true, anchors);
             setTopicWritable(editor.view, editable(current.topic.id));
             current.state = editor.state;
           } finally {
@@ -1022,28 +1167,31 @@
   /**
    * 函数职责：打开已持久化主题并恢复待办锚点与阅读位置；快速切换时较早读取失效。
    */
-  async function openTopic(topic: TopicSummary, position?: number, targetMode?: ViewMode, options?: { allowArchived?: boolean }): Promise<void> {
+  async function openTopic(topic: TopicSummary, position?: number, targetMode?: ViewMode, options?: { allowArchived?: boolean; resume?: boolean }): Promise<void> {
     if (mobile) sidebar = false;
     if ((topic.archived && !options?.allowArchived) || topicActionBusy) return;
     if (backupBusy || backupController?.writebackBlocked) return;
     const generation = ++openGeneration;
     captureUI();
-    discardUntouchedDraft();
     screen = 'project'; fatal = ''; menuOpen = false; toast = '';
     try {
       const session = await runWithTopicLock(topic.id, async () => {
         if (generation !== openGeneration) return null;
-        if (native) await checkRole(topic.id);
-        if (generation !== openGeneration) return null;
         const existing = sessions.get(topic.id);
-        if (existing) return existing;
+        if (native && (!libraryFor(topic.id) || existing)) await checkRole(topic.id);
+        if (generation !== openGeneration) return null;
+        if (existing) {
+          if (native) await existing.saver.checkExternal();
+          return existing;
+        }
         const doc = await portFor(topic.id).read(topic.id);
         if (generation !== openGeneration) return null;
         upsertTopicSummary(toSummary(doc));
-        return buildSession(doc, generation);
+        return buildSession(doc, generation, options?.resume);
       });
       if (!session) return;
       if (generation !== openGeneration) { switching = false; return; }
+      discardUntouchedDraft();
       switching = true; active = session;
       // 通过含归档搜索定位已归档主题时，不覆盖下次启动恢复的默认活跃主题。
       if (!session.topic.archived) {
@@ -1075,13 +1223,16 @@
   /**
    * 函数职责：为主题文档构建可复用的编辑会话，覆盖持久化待办锚点、恢复草稿与保存协调器。
    */
-  async function buildSession(doc: TopicDocument, generation: number): Promise<TopicSession | null> {
+  async function buildSession(doc: TopicDocument, generation: number, resume = false): Promise<TopicSession | null> {
     const resourcePath = topicResourcePath(topicsDir, doc.id);
     let draft: RecoveryDraft | null = null;
     let recoveryWarning = '';
     try { draft = await files.loadRecovery(resourcePath); }
     catch (error) { recoveryWarning = $t("恢复草稿无法读取：{error}", { error: errorMessage(error) }); }
     if (generation !== openGeneration || backupBusy || backupController?.writebackBlocked) return null;
+    if (resume && !resumeAllowed()) return null;
+    captureUI();
+    discardUntouchedDraft();
     const ui = freshUI(doc);
     switching = true;
     resourceTopicId = doc.id;
@@ -1367,7 +1518,7 @@
       const needsAggregate = runAggregate && !topic.archived && !excludedProjectIds.has(topic.id);
       if (!needsSearch && !needsAggregate) continue;
       try {
-        if (needsAggregate && !roles.has(topic.id)) await checkRole(topic.id);
+        if (needsAggregate && !roles.has(topic.id) && !libraryFor(topic.id)) await checkRole(topic.id);
         if (generation !== indexGeneration) return;
         const state = sessions.get(topic.id)?.state;
         const snapshot = state
@@ -1468,13 +1619,13 @@
         const doc = await port.read(source.id);
         const draft = await files.loadRecovery(topicResourcePath(topicsDir, source.id));
         if (recoveryDraftDiffers(draft, doc)) throw new Error($t('该主题存在未恢复草稿，请先打开主题处理。'));
-        if (canvasAssetsFromText(doc.text).length) throw new Error($t('此主题含画布图片，请使用完整文档导出。'));
+        if (conflicts.has(source.id) || doc.revision < 0) throw new Error($t('部分草稿尚未同步。'));
         await checkRole(source.id);
         if (portFor(source.id) !== port || !owner(source.id) || disposed || backupController?.writebackBlocked) throw disconnected();
-        const id = crypto.randomUUID();
-        return (library ?? topics).create({
-          id: library ? library.virtualId(id) : id, name: doc.name, icon: doc.icon, text: doc.text, anchors: doc.anchors,
-        });
+        const raw = crypto.randomUUID();
+        const id = library ? library.virtualId(raw) : raw;
+        const assets = topicAssets(library?.client ?? localClient, raw, topicResourcePath(topicsDir, id));
+        return migrateTopicCopy(doc, assetsFor(doc.id), library ?? topics, assets, topicsDir, id);
       });
       if (disposed) return;
       roles.set(copy.id, 'owner');
@@ -1685,7 +1836,10 @@
     if (canvasPanel && !await canvasPanel.flush()) return;
     if (active && (active.saver.isPersisted || active.saver.hasLocalChanges)) {
       captureUI();
-      if (await active.saver.flush()) notify($t("已保存"));
+      const session = active;
+      if (await session.saver.flush() && active === session) {
+        notify($t(Number(session.saver.diskSnapshot.revision) < 0 ? '已保存到本机，等待同步' : '已保存'));
+      }
     }
   }
 
@@ -1709,7 +1863,7 @@
   }
 
   async function exportCanvasBundle(): Promise<void> {
-    if (!active || bundleBusy || active.topic.id.startsWith('r_')) return;
+    if (!active || bundleBusy) return;
     bundleBusy = true; menuOpen = false;
     try {
       captureUI();
@@ -1718,7 +1872,7 @@
         text: current.state.doc.toString(),
         topicId: current.topic.id,
         topicsDir,
-        canvasAssets,
+        canvasAssets: assetsFor(current.topic.id),
       });
       await downloadCanvasFile(new Blob([bytes as BlobPart], { type: 'application/zip' }), `${current.topic.name}.zip`);
     } catch (error) { notify(errorMessage(error)); }
@@ -1886,7 +2040,29 @@
   }
 
   async function resolveConflict(keepLocal: boolean): Promise<void> {
-    const external = active?.status.external; if (!active || !external) return;
+    if (topicActionBusy || !active || canvasSession || editor?.view.composing) return;
+    if (conflict) {
+      const session = active;
+      const id = session.topic.id;
+      const library = libraryFor(id);
+      if (!library || keepLocal && !canWrite(roles.get(id))) return;
+      topicActionBusy = true;
+      try {
+        const resolved = await library.offline.resolve(library.rawId(id), conflict.external.revision, keepLocal ? 'local' : 'remote');
+        if (active !== session || libraryFor(id) !== library || disposed) return;
+        conflicts.delete(id);
+        const summary = toSummary(library.scoped(resolved));
+        await session.saver.acceptExternal({
+          path: session.resourcePath, text: resolved.text, anchors: resolved.anchors, revision: String(resolved.revision), summary,
+        });
+        upsertTopicSummary(summary);
+        dialog = null;
+      } catch (error) { dialogError = errorMessage(error); }
+      finally { topicActionBusy = false; }
+      return;
+    }
+    const external = active.status.external;
+    if (!external) return;
     try {
       if (keepLocal) await active.saver.keepLocal(external);
       else await active.saver.acceptExternal(external);
@@ -2091,16 +2267,18 @@
         if (disposed) return;
         topicSummaries = listed;
         configReady = true; ready = true;
-        const initialTopic = availableTopics.find(item => item.id === config.activeTopicId) ?? availableTopics[0];
+        const resumeId = native && config.activeTopicId?.startsWith('r_') ? config.activeTopicId : undefined;
+        const initialTopic = resumeId ? undefined : availableTopics.find(item => item.id === config.activeTopicId) ?? availableTopics[0];
         try {
           if (initialTopic) await openTopic(initialTopic);
           else await openBlankDraft();
         } finally {
           if (!disposed) booted = true;
         }
+        const generation = openGeneration;
         await revealDesktopWindow();
         if (native && !disposed) {
-          void restoreConnections();
+          void restoreConnections(resumeId, generation);
           void fetchProfile().then(profile => {
             if (!disposed && profile.kind === 'user') localProfile = profile;
           }).catch(error => notify(errorMessage(error)));
@@ -2192,6 +2370,12 @@
       for (const session of sessions.values()) void session.saver.checkExternal();
     };
     const visibility = () => { if (document.hidden) beforeUnload(); };
+    const online = () => {
+      if (!backupBusy && !backupController?.writebackBlocked) {
+        for (const library of libraries.values()) replay(library);
+      }
+    };
+    window.addEventListener('online', online);
     document.addEventListener('visibilitychange', visibility);
     const viewport = () => { if (mobile) document.documentElement.style.setProperty('--mobile-height', `${window.visualViewport?.height ?? window.innerHeight}px`); };
     viewport(); window.visualViewport?.addEventListener('resize', viewport);
@@ -2199,8 +2383,9 @@
     return () => {
       motionPreference.removeEventListener('change', updateMotionPreference);
       colorPreference.removeEventListener('change', updateSystemTheme);
+      window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', visibility); window.visualViewport?.removeEventListener('resize', viewport);
-      for (const library of libraries.values()) library.close();
+      live?.stop();
       ++openGeneration; ++indexGeneration;
       disposed = true; unlistenClose(); unlistenBack(); unlistenRestore(); windowMaterial.dispose(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('focus', focus);
       clearTimeout(searchTimer); clearTimeout(configTimer); clearTimeout(toastTimer);
@@ -2282,7 +2467,7 @@
         {#if screen === 'project' && active}
         <button role="menuitem" disabled={!activePersisted || !writable} onclick={save}>{$t("保存")} <kbd>Ctrl S</kbd></button>
         <button role="menuitem" disabled={!writable} onclick={() => { editor?.insertTask(); menuOpen = false; }}>{$t("新增任务")} <kbd>Ctrl N</kbd></button>
-        <button role="menuitem" disabled={!writable || mode !== 'todo' || !!activeConnection?.remote} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
+        <button role="menuitem" disabled={!writable || mode !== 'todo'} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
         {#if activePersisted && activeTopic}
         <hr/>
         {#if writable}
@@ -2292,7 +2477,7 @@
         {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicPin(activeTopic); }}>{$t(pinnedTopicIds.has(activeTopic.id) ? "取消置顶" : "置顶主题")}</button>{/if}
         {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicAggregation(activeTopic); }}>{$t(excludedProjectIds.has(activeTopic.id) ? "加入全部待办" : "退出全部待办")}</button>{/if}
         <button role="menuitem" onclick={() => exportMarkdown()}>{$t("导出 Markdown")}</button>
-        {#if !activeConnection?.remote}<button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>{/if}
+        <button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>
         {@render ownerActions(activeTopic, false)}
         {/if}
         <hr/>{/if}
@@ -2324,8 +2509,8 @@
     {#if fatal}<div class="error-banner" role="alert">{fatal}</div>{/if}
     {#if configError}<div class="error-banner" role="alert">{configError}<button onclick={() => persistConfig()}>{$t("重试配置保存")}</button></div>{/if}
     {#if active?.recoveryWarning}<div class="error-banner" role="alert">{active.recoveryWarning}{$t("。当前显示完好的主题内容。")}</div>{/if}
-    {#if saveStatus?.kind === 'conflict'}<div class="conflict-banner" role="status">{$t("该主题存在更新版本，你的编辑已保留。")}<button onclick={() => openDialog('conflict')}>{$t("比较并处理")}</button></div>{/if}
-    {#if saveStatus?.kind === 'error'}<div class="error-banner" role="alert">{$t('保存失败：{error}', { error: saveStatus.message })}<button onclick={save}>{$t("重试保存")}</button><button onclick={() => exportMarkdown()}>{$t("另存副本")}</button></div>{/if}
+    {#if conflict || saveStatus?.kind === 'conflict'}<div class="conflict-banner" role="status">{$t("该主题存在更新版本，你的编辑已保留。")}<button onclick={() => openDialog('conflict')}>{$t("比较并处理")}</button></div>{/if}
+    {#if !conflict && saveStatus?.kind === 'error'}<div class="error-banner" role="alert">{$t('保存失败：{error}', { error: saveStatus.message })}<button onclick={save}>{$t("重试保存")}</button><button onclick={() => exportMarkdown()}>{$t("另存副本")}</button></div>{/if}
 
     <div class="editor-region" class:offscreen={screen !== 'project' || !active || !!fatal} bind:this={editorHost}></div>
     {#if screen === 'all'}
@@ -2386,6 +2571,9 @@
           <button class="outline-button" class:outline-active={outlineVisible} aria-label={outlineVisible ? $t("返回导航") : $t("大纲目录")} title={outlineVisible ? $t("返回导航") : $t("大纲目录")} aria-pressed={outlineVisible} disabled={screen !== 'project' || !active} onclick={toggleOutlineView}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5h.01M3.5 10h.01M3.5 14.5h.01M8 5.5h8.5M8 10h8.5M8 14.5h8.5"/></svg></button>
           {#if !mobile}<button class="card-button" aria-label={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} title={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} aria-pressed={cardMode} disabled={cardTransitioning} onclick={toggleCardMode}><svg width="17" height="19" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="13" height="19" rx="2"/><path d="M7 7h6M7 11h6M7 15h3"/></svg></button>{/if}
         </div>
+        {#if activeTopic && (activeTopic.revision < 0 || offlineServices.has(libraryFor(activeTopic.id)?.prefix ?? ''))}
+          <span role="status">{$t(activeTopic.revision < 0 ? '已保存到本机，等待同步' : '离线')}</span>
+        {/if}
         {#if desktop && ['available', 'ready', 'downloading'].includes(updateStatus.kind)}<button onclick={() => openDialog('updates')}>{updateStatus.kind === 'ready' ? $t("更新已就绪") : updateStatus.kind === 'downloading' ? `${$t("正在下载更新…")}${updateDownloadSize}` : $t("发现新版本")}</button>{/if}<button aria-label={$t("快捷键")} onclick={() => openDialog('help')}>{#if screen === 'project' && active}{$t('{count} 字', { count: characterCount })}{:else}{$t("快捷键")}{/if}</button>
       </footer>
     </div>
@@ -2393,7 +2581,7 @@
 </div>
 
 {#if canvasSession && active}
-  <CanvasPanel bind:this={canvasPanel} session={canvasSession} documentPath={active.resourcePath} assets={canvasAssets} theme={resolvedThemeMode} {desktop} documentSaved={saveStatus?.kind === 'saved'} onClose={closeCanvas} onSave={async () => { captureUI(); return await active?.saver.flush() ?? false; }} onDownload={downloadCanvasFile} onError={notify}/>
+  <CanvasPanel bind:this={canvasPanel} session={canvasSession} documentPath={active.resourcePath} assets={assetsFor(active.topic.id)} theme={resolvedThemeMode} {desktop} documentSaved={saveStatus?.kind === 'saved'} onClose={closeCanvas} onSave={async () => { captureUI(); return await active?.saver.flush() ?? false; }} onDownload={downloadCanvasFile} onError={notify}/>
 {/if}
 
 {#snippet ownerActions(topic: TopicSummary, archive: boolean)}
@@ -2576,8 +2764,8 @@
         <dl class="shortcuts"><dt>Ctrl N</dt><dd>{$t("新增任务")}</dd><dt>Enter</dt><dd>{$t("继续任务；空任务退出列表")}</dd><dt>Shift Enter</dt><dd>{$t("在任务正文中换行")}</dd><dt>Tab / Shift Tab</dt><dd>{$t("整项缩进 / 反缩进")}</dd><dt>Ctrl Z / Ctrl Shift Z</dt><dd>{$t("撤销 / 重做当前主题的编辑")}</dd><dt>Ctrl S</dt><dd>{$t("立即保存")}</dd><dt>Ctrl P</dt><dd>{$t("快速查找主题")}</dd><dt>Ctrl Shift F</dt><dd>{$t("跨主题搜索")}</dd></dl>
       {:else if dialog === 'conflict'}
         <p class="eyebrow">{$t("外部修改")}</p><h2 id="dialog-title">{$t("选择要保留的内容")}</h2><p class="muted">{$t("可先另存副本，再选择版本；也可以关闭此窗口，在编辑器中手动合并。")}</p>
-        <div class="compare"><label>{$t("当前编辑")}<textarea readonly value={active?.state.doc.toString()}></textarea></label><label>{$t("最新版本")}<textarea readonly value={active?.status.external?.text}></textarea></label></div>
-        <div class="modal-actions"><button onclick={() => exportMarkdown()}>{$t("另存当前副本")}</button><button onclick={() => resolveConflict(false)}>{$t("选用最新版本")}</button><button class="primary" disabled={!writable} onclick={() => resolveConflict(true)}>{$t("保留当前编辑")}</button></div>
+        <div class="compare"><label>{$t("当前编辑")}<textarea readonly value={conflict?.local.text ?? active?.state.doc.toString()}></textarea></label><label>{$t("最新版本")}<textarea readonly value={conflict?.external.text ?? active?.status.external?.text}></textarea></label></div>
+        <div class="modal-actions"><button onclick={() => exportMarkdown(conflict?.local.text)}>{$t("另存当前副本")}</button><button onclick={() => resolveConflict(false)}>{$t("选用最新版本")}</button><button class="primary" disabled={topicActionBusy || !(writable || conflict && activeTopic && canWrite(roles.get(activeTopic.id)))} onclick={() => resolveConflict(true)}>{$t("保留当前编辑")}</button></div>
       {:else if dialog === 'recovery'}
         <p class="eyebrow">{$t("编辑恢复")}</p><h2 id="dialog-title">{$t("发现一份未写入主题库的草稿")}</h2><p>{$t("草稿与当前主题内容均保留。恢复后可继续编辑，也可先另存草稿副本。")}</p>
         <div class="compare"><label>{$t("恢复草稿")}<textarea readonly value={recovery?.text}></textarea></label><label>{$t("主题库内容")}<textarea readonly value={recovery?.disk.text}></textarea></label></div>

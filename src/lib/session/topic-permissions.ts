@@ -2,6 +2,13 @@ import { Compartment, EditorState, Prec, StateEffect, Transaction } from '@codem
 import { EditorView } from '@codemirror/view';
 
 const permission = new Compartment();
+const selectionListener = new Compartment();
+
+export function publishSelection(view: EditorView, publish: () => void): void {
+  if (selectionListener.get(view.state)) return;
+  const listener = EditorView.updateListener.of(update => { if (update.selectionSet) publish(); });
+  view.dispatch({ effects: StateEffect.appendConfig.of(selectionListener.of(listener)) });
+}
 const readOnly = Prec.highest([
   EditorState.readOnly.of(true),
   EditorView.editable.of(false),
