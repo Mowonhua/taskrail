@@ -34,7 +34,6 @@ fontdb = "0.24.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "0.13"
 rand = "0.8"
-mdns-sd = "0.13"
 if-addrs = "0.13"
 tauri-plugin-fs = "2"
 base64 = "0.22"
