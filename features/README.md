@@ -28,6 +28,7 @@
 | 局域网同步 | [sync.md](sync.md) | 配对、版本合并、持久化与文档接收 |
 | Markdown 画布 | [canvas.md](canvas.md) | 内嵌自由白板、共享图片附件和完整文档搬运 |
 | 项目导航 | [navigation.md](navigation.md) | 项目列表的标识、切换、排序、全文搜索与全部待办聚合控制 |
-| 任务编辑 | [task-editing.md](task-editing.md) | 子任务完成、排序与显示 |
+| 任务编辑 | [task-editing.md](task-editing.md) | 子任务完成、排序、显示、编辑器待办锚点身份维护与本机恢复草稿锚点保留 |
+| 主题持久化 | [topics.md](topics.md) | 本机 SQLite 主题仓储、本机备份与事务恢复、九个 Tauri 命令、异步持久化端口与浏览器 IndexedDB 预览存储 |
 | 行内 Markdown | [markdown-inline.md](markdown-inline.md) | 行内语法排版与删除线定界符判定 |
 | 阅读排版 | [reading.md](reading.md) | 正文字体、字号、宽度与段首缩进等本机阅读参数 |
