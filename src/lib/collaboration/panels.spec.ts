@@ -1,0 +1,298 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { clipboard } from '../clipboard';
+import { AgentPanel, ServicePanel, SharePanel, serviceScopeKey, type Profile, type RemoteService } from './index';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
+vi.mock('../clipboard', () => ({ clipboard: { writeText: vi.fn() } }));
+vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/png;base64,AA==') } }));
+
+const target = document.body;
+const owner: Profile = { id: 'u', name: '小满', avatar: null, kind: 'user' };
+const local = { ...owner, id: 'local', name: '本机用户' };
+const guest = { ...owner, id: 'v', name: '小林' };
+const agent = { ...owner, id: 'a', name: '小墨', kind: 'agent' };
+const remote = { url: 'https://one.test', certificate: 'YQ==', token: 'session' };
+const other = { url: 'https://two.test', token: 'other' };
+const session = { id: 's', token: 'session', purpose: 'session', expires: 1900000000 };
+const topic = { topicId: 't', topicName: '速记', topicServiceKey: serviceScopeKey(remote, owner.id) };
+const grant = { profile: agent, rights: { canManage: true, canUse: true } };
+const pair = { url: remote.url, certificate: remote.certificate, code: 'once' };
+
+let component: Record<string, unknown>;
+let replies: Record<string, unknown>;
+const requests: { action: string; params: object; remote: RemoteService | null }[] = [];
+
+beforeEach(() => {
+  requests.length = 0;
+  replies = { profile: owner, agents: [grant], agent_grants: [], role: 'owner', members: [{ profile: owner, role: 'owner' }] };
+  vi.mocked(isTauri).mockReturnValue(true);
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command !== 'topic_rpc') return replies[command];
+    const { request, remote } = args as { request: { action: string; params: object }; remote: RemoteService | null };
+    requests.push({ ...request, remote });
+    const reply = replies[request.action];
+    return typeof reply === 'function' ? reply(request.params) : reply;
+  });
+});
+
+afterEach(async () => {
+  await unmount(component);
+  vi.clearAllMocks();
+  target.replaceChildren();
+});
+
+function button(text: string): HTMLButtonElement {
+  const found = Array.from(target.querySelectorAll('button')).find(node => node.textContent?.trim() === text);
+  if (!found) throw new Error('找不到按钮 ' + text);
+  return found;
+}
+
+function click(text: string): void {
+  const control = button(text);
+  expect(control.disabled).toBe(false);
+  flushSync(() => control.click());
+}
+
+function fill(selector: string, value: string): void {
+  const input = target.querySelector<HTMLInputElement>(selector)!;
+  input.value = value;
+  flushSync(() => input.dispatchEvent(new Event('input', { bubbles: true })));
+}
+
+function displayed(text: string): Promise<void> {
+  return vi.waitFor(() => { expect(target.textContent).toContain(text); });
+}
+
+describe('服务与连接', () => {
+  it('预览不伪造本机账户', () => {
+    vi.mocked(isTauri).mockReturnValue(false);
+    component = mount(ServicePanel, { target });
+    flushSync();
+    expect(target.textContent).not.toContain('本机用户');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('手动开启局域网后二维码只包含 HTTPS 地址、证书和一次性配对码', async () => {
+    replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
+    replies.start_topic_service = { running: true, lan: true, urls: [pair.url, 'http://127.0.0.1'], certificate: pair.certificate };
+    replies.pairing_code = { ...session, purpose: 'pair', token: pair.code };
+    replies.stop_topic_service = { running: false, lan: false, urls: [] };
+    component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
+    await displayed('开启局域网');
+    expect(target.textContent).not.toContain('生成配对二维码');
+    click('开启局域网');
+    await displayed('生成配对二维码');
+    click('生成配对二维码');
+    await displayed('复制配对信息');
+    click('复制配对信息');
+    await displayed('已复制');
+    expect(clipboard.writeText).toHaveBeenCalledWith(JSON.stringify(pair));
+    click('停用');
+    await displayed('已停用');
+    expect(target.querySelector('img')).toBeNull();
+  });
+
+  it('扫码和粘贴并列连接，切换与断开不上传主题，注销只撤销所选会话', async () => {
+    const onSignedIn = vi.fn(), onLogout = vi.fn(), onDisconnect = vi.fn(), onSelectConnection = vi.fn();
+    replies['plugin:taskrail-mobile|scan'] = { content: JSON.stringify(pair) };
+    replies.pair = { profile: owner, session };
+    component = mount(ServicePanel, { target, props: {
+      desktop: false, localProfile: local, onSignedIn, onLogout, onDisconnect, onSelectConnection,
+    } });
+    flushSync();
+    click('扫描二维码');
+    await displayed('one.test');
+    expect(invoke).toHaveBeenCalledWith('plugin:taskrail-mobile|prepare');
+    expect(onSignedIn.mock.calls[0][0].connection.remote).toEqual(remote);
+    fill('textarea', JSON.stringify({ url: other.url, code: 'second' }));
+    replies.pair = { profile: owner, session: { ...session, token: other.token } };
+    click('连接');
+    await displayed('two.test');
+    expect(target.textContent).toContain('one.test');
+    click('切换');
+    expect(onSelectConnection.mock.lastCall?.[0].remote).toBeNull();
+    click('断开');
+    expect(onDisconnect.mock.calls[0][0].remote).toEqual(remote);
+    click('注销');
+    await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    expect(requests).toEqual([
+      { action: 'pair', params: { code: 'once' }, remote: { url: pair.url, certificate: pair.certificate } },
+      { action: 'pair', params: { code: 'second' }, remote: { url: other.url } },
+      { action: 'logout', params: {}, remote: other },
+    ]);
+  });
+
+  it('修改本机资料并签发独立邀请，撤销后清除邀请码', async () => {
+    const onProfileUpdated = vi.fn();
+    const updated = { ...local, name: '新名字', avatar: 'emoji:茶' };
+    const invitation = { ...session, id: 'inv', purpose: 'invite', token: 'invite-only' };
+    replies.update_profile = updated;
+    replies.credentials = [];
+    replies.invite = invitation;
+    component = mount(ServicePanel, { target, props: { desktop: false, localProfile: local, onProfileUpdated } });
+    flushSync();
+    fill('input[maxlength="64"]', updated.name);
+    fill('input[aria-label="头像"]', '茶');
+    click('使用此图标');
+    click('保存资料');
+    await displayed('资料已更新');
+    expect(onProfileUpdated).toHaveBeenCalledWith({ remote: null, connectionId: 'local', profile: updated });
+    expect(requests[0]).toEqual({ action: 'update_profile', params: { name: updated.name, avatar: updated.avatar }, remote: null });
+    replies.credentials = [invitation];
+    click('签发邀请码');
+    await displayed('invite-only');
+    replies.credentials = [];
+    click('撤销凭证');
+    await vi.waitFor(() => expect(target.textContent).not.toContain('invite-only'));
+    expect(requests.at(-2)).toEqual({ action: 'revoke', params: { id: 'inv' }, remote: null });
+  });
+
+  it('受邀注册清除上个地址的密码和邀请码，撤销当前会话后回到本机', async () => {
+    const onLogout = vi.fn();
+    replies.register = { profile: owner, session };
+    replies.credentials = [session];
+    component = mount(ServicePanel, { target, props: { localProfile: local, desktop: false, onLogout } });
+    flushSync();
+    click('受邀注册');
+    const invite = 'input[placeholder*="邀请码"]';
+    fill('input[type=url]', other.url);
+    fill(invite, 'old');
+    fill('input[type=password]', 'old password');
+    fill('input[type=url]', remote.url);
+    expect(target.querySelector<HTMLInputElement>(invite)?.value).toBe('');
+    expect(target.querySelector<HTMLInputElement>('input[type=password]')?.value).toBe('');
+    fill(invite, 'invite');
+    fill('input[placeholder="输入姓名"]', owner.name);
+    fill('input[type=password]', 'long password');
+    click('注册并登录');
+    await displayed('one.test');
+    expect(requests[0]).toEqual({ action: 'register', params: { invite: 'invite', name: owner.name, password: 'long password' }, remote: { url: remote.url } });
+    const sessions = Array.from(target.querySelectorAll('summary')).find(node => node.textContent?.includes('设备会话'))!;
+    sessions.click();
+    await displayed('当前设备');
+    click('撤销凭证');
+    await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
+    expect(requests.at(-1)).toMatchObject({ action: 'revoke', params: { id: session.id } });
+    expect(target.textContent).not.toContain('one.test');
+  });
+});
+
+describe('共享成员', () => {
+  it('错误服务或账户不读取成员，非所有者不显示授权操作', async () => {
+    const connection = fromStore(writable(other as RemoteService));
+    const actor = fromStore(writable(guest));
+    component = mount(SharePanel, { target, props: {
+      ...topic, get remote() { return connection.current; }, get currentProfile() { return actor.current; },
+    } });
+    await displayed('当前账户与主题所属连接不匹配');
+    connection.current = remote;
+    await vi.waitFor(() => expect(requests.length).toBe(2));
+    expect(requests.every(item => item.action === 'profile')).toBe(true);
+    replies.role = 'editor';
+    actor.current = owner;
+    await displayed('只有主题所有者');
+    expect(target.textContent).not.toContain('添加成员');
+  });
+
+  it('添加评论者，修改失败时还原权限并保留错误，移除显式发送 null', async () => {
+    const onMembersChange = vi.fn();
+    replies.find_user = guest;
+    component = mount(SharePanel, { target, props: { ...topic, remote, onMembersChange } });
+    await displayed('添加成员');
+    fill('input', guest.name);
+    const role = target.querySelector('select')!;
+    role.value = 'commenter';
+    role.dispatchEvent(new Event('change', { bubbles: true }));
+    click('添加成员');
+    await displayed('移除');
+    expect(requests).toContainEqual({ action: 'set_member', remote, params: { topic: 't', account: 'v', role: 'commenter' } });
+    replies.set_member = () => { throw { code: 'TOPIC_NETWORK', message: '连接不可用' }; };
+    const select = target.querySelector<HTMLSelectElement>('select[aria-label]')!;
+    select.value = 'editor';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await displayed('连接不可用');
+    expect(select.value).toBe('commenter');
+    replies.set_member = null;
+    click('移除');
+    await vi.waitFor(() => expect(onMembersChange).toHaveBeenLastCalledWith([{ profile: owner, role: 'owner' }]));
+    expect(requests).toContainEqual({ action: 'set_member', remote, params: { topic: 't', account: 'v', role: null } });
+  });
+
+  it('切换主题后不使用前一主题迟到的账户查询结果', async () => {
+    const id = fromStore(writable('t'));
+    let resolveUser!: (profile: Profile) => void;
+    replies.find_user = new Promise<Profile>(resolve => { resolveUser = resolve; });
+    component = mount(SharePanel, { target, props: { ...topic, remote, get topicId() { return id.current; } } });
+    await displayed('添加成员');
+    fill('input', guest.name);
+    click('添加成员');
+    flushSync(() => { id.current = 'next'; });
+    resolveUser(guest);
+    await displayed('添加成员');
+    expect(requests.some(item => item.action === 'set_member')).toBe(false);
+    expect(target.querySelector('input')!.value).toBe('');
+  });
+});
+
+describe('Agent 管理', () => {
+  it('新建个体，轮换并吊销凭证，为用户单独授予管理权', async () => {
+    replies.agents = [];
+    replies.create_agent = { profile: agent, session };
+    replies.rotate_agent_session = { profile: agent, session: { ...session, token: 'rotated' } };
+    replies.find_user = guest;
+    component = mount(AgentPanel, { target, props: { remote } });
+    await displayed('当前服务下暂无 Agent');
+    replies.agents = [grant];
+    fill('input[placeholder*="小墨"]', '小墨');
+    click('创建 Agent');
+    await displayed('轮换登录凭证');
+    expect(target.textContent).toContain('session');
+    click('轮换登录凭证');
+    await displayed('rotated');
+    click('吊销登录凭证');
+    await displayed('已吊销');
+    expect(target.textContent).not.toContain('rotated');
+    fill('input[placeholder="输入用户姓名"]', guest.name);
+    const [use, manage] = target.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+    use.click();
+    manage.click();
+    replies.agent_grants = [{ profile: guest, rights: { canManage: true, canUse: false } }];
+    click('授予权限');
+    await displayed('小林');
+    expect(requests).toContainEqual({ action: 'set_agent_rights', remote, params: {
+      agent: 'a', user: 'v', rights: { canManage: true, canUse: false },
+    } });
+  });
+
+  it('管理权被服务端收回时立即清除之前显示的凭证和授权操作', async () => {
+    replies.rotate_agent_session = { profile: agent, session: { ...session, token: 'secret' } };
+    replies.revoke_agent_session = () => { throw { code: 'TOPIC_FORBIDDEN', message: '无权执行此操作' }; };
+    component = mount(AgentPanel, { target, props: { remote } });
+    await displayed('轮换登录凭证');
+    click('轮换登录凭证');
+    await displayed('secret');
+    click('吊销登录凭证');
+    await displayed('无权执行此操作');
+    expect(target.textContent).not.toContain('secret');
+    expect(target.textContent).not.toContain('授予权限');
+  });
+
+  it('切换服务后丢弃迟到的凭证，只有使用权时隐藏管理操作', async () => {
+    const connection = fromStore(writable(remote as RemoteService));
+    let resolveRotation!: (value: object) => void;
+    replies.rotate_agent_session = new Promise(resolve => { resolveRotation = resolve; });
+    component = mount(AgentPanel, { target, props: { get remote() { return connection.current; } } });
+    await displayed('轮换登录凭证');
+    click('轮换登录凭证');
+    replies.agents = [{ ...grant, rights: { canUse: true, canManage: false } }];
+    flushSync(() => { connection.current = other; });
+    resolveRotation({ profile: agent, session: { ...session, token: 'late' } });
+    await displayed('无管理权限');
+    expect(target.textContent).not.toContain('late');
+    expect(target.textContent).not.toContain('轮换登录凭证');
+    expect(requests.filter(item => item.action === 'agent_grants').map(item => item.remote)).toEqual([remote]);
+  });
+});

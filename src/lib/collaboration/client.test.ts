@@ -1,0 +1,97 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import {
+  getTopicServiceInfo, loginAccount, pairDevice, registerAccount, RemoteTopicPort, rpc,
+  startTopicService, stopTopicService,
+} from './client';
+import { decodePairingPayload, encodePairingPayload, serviceScopeKey } from './connections';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
+
+beforeEach(() => {
+  vi.mocked(invoke).mockReset();
+  vi.mocked(isTauri).mockReturnValue(true);
+});
+
+describe('协作服务 IPC', () => {
+  it('浏览器预览没有本机身份，原生请求保留错误码与消息', async () => {
+    vi.mocked(isTauri).mockReturnValue(false);
+    await expect(rpc('profile')).rejects.toMatchObject({ code: 'NATIVE_REQUIRED' });
+    expect(invoke).not.toHaveBeenCalled();
+    vi.mocked(isTauri).mockReturnValue(true);
+    const error = { code: 'UNAUTHORIZED', message: '请重新登录。' };
+    vi.mocked(invoke).mockRejectedValueOnce(error);
+    await expect(rpc('profile')).rejects.toMatchObject(error);
+    expect(invoke).toHaveBeenCalledWith('topic_rpc', { request: { action: 'profile', params: {} }, remote: null });
+  });
+
+  it('查询与启停命令独立于主题 RPC', async () => {
+    await getTopicServiceInfo();
+    await startTopicService(true);
+    await startTopicService(false);
+    await stopTopicService();
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ['topic_service_info'], ['start_topic_service', { lan: true }],
+      ['start_topic_service', { lan: false }], ['stop_topic_service'],
+    ]);
+  });
+
+  it('主题端口固定原始连接，六个动作保留锚点、幂等标识和显式清空图标', async () => {
+    const remote = { url: 'https://one.test', token: 's1', certificate: 'YQ==' };
+    const initial = { ...remote };
+    const port = new RemoteTopicPort(remote);
+    remote.url = 'https://two.test';
+    remote.token = 's2';
+    const anchors = [{ id: 'a', from: 0, marker: 3, to: 7, parentId: null }];
+    const create = { id: 't', text: '- [ ] a', name: '记录', anchors };
+    const save = { id: 't', expectedRevision: 1, operationId: 'op', text: '- [x] a', anchors };
+    const update = { id: 't', expectedRevision: 2, name: '新名称', icon: null, archived: true };
+    await port.list();
+    await port.read('t');
+    await port.create(create);
+    await port.save(save);
+    await port.update(update);
+    await port.remove('t', 3);
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      { action: 'list_topics', params: {} },
+      { action: 'read_topic', params: { id: 't' } },
+      { action: 'create_topic', params: { input: create } },
+      { action: 'save_topic', params: { input: save } },
+      { action: 'update_topic', params: { input: update } },
+      { action: 'delete_topic', params: { id: 't', expectedRevision: 3 } },
+    ].map(request => ['topic_rpc', { request, remote: initial }]));
+  });
+
+  it('配对和登录只向所选地址发送对应凭据', async () => {
+    const endpoint = { url: 'https://one.test', certificate: 'YQ==' };
+    const remote = { ...endpoint, token: 'old' };
+    const payload = encodePairingPayload({ ...remote, code: 'pair' });
+    expect(decodePairingPayload(payload)).toEqual({ ...endpoint, code: 'pair' });
+    expect(payload).not.toContain('old');
+    const login = { name: '小满', password: 'long password' };
+    await pairDevice('pair', remote);
+    await loginAccount(login, remote);
+    await registerAccount({ ...login, invite: 'code' }, remote);
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      { action: 'pair', params: { code: 'pair' } },
+      { action: 'login', params: login },
+      { action: 'register', params: { ...login, invite: 'code' } },
+    ].map(request => ['topic_rpc', { request, remote: endpoint }]));
+    vi.mocked(invoke).mockClear();
+    for (const url of ['http://one.test', 'https://a:b@one.test', 'https://one.test/a', 'https://one.test?token=x']) {
+      await expect(rpc('profile', {}, { ...remote, url })).rejects.toMatchObject({ code: 'TOPIC_INVALID' });
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('服务、固定证书或账户变化隔离数据，轮换会话保持同一作用域', () => {
+    const service = { url: 'https://one.test', certificate: 'YQ==' };
+    const renewed = { ...service, token: 'new', url: 'https://ONE.test/' };
+    expect(serviceScopeKey(service, 'u')).toBe(serviceScopeKey(renewed, 'u'));
+    const keys = [
+      serviceScopeKey(null, 'local'), serviceScopeKey(service, 'local'), serviceScopeKey(service, 'u'),
+      serviceScopeKey({ ...service, certificate: 'Yg==' }, 'u'), serviceScopeKey({ url: 'https://two.test' }, 'u'),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});

@@ -1,0 +1,363 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { normalizeServiceUrl, validateCertificate } from './connections';
+import { translate } from '../i18n';
+import { normalizeTopicError, TopicError } from '../topics/errors';
+import type {
+  CreateTopicInput,
+  SaveTopicInput,
+  TaskAnchor,
+  TopicDocument,
+  TopicPort,
+  TopicSummary,
+  UpdateTopicInput,
+} from '../topics/types';
+
+export interface RemoteService {
+  url: string;
+  token?: string;
+  certificate?: string;
+}
+
+export type AccountKind = 'user' | 'agent';
+
+export interface Profile {
+  id: string;
+  kind: AccountKind;
+  name: string;
+  avatar: string | null;
+}
+
+export interface CredentialInfo {
+  id: string;
+  purpose: string;
+  expires: number;
+}
+
+export interface Credential extends CredentialInfo {
+  token: string;
+}
+
+export interface SignedIn {
+  profile: Profile;
+  session: Credential;
+}
+
+export type Role = 'viewer' | 'commenter' | 'editor' | 'owner';
+export type ShareableRole = Exclude<Role, 'owner'>;
+
+export interface Member {
+  profile: Profile;
+  role: Role;
+}
+
+export interface AgentRights {
+  canManage: boolean;
+  canUse: boolean;
+}
+
+export interface AgentGrant {
+  profile: Profile;
+  rights: AgentRights;
+}
+
+export interface ServiceInfo {
+  running: boolean;
+  lan: boolean;
+  urls: string[];
+  certificate?: string;
+}
+
+export interface PairingPayload {
+  url: string;
+  certificate?: string;
+  code: string;
+}
+
+export type TopicRpcAction =
+  | 'register'
+  | 'login'
+  | 'pair'
+  | 'profile'
+  | 'update_profile'
+  | 'invite'
+  | 'pairing_code'
+  | 'credentials'
+  | 'revoke'
+  | 'logout'
+  | 'find_user'
+  | 'list_topics'
+  | 'read_topic'
+  | 'create_topic'
+  | 'save_topic'
+  | 'update_topic'
+  | 'delete_topic'
+  | 'members'
+  | 'role'
+  | 'set_member'
+  | 'create_agent'
+  | 'agents'
+  | 'agent_grants'
+  | 'set_agent_rights'
+  | 'update_agent'
+  | 'rotate_agent_session'
+  | 'revoke_agent_session';
+
+export const NATIVE_REQUIRED_CODE = 'NATIVE_REQUIRED';
+
+function assertNativeRuntime(): void {
+  if (!isTauri()) {
+    throw new TopicError(
+      NATIVE_REQUIRED_CODE,
+      translate('当前浏览器预览没有原生服务后端，无法使用本机身份或连接远端服务。'),
+    );
+  }
+}
+
+export function sanitizeRemote(remote?: RemoteService | null): RemoteService | null {
+  if (remote == null) return null;
+  const url = normalizeServiceUrl(remote.url);
+  const certificate = validateCertificate(remote.certificate);
+  return {
+    url,
+    ...(remote.token ? { token: remote.token } : {}),
+    ...(certificate ? { certificate } : {}),
+  };
+}
+
+function cloneAnchors(anchors: readonly TaskAnchor[]): TaskAnchor[] {
+  return anchors.map(anchor => ({
+    id: anchor.id,
+    from: anchor.from,
+    marker: anchor.marker,
+    to: anchor.to,
+    parentId: anchor.parentId,
+  }));
+}
+
+function normalizeAvatarInput(avatar?: string | null): string | null | undefined {
+  if (avatar === undefined) return undefined;
+  if (avatar === null) return null;
+  const trimmed = avatar.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export async function rpc<T>(
+  action: TopicRpcAction | (string & {}),
+  params: Record<string, unknown> = {},
+  remote?: RemoteService | null,
+): Promise<T> {
+  return serviceCommand<T>('topic_rpc', { request: { action, params }, remote: sanitizeRemote(remote) });
+}
+
+async function serviceCommand<T>(name: string, args?: Record<string, unknown>): Promise<T> {
+  assertNativeRuntime();
+  try {
+    return args === undefined ? await invoke<T>(name) : await invoke<T>(name, args);
+  } catch (cause: unknown) {
+    throw normalizeTopicError(cause);
+  }
+}
+
+export function getTopicServiceInfo(): Promise<ServiceInfo> {
+  return serviceCommand<ServiceInfo>('topic_service_info');
+}
+
+export function startTopicService(lan: boolean): Promise<ServiceInfo> {
+  return serviceCommand<ServiceInfo>('start_topic_service', { lan });
+}
+
+export function stopTopicService(): Promise<ServiceInfo> {
+  return serviceCommand<ServiceInfo>('stop_topic_service');
+}
+
+export class RemoteTopicPort implements TopicPort {
+  readonly remote: Readonly<RemoteService>;
+
+  constructor(remote: RemoteService) {
+    const target = sanitizeRemote(remote);
+    if (!target?.token) throw new TopicError('UNAUTHORIZED', translate('请重新登录。'));
+    this.remote = Object.freeze(target);
+  }
+
+  list(): Promise<TopicSummary[]> {
+    return rpc<TopicSummary[]>('list_topics', {}, this.remote);
+  }
+
+  read(id: string): Promise<TopicDocument> {
+    return rpc<TopicDocument>('read_topic', { id }, this.remote);
+  }
+
+  create(input: CreateTopicInput): Promise<TopicDocument> {
+    const payload: Record<string, unknown> = {
+      id: input.id,
+      name: input.name,
+      text: input.text,
+      anchors: cloneAnchors(input.anchors),
+    };
+    if (input.icon !== undefined) payload.icon = input.icon;
+    return rpc<TopicDocument>('create_topic', { input: payload }, this.remote);
+  }
+
+  save(input: SaveTopicInput): Promise<TopicDocument> {
+    return rpc<TopicDocument>('save_topic', {
+      input: {
+        id: input.id,
+        expectedRevision: input.expectedRevision,
+        operationId: input.operationId,
+        text: input.text,
+        anchors: cloneAnchors(input.anchors),
+      },
+    }, this.remote);
+  }
+
+  update(input: UpdateTopicInput): Promise<TopicSummary> {
+    const payload: Record<string, unknown> = {
+      id: input.id,
+      expectedRevision: input.expectedRevision,
+      name: input.name,
+      archived: input.archived,
+    };
+    if (input.icon !== undefined) payload.icon = input.icon;
+    return rpc<TopicSummary>('update_topic', { input: payload }, this.remote);
+  }
+
+  async remove(id: string, expectedRevision: number): Promise<void> {
+    await rpc<null>('delete_topic', { id, expectedRevision }, this.remote);
+  }
+}
+
+function publicEndpoint({ url, certificate }: RemoteService): RemoteService {
+  return { url, certificate };
+}
+
+export function registerAccount(
+  params: { invite: string; name: string; password: string; avatar?: string | null },
+  remote: RemoteService,
+): Promise<SignedIn> {
+  const payload: Record<string, unknown> = {
+    invite: params.invite.trim(),
+    name: params.name.trim(),
+    password: params.password,
+  };
+  const avatar = normalizeAvatarInput(params.avatar);
+  if (avatar !== undefined) payload.avatar = avatar;
+  return rpc<SignedIn>('register', payload, publicEndpoint(remote));
+}
+
+export function loginAccount(
+  params: { name: string; password: string },
+  remote: RemoteService,
+): Promise<SignedIn> {
+  return rpc<SignedIn>('login', { name: params.name.trim(), password: params.password }, publicEndpoint(remote));
+}
+
+export function pairDevice(code: string, remote: RemoteService): Promise<SignedIn> {
+  return rpc<SignedIn>('pair', { code: code.trim() }, publicEndpoint(remote));
+}
+
+export function fetchProfile(remote?: RemoteService | null): Promise<Profile> {
+  return rpc<Profile>('profile', {}, remote);
+}
+
+export function updateProfile(
+  params: { name: string; avatar?: string | null },
+  remote?: RemoteService | null,
+): Promise<Profile> {
+  const payload: Record<string, unknown> = { name: params.name.trim() };
+  const avatar = normalizeAvatarInput(params.avatar);
+  if (avatar !== undefined) payload.avatar = avatar;
+  return rpc<Profile>('update_profile', payload, remote);
+}
+
+export function createInvite(remote?: RemoteService | null): Promise<Credential> {
+  return rpc<Credential>('invite', {}, remote);
+}
+
+export function createPairingCode(remote?: RemoteService | null): Promise<Credential> {
+  return rpc<Credential>('pairing_code', {}, remote);
+}
+
+export function listCredentials(remote?: RemoteService | null): Promise<CredentialInfo[]> {
+  return rpc<CredentialInfo[]>('credentials', {}, remote);
+}
+
+export async function revokeCredential(id: string, remote?: RemoteService | null): Promise<void> {
+  await rpc<null>('revoke', { id }, remote);
+}
+
+export async function logoutSession(remote: RemoteService): Promise<void> {
+  await rpc<null>('logout', {}, remote);
+}
+
+export function findUser(name: string, remote?: RemoteService | null): Promise<Profile | null> {
+  return rpc<Profile | null>('find_user', { name: name.trim() }, remote);
+}
+
+export function listTopicMembers(topic: string, remote?: RemoteService | null): Promise<Member[]> {
+  return rpc<Member[]>('members', { topic }, remote);
+}
+
+export function fetchTopicRole(topic: string, remote?: RemoteService | null): Promise<Role> {
+  return rpc<Role>('role', { topic }, remote);
+}
+
+export async function setTopicMember(
+  topic: string,
+  account: string,
+  role: ShareableRole | null,
+  remote?: RemoteService | null,
+): Promise<void> {
+  await rpc<null>('set_member', { topic, account, role }, remote);
+}
+
+export function createAgent(
+  params: { name: string; avatar?: string | null },
+  remote?: RemoteService | null,
+): Promise<SignedIn> {
+  const payload: Record<string, unknown> = { name: params.name.trim() };
+  const avatar = normalizeAvatarInput(params.avatar);
+  if (avatar !== undefined) payload.avatar = avatar;
+  return rpc<SignedIn>('create_agent', payload, remote);
+}
+
+export function listAgents(remote?: RemoteService | null): Promise<AgentGrant[]> {
+  return rpc<AgentGrant[]>('agents', {}, remote);
+}
+
+export function listAgentGrants(agent: string, remote?: RemoteService | null): Promise<AgentGrant[]> {
+  return rpc<AgentGrant[]>('agent_grants', { agent }, remote);
+}
+
+export async function setAgentRights(
+  agent: string,
+  user: string,
+  rights: AgentRights,
+  remote?: RemoteService | null,
+): Promise<void> {
+  await rpc<null>('set_agent_rights', {
+    agent,
+    user,
+    rights: { canManage: rights.canManage, canUse: rights.canUse },
+  }, remote);
+}
+
+export function updateAgent(
+  params: { agent: string; name: string; avatar?: string | null },
+  remote?: RemoteService | null,
+): Promise<Profile> {
+  const payload: Record<string, unknown> = {
+    agent: params.agent,
+    name: params.name.trim(),
+  };
+  const avatar = normalizeAvatarInput(params.avatar);
+  if (avatar !== undefined) payload.avatar = avatar;
+  return rpc<Profile>('update_agent', payload, remote);
+}
+
+export function rotateAgentSession(agent: string, remote?: RemoteService | null): Promise<SignedIn> {
+  return rpc<SignedIn>('rotate_agent_session', { agent }, remote);
+}
+
+export async function revokeAgentSession(agent: string, remote?: RemoteService | null): Promise<void> {
+  await rpc<null>('revoke_agent_session', { agent }, remote);
+}

@@ -1,0 +1,531 @@
+/* 文件职责：定义协作服务、主题共享与 Agent 管理面板的布局与交互样式，仅消费通用主题语义变量。 */
+
+.tr-collab-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--ink);
+}
+
+.tr-collab-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tr-collab-heading h2,
+.tr-collab-heading h3 {
+  margin: 0;
+}
+
+.tr-collab-heading h2 {
+  font-size: 18px;
+  font-weight: 550;
+  letter-spacing: -0.2px;
+}
+
+.tr-collab-section-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+}
+
+.tr-collab-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.tr-collab-error {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--control-radius, 5px);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--danger);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.tr-collab-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--accent);
+}
+
+.tr-collab-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--divider-color, var(--line));
+}
+
+.tr-collab-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 48px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--divider-color, var(--line));
+}
+
+.tr-collab-row-active {
+  background: var(--nav-active-background, var(--accent-soft));
+  border-radius: var(--control-radius, 5px);
+  padding: 10px;
+}
+
+.tr-collab-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tr-collab-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tr-collab-row-text strong {
+  font-size: 13px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-collab-row-text span {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-collab-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.tr-collab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 11px;
+  border: 1px solid var(--control-border, var(--line));
+  border-radius: var(--control-radius, 5px);
+  background: var(--control-background, var(--surface));
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  box-shadow: var(--control-shadow, none);
+}
+
+.tr-collab-btn:hover:not(:disabled) {
+  background: var(--control-hover-background, var(--hover));
+  box-shadow: var(--control-hover-shadow, var(--control-shadow, none));
+}
+
+.tr-collab-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tr-collab-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--canvas);
+}
+
+.tr-collab-btn-primary:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--canvas);
+  filter: brightness(1.06);
+}
+
+.tr-collab-btn-danger {
+  color: var(--danger);
+}
+
+.tr-collab-btn-text {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--accent);
+  padding: 6px 8px;
+}
+
+.tr-collab-btn-text.tr-collab-btn-danger {
+  color: var(--danger);
+}
+
+.tr-collab-details {
+  border-top: 1px solid var(--divider-color, var(--line));
+  padding-top: 4px;
+}
+
+.tr-collab-row + .tr-collab-details,
+.tr-collab-agent-detail > .tr-collab-details:first-child {
+  border-top: none;
+}
+
+.tr-collab-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 2px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  border-radius: var(--control-radius, 5px);
+}
+
+.tr-collab-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tr-collab-details > summary:hover {
+  color: var(--accent);
+}
+
+.tr-collab-details > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tr-collab-details > summary::after {
+  content: '›';
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.tr-collab-details[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.modal label.tr-collab-field,
+.modal label.tr-collab-check {
+  margin: 0;
+}
+
+.modal label.tr-collab-check {
+  flex-direction: row;
+}
+
+.modal .tr-collab-check input,
+.modal .tr-collab-role-select {
+  width: auto;
+}
+
+.modal .tr-collab-avatar-input {
+  width: 160px;
+}
+
+.tr-collab-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 6px 0 12px;
+}
+
+.tr-collab-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--field-border, var(--line));
+  border-radius: var(--control-radius, 6px);
+  align-self: flex-start;
+}
+
+.tr-collab-tab {
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: calc(var(--control-radius, 6px) - 2px);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tr-collab-tab[aria-selected='true'] {
+  background: var(--nav-active-background, var(--accent-soft));
+  color: var(--accent);
+  font-weight: 550;
+}
+
+.tr-collab-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.tr-collab-field > span {
+  color: var(--muted);
+}
+
+.tr-collab-field input,
+.tr-collab-field select,
+.tr-collab-field textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  font-size: 13px;
+  background: var(--field-background, var(--surface));
+  border: 1px solid var(--field-border, var(--line));
+  border-radius: var(--field-radius, 5px);
+  box-shadow: var(--field-shadow, none);
+}
+
+.tr-collab-field textarea {
+  min-height: 84px;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.tr-collab-inline-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tr-collab-inline-form .tr-collab-field {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.tr-collab-qr-block {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border: 1px solid var(--divider-color, var(--line));
+  border-radius: var(--control-radius, 6px);
+  background: var(--surface);
+}
+
+.tr-collab-qr-button {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+  width: min(320px, 100%);
+  border-radius: var(--control-radius, 5px);
+  flex-shrink: 0;
+}
+
+.tr-collab-qr-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--control-radius, 5px);
+}
+
+.tr-collab-qr-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
+
+.tr-collab-qr-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: min(6vmin, 56px);
+  border: 0;
+  background: var(--backdrop);
+  cursor: zoom-out;
+}
+
+.tr-collab-qr-zoom img {
+  width: auto;
+  height: auto;
+  max-width: min(88vw, 86dvh, 880px);
+  max-height: min(88vw, 86dvh, 880px);
+  padding: 16px;
+  border-radius: calc(var(--floating-radius, 9px) + 4px);
+
+  pointer-events: none;
+}
+
+.tr-collab-secret-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--control-radius, 6px);
+  background: var(--accent-soft);
+}
+
+.tr-collab-secret-code {
+  display: block;
+  padding: 8px 10px;
+  border-radius: var(--field-radius, 4px);
+  background: var(--surface);
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.tr-collab-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  overflow: hidden;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.tr-collab-avatar-sm {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+}
+
+.tr-collab-avatar-md {
+  width: 34px;
+  height: 34px;
+  font-size: 15px;
+}
+
+.tr-collab-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tr-collab-avatar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tr-collab-avatar-input {
+  width: 160px;
+  min-height: 34px;
+  padding: 6px 9px;
+  font-size: 12px;
+  background: var(--field-background, var(--surface));
+  border: 1px solid var(--field-border, var(--line));
+  border-radius: var(--field-radius, 5px);
+}
+
+.tr-collab-file-input {
+  display: none;
+}
+
+.tr-collab-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tr-collab-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.tr-collab-check input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.tr-collab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--ink);
+}
+
+.tr-collab-role-select {
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 12px;
+  background: var(--field-background, var(--surface));
+  border: 1px solid var(--field-border, var(--line));
+  border-radius: var(--field-radius, 5px);
+}
+
+.tr-collab-agent-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tr-collab-agent-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--divider-color, var(--line));
+  border-radius: var(--control-radius, 6px);
+  background: var(--surface);
+}
+
+@media (max-width: 560px) {
+  .tr-collab-row > .tr-collab-row-main,
+  .tr-collab-row > .tr-collab-row-text {
+    flex-basis: min(135px, 100%);
+  }
+
+  .tr-collab-row > .tr-collab-actions {
+    margin-left: auto;
+  }
+
+  .tr-collab-row-text strong,
+  .tr-collab-row-text span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .tr-collab-btn {
+    min-height: 38px;
+  }
+}
