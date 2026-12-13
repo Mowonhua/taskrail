@@ -392,6 +392,9 @@ fn restore_topics(conn: &Connection, children: &[&str]) -> Result<()> {
         return Err(invalid());
     }
     for table in children.iter().rev() {
+        if *table == "topic_task_ids" {
+            continue;
+        }
         conn.execute_batch(&format!(
             "DELETE FROM main.{table}
              WHERE topic_id IN (SELECT id FROM main.topics WHERE owner_id='local')"
@@ -413,7 +416,17 @@ fn restore_topics(conn: &Connection, children: &[&str]) -> Result<()> {
              icon=excluded.icon, archived=excluded.archived, text=excluded.text,
              anchors=excluded.anchors, deleted=excluded.deleted;",
     )?;
+    // 备份后移除的待办仍归原主题所有，后续恢复安全副本时不能指向别的主题。
+    conn.execute_batch(
+        "INSERT INTO main.topic_task_ids(id,topic_id)
+         SELECT id,topic_id FROM snapshot.topic_task_ids
+         WHERE topic_id IN (SELECT id FROM snapshot.topics WHERE owner_id='local')
+         EXCEPT SELECT id,topic_id FROM main.topic_task_ids;",
+    )?;
     for table in children {
+        if *table == "topic_task_ids" {
+            continue;
+        }
         conn.execute_batch(&format!(
             "INSERT INTO main.{table} SELECT * FROM snapshot.{table}
              WHERE topic_id IN (SELECT id FROM snapshot.topics WHERE owner_id='local')"

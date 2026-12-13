@@ -185,6 +185,38 @@ fn changed_columns_and_in_flight_restore_cannot_overwrite_newer_edits() {
 }
 
 #[test]
+fn restoring_an_older_snapshot_does_not_release_task_ids_to_other_topics() {
+    let (_dir, store) = store();
+    let snapshot = store.manual().unwrap();
+    let local = store.repo.local();
+    let task = uuid::Uuid::new_v4().to_string();
+    let input = |id| CreateTopic {
+        id,
+        name: "清单".into(),
+        icon: None,
+        text: "- [ ] A".into(),
+        anchors: vec![TaskAnchor {
+            id: task.clone(),
+            from: 0,
+            marker: 2,
+            to: 7,
+            parent_id: None,
+        }],
+    };
+    local
+        .create_topic(input(uuid::Uuid::new_v4().to_string()))
+        .unwrap();
+    store.restore(&snapshot.id).unwrap();
+    assert_eq!(
+        local
+            .create_topic(input(uuid::Uuid::new_v4().to_string()))
+            .unwrap_err()
+            .code,
+        "TOPIC_INVALID"
+    );
+}
+
+#[test]
 fn rotation_only_expires_automatic_snapshots_after_success() {
     let (_dir, store) = store();
     let manual = store.manual().unwrap();
