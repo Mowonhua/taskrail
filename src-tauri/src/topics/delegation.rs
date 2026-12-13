@@ -422,7 +422,7 @@ impl Work<'_> {
                 // 先进入可验收状态，再用普通评论的同一条路由投递。
                 a.state = "delivered".into();
                 comment = Some(
-                    self.publish(&a.topic, &a.task, &body, None, mentions, Some(&a), true)?
+                    self.publish((&a.topic, &a.task), &body, None, mentions, Some(&a), true)?
                         .id,
                 );
                 if a.auto_complete {

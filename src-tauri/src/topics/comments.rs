@@ -185,8 +185,7 @@ impl Work<'_> {
         let a = self.access_task(&input.topic, &input.task, true)?;
         self.check_write(a.as_ref(), input.assignment_id.as_deref(), input.fence)?;
         self.publish(
-            &input.topic,
-            &input.task,
+            (&input.topic, &input.task),
             &input.body,
             input.reply_to.as_deref(),
             input.mentions,
@@ -206,8 +205,7 @@ impl Work<'_> {
 
     pub fn publish(
         &self,
-        topic: &str,
-        task: &str,
+        (topic, task): (&str, &str),
         body: &str,
         reply_to: Option<&str>,
         mentions: Vec<String>,
@@ -300,7 +298,7 @@ impl Work<'_> {
         self.check_write(a.as_ref(), assignment, fence)?;
         if self.kind == AccountKind::Agent
             && !self
-                .read_comments(&old.topic, &[old.task.to_owned()], a.as_ref())?
+                .read_comments(&old.topic, std::slice::from_ref(&old.task), a.as_ref())?
                 .iter()
                 .any(|c| c.id == id)
         {
