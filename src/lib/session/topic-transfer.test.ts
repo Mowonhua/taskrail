@@ -122,6 +122,11 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
       write: writeSpy,
     } as unknown as FilePort;
 
+    await expect(importMarkdownTopic({
+      topics, files, canvasAssets, topicsDir: 'topics', name: '孤立副本', rawText: sourceText,
+    })).rejects.toThrow('ZIP');
+    expect(await topics.list()).toHaveLength(0);
+
     const imported = await importMarkdownTopic({
       topics,
       files,

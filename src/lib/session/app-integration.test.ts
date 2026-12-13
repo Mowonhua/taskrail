@@ -2482,6 +2482,27 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     expect(afterRemount.anchors.map(anchor => anchor.id)).toEqual([secondAnchorId, firstAnchorId]);
   });
 
+  it('Android 选择无扩展名的内容 URI 时识别 ZIP 并与 Markdown 批量导入', async () => {
+    desktopBoundary.enabled = true;
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Android 15');
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    const zip = await exportTopicZip({
+      text: '- [ ] 包中任务', topicId: crypto.randomUUID(), topicsDir: 'topics', canvasAssets: createCanvasAssetPort(false),
+    });
+    desktopBoundary.openDialog.mockResolvedValue(['content://documents/58', 'content://documents/64']);
+    vi.mocked(readFile).mockResolvedValueOnce(new Uint8Array(zip)).mockResolvedValueOnce(new TextEncoder().encode('普通笔记'));
+    await remount();
+    button('更多操作').click(); await tick();
+    button('导入文档').click(); await tick();
+    button('选择 Markdown 或 ZIP 文件').click();
+    await vi.waitFor(() => expect(button('导入所选（2）')).toBeDefined());
+    button('导入所选（2）').click();
+    await vi.waitFor(async () => expect(await topicStore.list()).toHaveLength(2));
+    const docs = await Promise.all((await topicStore.list()).map(topic => topicStore.read(topic.id)));
+    expect(docs.map(doc => doc.text).sort()).toEqual(['- [ ] 包中任务', '普通笔记']);
+    expect(docs.find(doc => doc.text.includes('包中任务'))?.anchors).toHaveLength(1);
+  });
+
   it('升级首次打开保留旧版配置与用户主题偏好，支持新旧来源批量导入并托管画布附件且不改写原文件', async () => {
     const legacyPath = '旧目录/旧项目.md';
     const inspirationPath = '旧目录/灵感.md';

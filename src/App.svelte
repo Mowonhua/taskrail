@@ -21,6 +21,7 @@
   import { EditorController, getDocumentModel, getTaskAnchors, type TaskAnchor } from './lib/editor';
   import { renderTaskTitle } from './lib/editor/preview';
   import { sourceVisibleRanges } from './lib/editor/source-scope';
+  import { MAX_CANVAS_BUNDLE_BYTES } from './lib/canvas/bundle';
   import { BrowserFilePort } from './lib/browser-files';
   import type { AppConfig, FilePort, ProjectView, RecoveryDraft, ViewMode } from './lib/contracts';
   import { createTopicPort, type TopicDocument, type TopicPort, type TopicSummary } from './lib/topics';
@@ -31,7 +32,7 @@
     exportTopicZip,
     importMarkdownTopic,
     importZipTopic,
-    readNativeZipBytes,
+    readNativeImport,
     reorderTopics,
     resolveTopicsDirectory,
     sortTopics,
@@ -207,14 +208,12 @@
   let themeImportBusy = $state(false);
   let themeExportBusy = $state(false);
 
-  interface PendingImportFile {
+  type PendingImportFile = {
     id: string;
     name: string;
     kind: 'md' | 'zip';
-    path?: string;
-    file?: File;
     checked: boolean;
-  }
+  } & ({ path: string; file?: never } | { file: File; path?: never });
   let selectedLegacyKeys = $state<string[]>([]);
   let pendingImportFiles = $state<PendingImportFile[]>([]);
   let importBusy = $state(false);
@@ -1427,7 +1426,7 @@
       const selected = await open({
         multiple: true,
         directory: false,
-        filters: [{ name: 'Markdown / ZIP', extensions: ['md', 'markdown', 'txt', 'zip'] }],
+        filters: [{ name: 'Markdown, ZIP', extensions: ['md', 'markdown', 'txt', 'zip'] }],
       });
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
@@ -1494,6 +1493,8 @@
           importedTopics.push(doc);
           newlyImportedLegacyKeys.add(source.key);
           if (source.excluded) excludedNext.add(doc.id);
+          const view = source.kind === 'inspiration' ? config.inspiration?.view : config.projectViews[source.legacyId];
+          if (view) config.projectViews[doc.id] = $state.snapshot(view);
         } catch (error) {
           failedMessages.push(`${source.name}：${errorMessage(error)}`);
         }
@@ -1502,24 +1503,18 @@
       for (const item of pendingImportFiles) {
         if (!item.checked) continue;
         try {
-          let doc: TopicDocument;
-          if (item.kind === 'zip') {
-            const bytes = item.file
-              ? new Uint8Array(await item.file.arrayBuffer())
-              : await readNativeZipBytes(item.path!, android);
-            doc = await importZipTopic({ topics, canvasAssets, topicsDir, bytes, name: item.name });
-          } else if (item.path !== undefined) {
-            if (android) {
-              const { readTextFile } = await import('@tauri-apps/plugin-fs');
-              const rawText = await readTextFile(item.path);
-              doc = await importMarkdownTopic({ topics, files, canvasAssets, topicsDir, name: item.name, rawText });
-            } else {
-              doc = await importMarkdownTopic({ topics, files, canvasAssets, topicsDir, name: item.name, sourcePath: item.path });
-            }
-          } else {
-            const rawText = await item.file!.text();
-            doc = await importMarkdownTopic({ topics, files, canvasAssets, topicsDir, name: item.name, rawText });
+          if (item.file && item.kind === 'zip' && item.file.size > MAX_CANVAS_BUNDLE_BYTES) {
+            throw new Error($t('完整文档包不能超过 128 MiB。'));
           }
+          const source = item.file
+            ? item.kind === 'zip'
+              ? { bytes: new Uint8Array(await item.file.arrayBuffer()) }
+              : { rawText: await item.file.text() }
+            : await readNativeImport(item.path, android, item.kind === 'zip');
+          const options = { topics, canvasAssets, topicsDir, name: item.name };
+          const doc = 'bytes' in source
+            ? await importZipTopic({ ...options, bytes: source.bytes })
+            : await importMarkdownTopic({ ...options, files, ...source });
           upsertTopicSummary(toSummary(doc));
           importedTopics.push(doc);
           succeededFileIds.add(item.id);
@@ -2093,12 +2088,12 @@
           <section class="import-section">
             <div class="import-section-head">
               <h3>{$t("旧版来源")}</h3>
-              <button type="button" onclick={toggleAllLegacy}>{$t(selectedLegacyKeys.length === legacySources.length ? "取消全选" : "全选")}</button>
+              <button type="button" disabled={importBusy} onclick={toggleAllLegacy}>{$t(selectedLegacyKeys.length === legacySources.length ? "取消全选" : "全选")}</button>
             </div>
             <div class="import-list">
               {#each legacySources as source (source.key)}
                 <label class="import-item">
-                  <input type="checkbox" checked={selectedLegacyKeys.includes(source.key)} onchange={() => toggleLegacySelection(source.key)}/>
+                  <input type="checkbox" disabled={importBusy} checked={selectedLegacyKeys.includes(source.key)} onchange={() => toggleLegacySelection(source.key)}/>
                   <span class="import-item-body">
                     <span class="import-item-head">
                       <strong>{source.name}</strong>
@@ -2123,11 +2118,13 @@
             <div class="import-list">
               {#each pendingImportFiles as item (item.id)}
                 <div class="import-item">
-                  <input type="checkbox" bind:checked={item.checked} aria-label={item.name}/>
+                  <input type="checkbox" disabled={importBusy} bind:checked={item.checked} aria-label={item.name}/>
                   <span class="import-item-body">
                     <span class="import-item-head">
                       <strong>{item.name}</strong>
-                      <span class="import-item-tag">{item.kind === 'zip' ? 'ZIP' : 'MD'}</span>
+                      {#if !android || /\.(md|markdown|txt|zip)$/i.test(item.path ?? '')}
+                        <span class="import-item-tag">{item.kind === 'zip' ? 'ZIP' : 'MD'}</span>
+                      {/if}
                     </span>
                     {#if item.path}<span class="import-item-path" title={item.path}>{item.path}</span>{/if}
                   </span>

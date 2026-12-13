@@ -12,6 +12,7 @@ export const appMessages: Readonly<Record<string, string>> = {
   "正文保存失败，请重试。": "The document could not be saved. Try again.",
   "画布当前无法编辑。": "This canvas cannot be edited right now.",
   "请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。": "Choose a PNG, JPEG or WebP image up to 20 MiB.",
+  "缺少画布图片，请导入含附件的完整 ZIP 包。": "Canvas images are missing. Import a complete ZIP bundle with attachments.",
   "完整文档包不能超过 128 MiB。": "The document bundle cannot exceed 128 MiB.",
   "画布标题": "Canvas title",
   "插入画布": "Insert canvas",

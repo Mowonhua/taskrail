@@ -6,6 +6,7 @@ import { EditorState } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { invoke } from '@tauri-apps/api/core';
+import { translate } from '../i18n';
 import type { AppConfig, FilePort } from '../contracts';
 import type { CanvasAssetPort } from '../canvas/types';
 import { canvasAssetsFromText } from '../canvas/model';
@@ -37,14 +38,7 @@ export interface LegacyImportSource {
 export async function resolveTopicsDirectory(native: boolean): Promise<string> {
   if (!native) return 'topics';
   const { appDataDir, join } = await import('@tauri-apps/api/path');
-  const directory = await join(await appDataDir(), 'topics');
-  try {
-    const { mkdir } = await import('@tauri-apps/plugin-fs');
-    await mkdir(directory, { recursive: true });
-  } catch {
-    // Rust SQLite 初始化已建目录；测试环境或目录已存在时忽略建目录异常。
-  }
-  return directory;
+  return join(await appDataDir(), 'topics');
 }
 
 /**
@@ -222,6 +216,11 @@ export async function importMarkdownTopic(options: ImportMarkdownTopicOptions): 
     await migrateCanvasAssets(options.sourcePath, destPath, text, options.canvasAssets);
   } else {
     text = (options.rawText ?? '').replace(/\r\n/g, '\n');
+    // 浏览器和 Android 文件选择器只授予当前文件的读取权，附件须由已有资源库或完整包提供。
+    for (const asset of canvasAssetsFromText(text)) {
+      try { await options.canvasAssets.read(destPath, asset); }
+      catch { throw new Error(translate('缺少画布图片，请导入含附件的完整 ZIP 包。')); }
+    }
   }
   const anchors = createTaskAnchors(parseDocument(text));
   const created = await options.topics.create({
@@ -257,7 +256,7 @@ export interface ImportZipTopicOptions {
  */
 export async function importZipTopic(options: ImportZipTopicOptions): Promise<TopicDocument> {
   if (options.bytes.byteLength > MAX_CANVAS_BUNDLE_BYTES) {
-    throw new Error('完整文档包不能超过 128 MiB。');
+    throw new Error(translate('完整文档包不能超过 128 MiB。'));
   }
   const topicId = crypto.randomUUID();
   const destPath = topicResourcePath(options.topicsDir, topicId);
@@ -287,15 +286,19 @@ export async function exportTopicZip(options: {
   });
 }
 
-/** 读取原生磁盘或 Android URI 上的完整 ZIP 二进制，桌面复用带 128 MiB 限制与防链接校验的命令。 */
-export async function readNativeZipBytes(path: string, android: boolean): Promise<Uint8Array> {
-  if (android) {
-    const { readFile } = await import('@tauri-apps/plugin-fs');
-    const bytes = await readFile(path);
-    if (bytes.byteLength > MAX_CANVAS_BUNDLE_BYTES) throw new Error('完整文档包不能超过 128 MiB。');
-    return bytes;
+export async function readNativeImport(path: string, android: boolean, zip: boolean): Promise<
+  { bytes: Uint8Array } | { rawText: string } | { sourcePath: string }
+> {
+  if (!android) {
+    if (!zip) return { sourcePath: path };
+    return { bytes: new Uint8Array(await invoke<ArrayBuffer>('read_canvas_bundle', { path })) };
   }
-  return new Uint8Array(await invoke<ArrayBuffer>('read_canvas_bundle', { path }));
+  // Android 内容提供方可返回没有文件名和扩展名的 URI。
+  const { readFile } = await import('@tauri-apps/plugin-fs');
+  const bytes = await readFile(path);
+  const zipHeader = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4;
+  if (zip || zipHeader) return { bytes };
+  return { rawText: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
 }
 
 /** 为尚未挂载编辑会话的主题构造最小独立 EditorState，复用同一语法树、归档布局与待办锚点规则。 */
