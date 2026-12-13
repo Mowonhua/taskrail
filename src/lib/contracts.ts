@@ -54,7 +54,14 @@ export interface WindowPlacement {
   maximized?: boolean;
 }
 /** 结构职责：保存独立于 Markdown 的配置；正文及编辑历史不属于配置。 */
-export interface AppConfig { projects: Project[]; activeProjectId: string | null; preferences: Preferences; projectViews: Record<string, ProjectView>; /** 完整保存已导入主题，不依赖原 JSON 文件路径。 */ customThemes?: ThemeDefinition[]; /** 灵感簿；缺省表示从未打开，首次进入时在托管位置创建。 */ inspiration?: InspirationDoc; /** 启动恢复的窗口几何；缺省使用配置默认居中。 */ window?: WindowPlacement }
+export interface AppConfig {
+  projects: Project[]; activeProjectId: string | null; preferences: Preferences; projectViews: Record<string, ProjectView>;
+  /** 退出全部待办聚合的本机个人偏好；只影响全部待办视图，不影响全文搜索、折叠与定位。 */
+  excludedProjectIds?: string[];
+  /** 完整保存已导入主题，不依赖原 JSON 文件路径。 */ customThemes?: ThemeDefinition[];
+  /** 灵感簿；缺省表示从未打开，首次进入时在托管位置创建。 */ inspiration?: InspirationDoc;
+  /** 启动恢复的窗口几何；缺省使用配置默认居中。 */ window?: WindowPlacement;
+}
 /** 结构职责：保存可可靠恢复的界面定位；折叠键失配时默认展开。 */
 export interface ProjectView {
   mode: ViewMode; cursor: number; scrollTop: number; folded: string[];

@@ -27,7 +27,7 @@
 | 移动编辑 | [mobile.md](mobile.md) | Android 平台隔离、托管文件、触屏导航和应用更新 |
 | 局域网同步 | [sync.md](sync.md) | 配对、版本合并、持久化与文档接收 |
 | Markdown 画布 | [canvas.md](canvas.md) | 内嵌自由白板、共享图片附件和完整文档搬运 |
-| 项目导航 | [navigation.md](navigation.md) | 项目列表的标识、切换与排序 |
+| 项目导航 | [navigation.md](navigation.md) | 项目列表的标识、切换、排序、全文搜索与全部待办聚合控制 |
 | 任务编辑 | [task-editing.md](task-editing.md) | 子任务完成、排序与显示 |
 | 行内 Markdown | [markdown-inline.md](markdown-inline.md) | 行内语法排版与删除线定界符判定 |
 | 阅读排版 | [reading.md](reading.md) | 正文字体、字号、宽度与段首缩进等本机阅读参数 |

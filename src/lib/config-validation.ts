@@ -67,6 +67,9 @@ export function validateAppConfig(value: unknown): AppConfig | null {
     if (!record(value.projectViews)) return fail();
     for (const view of Object.values(value.projectViews)) if (!validView(view)) return fail();
   }
+  if (value.excludedProjectIds !== undefined) {
+    if (!Array.isArray(value.excludedProjectIds) || value.excludedProjectIds.some(id => !nonempty(id))) return fail();
+  }
   if (value.inspiration !== undefined) {
     if (!record(value.inspiration) || !nonempty(value.inspiration.path)) return fail();
     if (value.inspiration.active !== undefined && typeof value.inspiration.active !== 'boolean') return fail();
