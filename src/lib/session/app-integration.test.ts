@@ -131,6 +131,14 @@ function topicRecoveryPath(id: string): string {
   return `${desktopBoundary.enabled ? '/app-data/topics' : 'topics'}/${id}.md`;
 }
 async function dispatchNativeInvoke(command: string, args?: Record<string, unknown>): Promise<unknown> {
+  if (command === 'read_topic_connections') return [];
+  if (command === 'topic_service_info') return { running: false, lan: false, urls: [] };
+  if (command === 'topic_rpc') {
+    const { action } = args?.request as { action: string };
+    if (action === 'role') return 'owner';
+    if (action === 'profile') return { id: 'local', name: '本机用户', kind: 'user', avatar: null };
+    if (action === 'agents' || action === 'members') return [];
+  }
   if (command === 'list_topics') return topicStore.list();
   if (command === 'read_topic') return topicStore.read(String(args?.id));
   if (command === 'create_topic') return topicStore.create(args?.input as CreateTopicInput);
@@ -2312,6 +2320,135 @@ describe('完整搜索结果、恢复草稿、冲突和退出保存', () => {
   });
 });
 
+
+describe('主界面多服务接线', () => {
+  const profile = { id: 'local', name: '远端用户', kind: 'user', avatar: null };
+  const url = 'https://service.example';
+  const token = 'device-token';
+  let remote: BrowserTopicPort;
+  let role: string;
+  let delayRead: Promise<void> | undefined;
+  const requests: string[] = [];
+
+  beforeEach(async () => {
+    desktopBoundary.enabled = true;
+    requests.length = 0;
+    role = 'owner';
+    delayRead = undefined;
+    remote = new BrowserTopicPort({ dbName: crypto.randomUUID() });
+    const text = '- [ ] 远端待办\n';
+    await remote.create({ ...firstTopic, name: '远端主题', text, anchors: createTaskAnchors(parseDocument(text)) });
+    desktopBoundary.invoke.mockImplementation(async (command, payload) => {
+      const args = payload as Record<string, unknown>;
+      if (command !== 'topic_rpc' || !args.remote) return dispatchNativeInvoke(String(command), args);
+      const { action, params } = args.request as { action: string; params: Record<string, unknown> };
+      requests.push(action);
+      if (action === 'pair') return { profile, session: { token, id: 'device', purpose: 'session', expires: Date.now() / 1000 + 3600 } };
+      expect(args.remote).toEqual({ url, token });
+      if (action === 'list_topics') return remote.list();
+      if (action === 'role') return role;
+      if (action === 'profile') return profile;
+      if (action === 'members') return [{ profile, role }];
+      if (action === 'read_topic') { await delayRead; return remote.read(String(params.id)); }
+      if (action === 'save_topic') return remote.save(params.input as SaveTopicInput);
+      if (action === 'create_topic') return remote.create(params.input as CreateTopicInput);
+      throw new Error(action);
+    });
+    await start(['- [ ] 本机待办\n']);
+  });
+
+  afterEach(async () => { await remote.close(); });
+
+  async function connect() {
+    button('设置').click(); await tick();
+    button('服务与连接').click(); await tick();
+    const pair = document.querySelector<HTMLTextAreaElement>('.tr-collab-section textarea')!;
+    pair.value = JSON.stringify({ url, code: 'once' });
+    pair.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    button('连接').click();
+    await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(2));
+    button('关闭对话框').click(); await tick();
+    const row = document.querySelectorAll<HTMLButtonElement>('.project-list button')[1];
+    return { id: row.dataset.topicId!, name: '远端主题' };
+  }
+
+  async function disconnect() {
+    button('设置').click(); await tick();
+    button('服务与连接').click(); await tick();
+    button('断开').click();
+    await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(1));
+    button('关闭对话框').click(); await tick();
+  }
+
+  it.each(['viewer', 'commenter'])('%s 同 UUID 可搜索和阅读，正文、源码、快捷键与聚合均不可写', async nextRole => {
+    role = nextRole;
+    const topic = await connect();
+    expect(requests).toEqual(['pair', 'list_topics']);
+    expect(topic.id).toMatch(/^r_[0-9a-f]{64}_[0-9a-f-]{36}$/);
+    await switchTopic(topic);
+    expect(documentInput().getAttribute('contenteditable')).toBe('false');
+    await shortcut('n');
+    button('查看源码').click(); await tick();
+    expect(documentInput().getAttribute('contenteditable')).toBe('false');
+    await paste('不允许写入');
+    await shortcut('s');
+    button('更多操作').click(); await tick();
+    expect(document.querySelector('.dropdown')?.textContent).not.toMatch(/删除主题|共享成员|重命名主题/);
+    button('更多操作').click(); await tick();
+    button(/全部待办/).click();
+    await vi.waitFor(() => expect(button('完成任务：远端待办').disabled).toBe(true));
+    expect(button('完成任务：本机待办').disabled).toBe(false);
+    expect(requests).not.toContain('save_topic');
+    await switchTopic(firstTopic);
+    expect(documentInput().getAttribute('contenteditable')).toBe('true');
+  });
+
+  it('编辑者只写绑定服务，断开后清除活动正文，重登恢复相同的个人主题标识', async () => {
+    role = 'editor';
+    const topic = await connect();
+    await switchTopic(topic);
+    await paste('远端改动');
+    await disconnect();
+    expect(documentInput().textContent).not.toContain('远端');
+    expect((await remote.read(firstTopic.id)).text).toContain('远端改动');
+    expect((await topicStore.read(firstTopic.id)).text).toBe('- [ ] 本机待办\n');
+    expect((await connect()).id).toBe(topic.id);
+    expect(JSON.stringify(await files.loadConfig())).not.toMatch(/service\.example|device-token/);
+    expect(desktopBoundary.invoke.mock.calls).toContainEqual(['write_topic_connections', { connections: [] }]);
+  });
+
+  it('断开后忽略迟到的文档读取', async () => {
+    const topic = await connect();
+    let release!: () => void;
+    delayRead = new Promise<void>(resolve => { release = resolve; });
+    document.querySelector<HTMLButtonElement>(`[data-topic-id="${topic.id}"]`)!.click();
+    await vi.waitFor(() => expect(requests).toContain('read_topic'));
+    try {
+      await disconnect();
+    } finally { release(); }
+    await remote.list(); await tick();
+    expect(crumbName()).toBe(firstTopic.name);
+    expect(documentInput().textContent).not.toContain('远端');
+  });
+
+  it('主动选择迁移目标后才复制正文和任务身份，保留本机原件', async () => {
+    await connect();
+    const original = await topicStore.read(firstTopic.id);
+    button('更多操作').click(); await tick();
+    button('迁移主题').click(); await tick();
+    expect(button('迁移主题').disabled).toBe(true);
+    const select = document.querySelector<HTMLSelectElement>('.modal select')!;
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event('change', { bubbles: true })); await tick();
+    button('迁移主题').click();
+    await vi.waitFor(async () => expect(await remote.list()).toHaveLength(2));
+    const created = (await remote.list()).find(item => item.id !== firstTopic.id)!;
+    expect(await remote.read(created.id)).toMatchObject({ text: original.text, anchors: original.anchors });
+    expect(await topicStore.read(firstTopic.id)).toEqual(original);
+    expect(requests.filter(name => name === 'create_topic')).toHaveLength(1);
+  });
+});
 
 it('原生设置取消恢复不触发写入，备份等待正文与配置保存并阻断退出回写', async () => {
   desktopBoundary.enabled = true;

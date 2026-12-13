@@ -55,6 +55,9 @@
     activeConnectionId?: string;
     /** 上层可选传入的本机资料；省略时在原生环境自动查询。 */
     localProfile?: Profile | null;
+    onRefresh?: (connection: ServiceConnection) => Promise<void>;
+    profileOpen?: boolean;
+    beforeLeave?: (connection: ServiceConnection) => Promise<void>;
     onSelectConnection?: (connection: ServiceConnection) => void;
     onSignedIn?: (event: { connection: ServiceConnection; signedIn: SignedIn }) => void;
     onProfileUpdated?: (event: { connectionId: string; remote: RemoteService | null; profile: Profile }) => void;
@@ -75,6 +78,9 @@
     connections = $bindable<ServiceConnection[]>([]),
     activeConnectionId = $bindable<string>(LOCAL_CONNECTION_ID),
     localProfile = undefined,
+    onRefresh,
+    profileOpen = false,
+    beforeLeave,
     onSelectConnection,
     onSignedIn,
     onProfileUpdated,
@@ -212,8 +218,11 @@
     onSelectConnection?.(connection);
   }
 
-  function applySignedIn(remote: RemoteService, signedIn: SignedIn): void {
+  async function applySignedIn(remote: RemoteService, signedIn: SignedIn, signal: AbortSignal): Promise<void> {
     const next = createRemoteConnection(remote, signedIn);
+    const previous = connections.find(item => item.id === next.id);
+    if (previous && beforeLeave) await beforeLeave(previous);
+    if (signal.aborted) return;
     clearInputs();
     const updated = upsertConnection(connections, next);
     connections = updated;
@@ -288,7 +297,7 @@
       if (!raw || signal.aborted) return;
       const { code, ...target } = decodePairingPayload(raw);
       const signedIn = await pairDevice(code, target);
-      if (!signal.aborted) applySignedIn(target, signedIn);
+      if (!signal.aborted) await applySignedIn(target, signedIn, signal);
     });
   }
 
@@ -316,7 +325,19 @@
       const signedIn = register
         ? await registerAccount({ invite, name, password }, target)
         : await loginAccount({ name, password }, target);
-      if (!signal.aborted) applySignedIn(target, signedIn);
+      if (!signal.aborted) await applySignedIn(target, signedIn, signal);
+    });
+  }
+
+  function handleDisconnect(connection: ServiceConnection): void {
+    const prepare = beforeLeave;
+    if (!prepare) {
+      removeRemoteConnection(connection, 'disconnect');
+      return;
+    }
+    void runTask(async signal => {
+      await prepare(connection);
+      if (!signal.aborted) removeRemoteConnection(connection, 'disconnect');
     });
   }
 
@@ -325,6 +346,8 @@
     if (!target) return;
     void runTask(async signal => {
       try {
+        await beforeLeave?.(connection);
+        if (signal.aborted) return;
         await logoutSession(target);
       } catch (cause) {
         if (!isTopicError(cause) || cause.code !== 'UNAUTHORIZED') throw cause;
@@ -342,6 +365,7 @@
       if (!nextName) throw new Error($t('请输入有效的账户姓名。'));
       const updated = await updateProfile({ name: nextName, avatar: profileAvatar }, current.remote);
       if (signal.aborted) return;
+      if (updated.kind !== 'user' || updated.id !== current.profile.id) throw new Error($t('请重新登录。'));
       if (current.kind === 'local') {
         loadedLocalProfile = updated;
       } else {
@@ -398,6 +422,10 @@
     const current = activeConnection;
     if (!current) return;
     void runTask(async signal => {
+      if (current.kind === 'remote' && item.id === current.sessionId) {
+        await beforeLeave?.(current);
+        if (signal.aborted) return;
+      }
       await revokeCredential(item.id, current.remote);
       if (signal.aborted) return;
       if (current.kind === 'remote' && item.id === current.sessionId) {
@@ -453,11 +481,15 @@
               </button>
             {/if}
             {#if item.kind === 'remote'}
+              {#if onRefresh}
+                <button type="button" class="tr-collab-btn" disabled={working}
+                  onclick={() => void runTask(() => onRefresh!(item))}>{$t('刷新主题')}</button>
+              {/if}
               <button
                 type="button"
                 class="tr-collab-btn tr-collab-btn-text"
                 disabled={working}
-                onclick={() => removeRemoteConnection(item, 'disconnect')}
+                onclick={() => handleDisconnect(item)}
               >
                 {$t('断开')}
               </button>
@@ -720,7 +752,7 @@
 
     {#key scope}
       {#if activeConnection}
-        <details class="tr-collab-details">
+        <details class="tr-collab-details" open={profileOpen}>
           <summary>
             <span>{$t('个人资料')}</span>
           </summary>

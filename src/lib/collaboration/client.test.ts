@@ -4,13 +4,60 @@ import {
   getTopicServiceInfo, loginAccount, pairDevice, registerAccount, RemoteTopicPort, rpc,
   startTopicService, stopTopicService,
 } from './client';
-import { decodePairingPayload, encodePairingPayload, serviceScopeKey } from './connections';
+import { ConnectionVault } from './vault';
+import { ServiceTopics } from '../session/service-topics';
+import { createRemoteConnection, decodePairingPayload, encodePairingPayload, serviceScopeKey } from './connections';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
   vi.mocked(isTauri).mockReturnValue(true);
+});
+
+describe('原生连接快照', () => {
+  const connection = (id: string, token: string, certificate?: string) =>
+    createRemoteConnection({ url: 'https://one.test', certificate }, {
+      profile: { id, kind: 'user', name: '测试', avatar: null },
+      session: { id: 's', purpose: 'session', token, expires: 2_000_000_000 },
+    });
+
+  it('读取失败禁止以空快照覆盖凭据，成功后按调用顺序写回不可变快照', async () => {
+    const vault = new ConnectionVault();
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('读取失败'));
+    await expect(vault.read()).rejects.toThrow('读取失败');
+    await vault.write([]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    vi.mocked(invoke).mockResolvedValueOnce([]);
+    await vault.read();
+    let release!: () => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(null); }));
+    const remote = connection('local', 'token');
+    const first = vault.write([remote]);
+    remote.profile.name = '新名字';
+    const last = vault.write([]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+    expect(invoke).toHaveBeenLastCalledWith('write_topic_connections', { connections: [connection('local', 'token')] });
+    release();
+    await Promise.all([first, last]);
+    expect(invoke).toHaveBeenLastCalledWith('write_topic_connections', { connections: [] });
+  });
+
+  it('虚拟 ID 区分身份与证书且不随凭据轮换，错误作用域的请求不进入 RPC', async () => {
+    const id = crypto.randomUUID();
+    const cert = 'QUJD'.repeat(3000);
+    const original = await ServiceTopics.connect(connection('local', 'first', cert));
+    const other = await ServiceTopics.connect(connection('other', 'first', cert));
+    const newCert = await ServiceTopics.connect(connection('local', 'first', 'YQ=='));
+    const renewed = await ServiceTopics.connect(connection('local', 'new', cert));
+    expect(original.virtualId(id)).toBe(renewed.virtualId(id));
+    expect(original.virtualId(id)).not.toBe(other.virtualId(id));
+    expect(original.virtualId(id)).not.toBe(newCert.virtualId(id));
+    expect(original.virtualId(id)).toMatch(/^r_[a-f0-9]{64}_[a-f0-9-]{36}$/);
+    await expect(other.read(original.virtualId(id))).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(() => original.virtualId('../invalid')).toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe('协作服务 IPC', () => {

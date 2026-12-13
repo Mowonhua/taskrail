@@ -2,6 +2,16 @@
   /** 文件职责：组织扁平主题导航、唯一编辑视图、全文检索、聚合待办、迁移导入导出与保存反馈。 */
   import { defaultPreferences } from './lib/config-defaults';
   import { onMount, tick } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
+  import {
+    AccountAvatar, AgentPanel, ServicePanel, SharePanel,
+    createLocalConnection, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey,
+    type Profile, type Role, type ServiceConnection,
+  } from './lib/collaboration';
+  import { ConnectionVault } from './lib/collaboration/vault';
+  import { canWrite, disconnected, ServiceTopics } from './lib/session/service-topics';
+  import { setTopicWritable } from './lib/session/topic-permissions';
+  import { topicErrorCode } from './lib/topics/errors';
   import { locale, t, setLocalePreference } from './lib/i18n';
   import { fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
@@ -43,7 +53,7 @@
   } from './lib/session/topic-transfer';
   import { errorMessage } from './lib/errors';
   import type { SearchResult, TaskResult, TopicSession } from './lib/session/types';
-  import { getHiddenRanges, parseDocument, searchDocument, searchTasks, taskIsArchived, taskToggleChanges } from './lib/markdown';
+  import { foldKey, getHiddenRanges, parseDocument, searchDocument, searchTasks, taskIsArchived, taskToggleChanges } from './lib/markdown';
   import type { DocumentModel, DocumentPartition, DocumentSearchResult, ListItem } from './lib/markdown';
   import { countWords } from './lib/word-count';
   import { activeOutlineFrom, outlineEntries } from './lib/markdown/outline';
@@ -57,7 +67,7 @@
   import CanvasPanel from './lib/canvas/CanvasPanel.svelte';
   import './lib/canvas/canvas.css';
   import { createCanvasAssetPort, nativeSaveCanvasFile } from './lib/canvas/assets';
-  import { scanCanvasBlocks } from './lib/canvas/model';
+  import { canvasAssetsFromText, scanCanvasBlocks } from './lib/canvas/model';
   import type { CanvasSession } from './lib/canvas/types';
   import { createTopicBackupController, TauriTopicBackupPort } from './lib/topics/backups';
 
@@ -76,6 +86,21 @@
 
   let files: FilePort;
   let topics: TopicPort;
+  const vault = native ? new ConnectionVault() : null;
+  let vaultLoaded = $state(false);
+  let localProfile = $state.raw<Profile | null>(null);
+  let connections = $state.raw<ServiceConnection[]>([]);
+  let selectedService = $state(LOCAL_CONNECTION_ID);
+  const localConnection = $derived(localProfile ? createLocalConnection(localProfile, $t('本机内嵌')) : null);
+  const services = $derived(localConnection ? [localConnection, ...connections] : connections);
+  const selectedConnection = $derived(services.find(item => item.id === selectedService));
+  const libraries = new SvelteMap<string, ServiceTopics>();
+  const roles = new SvelteMap<string, Role>();
+  const refreshes = new Map<string, symbol>();
+  let serviceTarget = $state.raw<TopicSummary | null>(null);
+  let destination = $state('');
+  let resourceTopicId = '';
+  let disposed = false;
   let topicsDir = 'topics';
   let editor: EditorController | undefined;
   let resourceDocumentPath = '';
@@ -201,7 +226,7 @@
   /** 图标对话框的目标独立于当前主题，从右键菜单编辑其他主题时不切换正文。 */
   let iconTarget = $state<TopicSummary | null>(null);
   let topicActionBusy = $state(false);
-  let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | null>(null);
+  let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | 'services' | 'profile' | 'agents' | 'share' | 'migrate' | null>(null);
   let topicNameInput = $state('');
   let dialogError = $state('');
   let systemDark = $state(false);
@@ -240,6 +265,8 @@
     + pendingImportFiles.filter(file => file.checked).length,
   );
   const activeTopic = $derived.by(() => { void version; return active?.topic ?? null; });
+  const writable = $derived(!!activeTopic && editable(activeTopic.id));
+  const activeConnection = $derived(activeTopic ? connectionFor(activeTopic.id) : selectedConnection);
   const activePersisted = $derived.by(() => { void version; return !!active && (active.saver.isPersisted || active.saver.hasLocalChanges); });
   const mode = $derived.by(() => { void version; return active?.ui.mode ?? 'todo'; });
   const previewMode = $derived.by(() => { void version; return mode === 'source' ? active?.ui.sourceView ?? 'todo' : mode; });
@@ -258,6 +285,187 @@
     return textOutsideRanges(model.text, [...hidden, ...canvases]);
   });
 
+  function libraryFor(id: string): ServiceTopics | undefined {
+    if (!id.startsWith('r_')) return undefined;
+    return libraries.get(id.slice(0, id.lastIndexOf('_') + 1));
+  }
+
+  function portFor(id: string): TopicPort {
+    if (!id.startsWith('r_')) return topics;
+    const port = libraryFor(id);
+    if (!port) throw disconnected();
+    return port;
+  }
+
+  function connectionFor(id: string) {
+    if (!id.startsWith('r_')) return localConnection;
+    const key = libraryFor(id)?.connectionId;
+    return connections.find(item => item.id === key);
+  }
+
+  function owner(id: string): boolean {
+    return !native || roles.get(id) === 'owner';
+  }
+
+  function editable(id: string): boolean {
+    return !native || canWrite(roles.get(id));
+  }
+
+  function applyRole(id: string, role: Role): void {
+    roles.set(id, role);
+    if (active?.topic.id === id && editor) {
+      setTopicWritable(editor.view, canWrite(role));
+      active.state = editor.state;
+    }
+  }
+
+  async function checkRole(id: string): Promise<void> {
+    if (!native) return;
+    const port = portFor(id);
+    const remote = connectionFor(id)?.remote;
+    if (port instanceof ServiceTopics && !remote) throw disconnected();
+    const raw = port instanceof ServiceTopics ? port.rawId(id) : id;
+    try {
+      const role = await fetchTopicRole(raw, remote);
+      if (disposed || portFor(id) !== port) return;
+      applyRole(id, role);
+    } catch (error) {
+      if (!disposed && (!remote || libraryFor(id) === port)) {
+        const code = topicErrorCode(error);
+        if (code === 'TOPIC_FORBIDDEN' || code === 'TOPIC_NOT_FOUND' || code === 'UNAUTHORIZED') {
+          removeTopics(new Set([id]));
+        }
+      }
+      throw error;
+    }
+  }
+
+  function removeTopics(ids: Set<string>): void {
+    if (!ids.size) return;
+    ++openGeneration;
+    ++indexGeneration;
+    captureUI();
+    for (const id of ids) {
+      const session = sessions.get(id);
+      if (session) {
+        session.saver.dispose();
+        void session.saver.protectChanges().catch(error => notify(errorMessage(error)));
+        sessions.delete(id);
+      }
+      indexCache.delete(id);
+      roles.delete(id);
+      delete aggregateLimits[id];
+    }
+    if (topicMenu && ids.has(topicMenu.topic.id)) topicMenu = null;
+    if (aggregateGroupPrompt && ids.has(aggregateGroupPrompt.projectId)) aggregateGroupPrompt = null;
+    if (serviceTarget && ids.has(serviceTarget.id)) {
+      if (dialog === 'share' || dialog === 'migrate') dialog = null;
+      serviceTarget = null;
+    }
+    if (recovery && ids.has(recovery.topic.id)) {
+      if (dialog === 'recovery') dialog = null;
+      recovery = null;
+    }
+    if (renameTarget && ids.has(renameTarget.id)) renameTarget = null;
+    if (removeTarget && ids.has(removeTarget.id)) removeTarget = null;
+    if (iconTarget && ids.has(iconTarget.id)) iconTarget = null;
+    if (config.activeTopicId && ids.has(config.activeTopicId)) config.activeTopicId = null;
+    topicSummaries = topicSummaries.filter(item => !ids.has(item.id));
+    aggregateResults = aggregateResults.filter(item => !ids.has(item.projectId));
+    results = results.filter(item => !ids.has(item.projectId));
+    if (active && ids.has(active.topic.id)) {
+      if (dialog === 'conflict') dialog = null;
+      canvasSession = null;
+      active = null;
+      switching = false;
+      const previous = screen;
+      void openBlankDraft();
+      screen = previous;
+    }
+    scheduleConfig();
+    scheduleIndex();
+  }
+
+  async function beforeLeave(connection: ServiceConnection): Promise<void> {
+    const library = [...libraries.values()].find(item => item.connectionId === connection.id);
+    if (!library) return;
+    captureUI();
+    for (const [id, session] of sessions) {
+      if (id.startsWith(library.prefix) && !await session.saver.flush()) await session.saver.protectChanges();
+    }
+  }
+
+  function changeConnections(next: ServiceConnection[]): void {
+    const removed = new Set<string>();
+    for (const old of connections) {
+      if (next.some(item => item.id === old.id && item.remote?.token === old.remote?.token)) continue;
+      refreshes.delete(old.id);
+      for (const [prefix, library] of libraries) {
+        if (library.connectionId !== old.id) continue;
+        library.close();
+        libraries.delete(prefix);
+        for (const topic of topicSummaries) if (topic.id.startsWith(prefix)) removed.add(topic.id);
+      }
+    }
+    connections = next;
+    removeTopics(removed);
+    void vault?.write(next).catch(() => notify($t('连接未能保存到此设备。')));
+  }
+
+  async function refreshService(connection: ServiceConnection): Promise<void> {
+    if (connection.kind !== 'remote' || disposed) return;
+    const key = connection.id;
+    const ticket = Symbol();
+    refreshes.set(key, ticket);
+    const current = () => !disposed && refreshes.get(key) === ticket &&
+      connections.some(item => item.id === key && item.remote?.token === connection.remote.token);
+    try {
+      if (connection.sessionExpires * 1000 <= Date.now()) throw disconnected();
+      const existing = [...libraries.values()].find(item => item.connectionId === key);
+      const library = existing ?? await ServiceTopics.connect(connection);
+      if (!current()) return;
+      const summaries = await library.list();
+      if (!current()) return;
+      const visible = new Set(summaries.map(item => item.id));
+      libraries.set(library.prefix, library);
+      removeTopics(new Set(topicSummaries.filter(item =>
+        item.id.startsWith(library.prefix) && !visible.has(item.id)).map(item => item.id)));
+      for (const summary of summaries) {
+        const session = sessions.get(summary.id);
+        if (!session) upsertTopicSummary(summary);
+        else void session.saver.checkExternal();
+      }
+      if (active && visible.has(active.topic.id)) await checkRole(active.topic.id);
+      scheduleIndex();
+    } catch (error) {
+      if (!current()) return;
+      if (topicErrorCode(error) === 'UNAUTHORIZED') {
+        changeConnections(connections.filter(item => item.id !== key));
+        if (selectedService === key) selectedService = LOCAL_CONNECTION_ID;
+      }
+      throw error;
+    } finally {
+      if (refreshes.get(key) === ticket) refreshes.delete(key);
+    }
+  }
+
+  async function restoreConnections(): Promise<void> {
+    if (!vault) return;
+    try {
+      const list = await vault.read();
+      if (disposed) return;
+      connections = list.filter(item => item.kind === 'remote' && item.sessionExpires * 1000 > Date.now());
+      if (connections.length !== list.length) {
+        notify($t('请重新登录。'));
+        await vault.write(connections);
+      }
+    } catch {
+      notify($t('无法读取已保存的连接，本次更改仅在当前窗口有效。'));
+    } finally {
+      vaultLoaded = true;
+    }
+  }
+
   function toSummary(doc: TopicDocument | TopicSummary): TopicSummary {
     const summary: TopicSummary = { id: doc.id, name: doc.name, archived: doc.archived, revision: doc.revision };
     if (doc.icon !== undefined) summary.icon = doc.icon;
@@ -265,6 +473,7 @@
   }
 
   function upsertTopicSummary(summary: TopicSummary): void {
+    if (disposed || summary.id.startsWith('r_') && !libraryFor(summary.id)) return;
     const index = topicSummaries.findIndex(item => item.id === summary.id);
     if (index >= 0) {
       topicSummaries = topicSummaries.map((item, at) => at === index ? summary : item);
@@ -581,7 +790,9 @@
     active.ui = editor.getUIState();
     // 未输入任何内容的空白草稿不写入持久化阅读位置，避免丢弃后残留垃圾键。
     if (active.saver.isPersisted || active.saver.hasLocalChanges) {
-      config.projectViews[active.topic.id] = active.ui;
+      config.projectViews[active.topic.id] = active.topic.id.startsWith('r_')
+        ? remoteView(active.ui, getDocumentModel(active.state), getTaskAnchors(active.state), active.topic.revision, false)
+        : active.ui;
     }
   }
 
@@ -590,6 +801,7 @@
     if (!active || active.saver.isPersisted || active.saver.hasLocalChanges) return;
     active.saver.dispose();
     sessions.delete(active.topic.id);
+    roles.delete(active.topic.id);
     active = null;
   }
 
@@ -603,10 +815,11 @@
         onChange: documentChanged,
         onUIChange: editorUIChanged,
         onStatus: message => notify(message, message.includes($t("可撤销"))),
-        resolveResource: url => native ? resolveDocumentResource(resourceDocumentPath, url, convertFileSrc) : url,
+        resolveResource: url => resolveResource(resourceTopicId, resourceDocumentPath, url),
         openLink: openDocumentLink,
         openCanvas,
         resolveCanvasImage: async asset => {
+          if (resourceTopicId.startsWith('r_')) throw new Error($t('远端画布图片暂不可用。'));
           const path = resourceDocumentPath;
           const bytes = await canvasAssets.read(path, asset);
           return new Blob([bytes as BlobPart], { type: asset.mimeType });
@@ -617,12 +830,13 @@
     } else {
       editor.restoreState(editor.createState(text, mode, taskAnchors));
     }
+    setTopicWritable(editor.view, editable(resourceTopicId));
     editor.setUIState(ui);
   }
 
   function documentChanged(): void {
     if (backupBusy || backupController?.writebackBlocked) return;
-    if (switching || !active || !editor) return;
+    if (switching || !active || !editor || !editable(active.topic.id)) return;
     active.state = editor.state;
     active.ui = editor.getUIState();
     // 空白草稿收到首个非空输入时立即登记会话并建档，防止快速切走或关闭前遗失。
@@ -643,6 +857,11 @@
   /** 画布占用唯一正文会话；关闭时先完成附件与正文保存，再恢复编辑焦点。 */
   function openCanvas(session: CanvasSession): void {
     if (canvasSession) return;
+    if (resourceTopicId.startsWith('r_')) {
+      session.close();
+      notify($t('远端画布图片暂不可用。'));
+      return;
+    }
     menuOpen = false; searchOpen = false; topicMenu = null; crumbMenu = null;
     canvasSession = session;
   }
@@ -661,8 +880,27 @@
     if (switching || !active || !editor) return;
     captureUI(); scheduleConfig();
   }
-  function freshUI(topicId: string): ProjectView {
-    return config.projectViews[topicId] ?? { mode: 'todo', cursor: 0, scrollTop: 0, folded: [] };
+  // 编辑器折叠键包含条目全文。远端阅读偏好只落任务 ID 或当前版本的条目位置。
+  function remoteView(ui: ProjectView, model: DocumentModel, anchors: readonly TaskAnchor[], revision: number, restore: boolean): ProjectView {
+    if (!ui.folded.length && !ui.expandedCompletedGroups?.length) return ui;
+    const ids = new Map(anchors.map(anchor => [anchor.from, anchor.id]));
+    const keys = new Map<string, string>();
+    for (const item of model.items) {
+      const key = foldKey(model, item);
+      if (!key) continue;
+      const reference = ids.get(item.from) ?? `${revision}:${item.from}`;
+      if (restore) keys.set(reference, key);
+      else keys.set(key, reference);
+    }
+    const map = (key: string) => keys.get(key) ?? [];
+    return { ...ui, folded: ui.folded.flatMap(map), expandedCompletedGroups: ui.expandedCompletedGroups?.flatMap(map) };
+  }
+
+  function freshUI(doc: TopicDocument): ProjectView {
+    const ui = config.projectViews[doc.id];
+    if (!ui) return { mode: 'todo', cursor: 0, scrollTop: 0, folded: [] };
+    if (!doc.id.startsWith('r_') || !ui.folded.length && !ui.expandedCompletedGroups?.length) return ui;
+    return remoteView(ui, parseDocument(doc.text), doc.anchors, doc.revision, true);
   }
 
   /** 归档分区内的非任务备注在预览中隐藏，定位到该类内容时切到归档源码视图以保证原文可见。 */
@@ -682,14 +920,15 @@
    */
   async function openBlankDraft(): Promise<void> {
     if (mobile) sidebar = false;
-    if (topicActionBusy) return;
+    if (topicActionBusy && active) return;
+    ++openGeneration;
     menuOpen = false; topicMenu = null; crumbMenu = null; searchOpen = false; toast = ''; fatal = ''; screen = 'project';
     if (active && !active.saver.isPersisted && !active.saver.hasLocalChanges) {
       await tick();
       editor?.view.focus();
       return;
     }
-    const generation = ++openGeneration;
+    const generation = openGeneration;
     captureUI();
     discardUntouchedDraft();
     const id = crypto.randomUUID();
@@ -697,6 +936,8 @@
     const ui: ProjectView = { mode: 'todo', cursor: 0, scrollTop: 0, folded: [] };
     const summary: TopicSummary = { id, name: $t('未命名主题'), archived: false, revision: 0 };
     switching = true;
+    roles.set(id, 'owner');
+    resourceTopicId = id;
     ensureEditor('', 'todo', [], ui, resourcePath);
     if (generation !== openGeneration) { switching = false; return; }
     const current: TopicSession = {
@@ -723,7 +964,7 @@
   ): SaveCoordinator {
     return new SaveCoordinator({
       topic: {
-        topics,
+        topics: portFor(current.topic.id),
         id: current.topic.id,
         name: () => current.topic.name,
         icon: () => current.topic.icon,
@@ -761,11 +1002,12 @@
           switching = true;
           try {
             editor.setText(text, true, anchors);
+            setTopicWritable(editor.view, editable(current.topic.id));
             current.state = editor.state;
           } finally {
             switching = false;
           }
-          if (reason === 'external' && !current.saver.hasProtectedRecovery) editor.normalizeArchive();
+          if (reason === 'external' && editable(current.topic.id) && !current.saver.hasProtectedRecovery) editor.normalizeArchive();
         } else if (editor) {
           current.state = editor.createState(text, current.ui.mode, anchors);
         }
@@ -791,9 +1033,11 @@
     try {
       const session = await runWithTopicLock(topic.id, async () => {
         if (generation !== openGeneration) return null;
+        if (native) await checkRole(topic.id);
+        if (generation !== openGeneration) return null;
         const existing = sessions.get(topic.id);
         if (existing) return existing;
-        const doc = await topics.read(topic.id);
+        const doc = await portFor(topic.id).read(topic.id);
         if (generation !== openGeneration) return null;
         upsertTopicSummary(toSummary(doc));
         return buildSession(doc, generation);
@@ -805,14 +1049,22 @@
       if (!session.topic.archived) {
         config.activeTopicId = session.topic.id;
       }
+      resourceTopicId = topic.id;
       resourceDocumentPath = session.resourcePath;
       editor!.restoreState(session.state, resolveLocationUI(session, targetMode, position));
+      setTopicWritable(editor!.view, editable(topic.id));
       switching = false;
       version += 1; scheduleConfig();
-      if (position !== undefined) { searchOpen = false; await tick(); editor!.focusAt(position); }
+      if (position !== undefined) {
+        searchOpen = false;
+        await tick();
+        if (generation !== openGeneration) return;
+        editor!.focusAt(position);
+      }
       // 手机端切换主题不主动聚焦编辑器：软键盘会在切换瞬间弹出，遮住刚打开的正文。
       else if (!mobile) editor!.view.focus();
-      if (!session.saver.hasProtectedRecovery) editor!.normalizeArchive();
+      if (generation !== openGeneration) return;
+      if (editable(topic.id) && !session.saver.hasProtectedRecovery) editor!.normalizeArchive();
       captureUI(); version += 1;
     } catch (error) {
       if (generation !== openGeneration) return;
@@ -830,8 +1082,9 @@
     try { draft = await files.loadRecovery(resourcePath); }
     catch (error) { recoveryWarning = $t("恢复草稿无法读取：{error}", { error: errorMessage(error) }); }
     if (generation !== openGeneration || backupBusy || backupController?.writebackBlocked) return null;
-    const ui = freshUI(doc.id);
+    const ui = freshUI(doc);
     switching = true;
+    resourceTopicId = doc.id;
     ensureEditor(doc.text, ui.mode, doc.anchors, ui, resourcePath);
     const baseline: PersistedSnapshot = {
       path: resourcePath,
@@ -863,6 +1116,7 @@
     topicId: string,
     patch: { name: string; icon?: string | null; archived: boolean },
   ): Promise<TopicSummary> {
+    if (!editable(topicId)) throw disconnected();
     const session = sessions.get(topicId);
     if (session) {
       return session.saver.updateMetadata(patch);
@@ -871,8 +1125,8 @@
       const liveSession = sessions.get(topicId);
       if (liveSession) return liveSession.saver.updateMetadata(patch);
       const current = topicSummaries.find(item => item.id === topicId);
-      const expectedRevision = current?.revision ?? (await topics.read(topicId)).revision;
-      const updated = await topics.update({
+      const expectedRevision = current?.revision ?? (await portFor(topicId).read(topicId)).revision;
+      const updated = await portFor(topicId).update({
         id: topicId,
         expectedRevision,
         name: patch.name,
@@ -886,12 +1140,12 @@
 
   function setMode(next: ViewMode): void {
     if (!active || !editor) return;
-    editor.setMode(next, !active.saver.hasProtectedRecovery); captureUI(); version += 1; scheduleConfig();
+    editor.setMode(next, writable && !active.saver.hasProtectedRecovery); captureUI(); version += 1; scheduleConfig();
   }
   /** 切换当前分区的源码与预览；定位恢复由编辑器负责，应用只同步持久化界面状态。 */
   function toggleSource(): void {
     if (!active || !editor) return;
-    editor.toggleSource(!active.saver.hasProtectedRecovery);
+    editor.toggleSource(writable && !active.saver.hasProtectedRecovery);
     captureUI(); version += 1; scheduleConfig();
   }
   async function showAll(): Promise<void> {
@@ -904,10 +1158,15 @@
   }
 
   /** Svelte 只管理挂载点；内容由正文共享渲染器生成，更新时整体替换只读 DOM。 */
+  function resolveResource(id: string, path: string, url: string): string {
+    if (id.startsWith('r_')) return /^(https?:|data:|#)/i.test(url) ? url : '';
+    return native ? resolveDocumentResource(path, url, convertFileSrc) : url;
+  }
+
   function taskTitle(node: HTMLElement, result: AggregateResult): { update: (next: AggregateResult) => void } {
     const update = (next: AggregateResult): void => {
       node.replaceChildren(renderTaskTitle(next.model, next.item, {
-        resolveResource: url => resolveDocumentResource(next.path, url, path => native ? convertFileSrc(path) : path),
+        resolveResource: url => next.projectId.startsWith('r_') ? resolveResource(next.projectId, next.path, url) : resolveDocumentResource(next.path, url, path => native ? convertFileSrc(path) : path),
       }));
     };
     update(result);
@@ -942,12 +1201,15 @@
    */
   async function toggleAggregateTask(result: AggregateResult, group = false): Promise<void> {
     const topicId = result.projectId;
-    if (backupBusy || backupController?.writebackBlocked || aggregateBusyTopics.has(topicId)) return;
+    if (!editable(topicId) || backupBusy || backupController?.writebackBlocked || aggregateBusyTopics.has(topicId)) return;
     aggregateBusyTopics.add(topicId);
     aggregateGroupPrompt = null;
     try {
       let completed = false;
       await runWithTopicLock(topicId, async () => {
+        const port = portFor(topicId);
+        if (native) await checkRole(topicId);
+        if (!editable(topicId) || portFor(topicId) !== port) return;
         const session = sessions.get(topicId);
         if (session) {
           if (session.status.kind === 'conflict' || session.saver.hasProtectedRecovery) {
@@ -986,7 +1248,7 @@
         }
 
         const resourcePath = topicResourcePath(topicsDir, topicId);
-        const doc = await topics.read(topicId);
+        const doc = await port.read(topicId);
         const draft = await files.loadRecovery(resourcePath);
         if (recoveryDraftDiffers(draft, { text: doc.text, anchors: doc.anchors })) {
           notify($t('该主题存在未恢复草稿，请先打开主题处理。'));
@@ -1000,7 +1262,7 @@
         if (!item?.task || item.task.checked) return;
         try {
           const toggled = toggleTaskInState(standalone, item.from, group);
-          const saved = await topics.save({
+          const saved = await port.save({
             id: doc.id,
             expectedRevision: doc.revision,
             operationId: crypto.randomUUID(),
@@ -1105,10 +1367,13 @@
       const needsAggregate = runAggregate && !topic.archived && !excludedProjectIds.has(topic.id);
       if (!needsSearch && !needsAggregate) continue;
       try {
+        if (needsAggregate && !roles.has(topic.id)) await checkRole(topic.id);
+        if (generation !== indexGeneration) return;
         const state = sessions.get(topic.id)?.state;
         const snapshot = state
           ? { text: state.doc.toString(), anchors: getTaskAnchors(state) }
-          : await topics.read(topic.id);
+          : await portFor(topic.id).read(topic.id);
+        if (generation !== indexGeneration) return;
         const model = modelForTopic(topic.id, snapshot.text);
         if (needsSearch) {
           for (const hit of searchDocument(model, query, { topicName: topic.name, tasksOnly, includeArchived, topicArchived: Boolean(topic.archived) })) {
@@ -1164,9 +1429,78 @@
     }
   }
 
+  const destinations = $derived(services.filter(item => item.id !== (serviceTarget && connectionFor(serviceTarget.id)?.id)
+    && (item.kind === 'local' || [...libraries.values()].some(library => library.connectionId === item.id))));
+  const shareConnection = $derived(serviceTarget ? connectionFor(serviceTarget.id) : null);
+  const shareId = $derived(serviceTarget && shareConnection
+    ? libraryFor(serviceTarget.id)?.rawId(serviceTarget.id) ?? serviceTarget.id : '');
+
+  function serviceLabel(item: ServiceConnection): string {
+    return `${item.label} (${item.profile.name})`;
+  }
+
+  function topicTitle(topic: TopicSummary): string {
+    const connection = connectionFor(topic.id);
+    return connection?.remote ? topic.name + '\n' + serviceLabel(connection) : topic.name;
+  }
+
+  function canMigrate(id: string): boolean {
+    if (!owner(id) || !connectionFor(id)) return false;
+    return id.startsWith('r_') ? !!localConnection || libraries.size > 1 : libraries.size > 0;
+  }
+
+  async function migrateTopic(): Promise<void> {
+    const source = serviceTarget;
+    const target = destinations.find(item => item.id === destination);
+    if (!source || !target || !owner(source.id) || topicActionBusy || backupBusy || backupController?.writebackBlocked) return;
+    const library = [...libraries.values()].find(item => item.connectionId === target.id);
+    if (target.remote && !library) return;
+    topicActionBusy = true;
+    dialogError = '';
+    captureUI();
+    try {
+      const copy = await runWithTopicLock(source.id, async () => {
+        const port = portFor(source.id);
+        const session = sessions.get(source.id);
+        if (session && (session.saver.hasProtectedRecovery || !await session.saver.flush())) {
+          throw new Error($t('该主题存在未处理的冲突或恢复草稿，请先打开主题处理。'));
+        }
+        const doc = await port.read(source.id);
+        const draft = await files.loadRecovery(topicResourcePath(topicsDir, source.id));
+        if (recoveryDraftDiffers(draft, doc)) throw new Error($t('该主题存在未恢复草稿，请先打开主题处理。'));
+        if (canvasAssetsFromText(doc.text).length) throw new Error($t('此主题含画布图片，请使用完整文档导出。'));
+        await checkRole(source.id);
+        if (portFor(source.id) !== port || !owner(source.id) || disposed || backupController?.writebackBlocked) throw disconnected();
+        const id = crypto.randomUUID();
+        return (library ?? topics).create({
+          id: library ? library.virtualId(id) : id, name: doc.name, icon: doc.icon, text: doc.text, anchors: doc.anchors,
+        });
+      });
+      if (disposed) return;
+      roles.set(copy.id, 'owner');
+      upsertTopicSummary(toSummary(copy));
+      dialog = null;
+      topicActionBusy = false;
+      scheduleIndex();
+      await openTopic(copy);
+    } catch (error) {
+      dialogError = errorMessage(error);
+    } finally {
+      topicActionBusy = false;
+    }
+  }
+
   function openDialog(next: typeof dialog, target?: TopicSummary | null): void {
     if (mobile && next === 'help') return;
     menuOpen = false; topicMenu = null; dialogError = ''; dialog = next;
+    if (next === 'share' || next === 'migrate') {
+      serviceTarget = target ?? null;
+      destination = '';
+    }
+    if (next === 'archived-topics' && native) {
+      for (const topic of archivedTopics) void checkRole(topic.id).catch(error => notify(errorMessage(error)));
+    }
+    if (next === 'profile' && activeConnection) selectedService = activeConnection.id;
     if (next === 'remove') removeTarget = target ?? active?.topic ?? null;
     if (next === 'rename') {
       renameTarget = target ?? active?.topic ?? null;
@@ -1199,7 +1533,7 @@
   }
 
   async function renameTopic(): Promise<void> {
-    const target = renameTarget ?? active?.topic;
+    const target = renameTarget;
     const nextName = topicNameInput.trim();
     if (!target || !nextName || topicActionBusy) return;
     topicActionBusy = true; dialogError = '';
@@ -1238,7 +1572,7 @@
    * 函数职责：归档或永久删除指定主题，统一维护保存屏障、恢复清理与会话生命周期。
    */
   async function retireTopic(topic: TopicSummary, archive: boolean): Promise<void> {
-    if (topicActionBusy || !topicSummaries.some(item => item.id === topic.id)) return;
+    if (!owner(topic.id) || topicActionBusy || !topicSummaries.some(item => item.id === topic.id)) return;
     topicMenu = null; topicActionBusy = true;
     captureUI();
     try {
@@ -1255,7 +1589,7 @@
           ? Number(session.saver.diskSnapshot.revision)
           : (topicSummaries.find(item => item.id === topic.id)?.revision ?? topic.revision);
         await runWithTopicLock(topic.id, async () => {
-          await topics.remove(topic.id, expectedRevision);
+          await portFor(topic.id).remove(topic.id, expectedRevision);
           await files.clearRecovery(topicResourcePath(topicsDir, topic.id)).catch(() => {});
         });
       }
@@ -1305,7 +1639,7 @@
   }
 
   async function restoreTopic(topic: TopicSummary): Promise<void> {
-    if (topicActionBusy) return;
+    if (!owner(topic.id) || topicActionBusy) return;
     topicActionBusy = true; dialogError = '';
     try {
       const updated = await updateTopicMetadata(topic.id, { name: topic.name, icon: topic.icon ?? null, archived: false });
@@ -1326,8 +1660,9 @@
   function showTopicMenu(event: MouseEvent, topic: TopicSummary): void {
     event.preventDefault();
     if (topicActionBusy) return;
+    if (native) void checkRole(topic.id).catch(error => notify(errorMessage(error)));
     const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    topicMenu = { topic, x: Math.max(8, Math.min(event.clientX || bounds.left, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY || bounds.bottom, window.innerHeight - 260)) };
+    topicMenu = { topic, x: Math.max(8, Math.min(event.clientX || bounds.left, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY || bounds.bottom, window.innerHeight - 330)) };
     menuOpen = false;
     void tick().then(() => document.querySelector<HTMLElement>('[data-project-menu] button')?.focus());
   }
@@ -1374,7 +1709,7 @@
   }
 
   async function exportCanvasBundle(): Promise<void> {
-    if (!active || bundleBusy) return;
+    if (!active || bundleBusy || active.topic.id.startsWith('r_')) return;
     bundleBusy = true; menuOpen = false;
     try {
       captureUI();
@@ -1560,7 +1895,7 @@
   }
 
   async function recoverDraft(): Promise<void> {
-    if (!recovery || !active || !editor) return;
+    if (!recovery || !active || !editor || !writable) return;
     if (recovery.topic.id !== active.topic.id) { dialogError = $t("请先切换到草稿所属主题再恢复。"); return; }
     editor.setText(recovery.text, false, recovery.anchors);
     active.state = editor.state;
@@ -1579,8 +1914,10 @@
         return;
       }
       if (native) {
+        const remote = resourceTopicId.startsWith('r_');
         const platform = await import('./lib/files/tauri');
         if (/^(https?:|mailto:)/i.test(url) || url.startsWith('//')) { await platform.openExternalLink(url.startsWith('//') ? `https:${url}` : url); return; }
+        if (remote) return;
         const path = resolveDocumentResource(resourceDocumentPath, url, path => path);
         await platform.openLocalDocument(path);
         return;
@@ -1694,14 +2031,14 @@
   function keydown(event: KeyboardEvent): void {
     if (canvasSession) return;
     if (updateInstalling || topicActionBusy || importBusy || backupBusy) { event.preventDefault(); return; }
-    if (event.isComposing) return;
+    if (event.isComposing || event.target instanceof Element && event.target.closest('.fm-task-comments')) return;
     if (event.key === 'Escape') { closeTopicMenu(); dialog = null; searchOpen = false; closeProjectSearch(); menuOpen = false; crumbMenu = null; aggregateGroupPrompt = null; return; }
     if (!(event.ctrlKey || event.metaKey)) return;
     if (event.key.toLowerCase() === 'n' && !event.shiftKey && !event.altKey) {
       if (dialog || screen !== 'project' || !active || !editor || editor.view.composing) return;
       if (event.target instanceof Element && event.target.closest('input, textarea, select')) return;
       event.preventDefault();
-      if (event.repeat) return;
+      if (event.repeat || !writable) return;
       editor.insertTask(); menuOpen = false;
     }
     if (event.key.toLowerCase() === 's') { event.preventDefault(); void save(); }
@@ -1720,7 +2057,6 @@
     let unlistenClose = () => {};
     let unlistenBack = () => {};
     let unlistenRestore = () => {};
-    let disposed = false;
     const revealDesktopWindow = async () => {
       if (disposed || !onready) return;
       await tick();
@@ -1763,18 +2099,25 @@
           if (!disposed) booted = true;
         }
         await revealDesktopWindow();
+        if (native && !disposed) {
+          void restoreConnections();
+          void fetchProfile().then(profile => {
+            if (!disposed && profile.kind === 'user') localProfile = profile;
+          }).catch(error => notify(errorMessage(error)));
+        }
         if (android) {
           const { onBackButtonPress, exit } = await import('@tauri-apps/api/app');
           const back = await onBackButtonPress(() => {
             if (backupBusy || backupController?.writebackBlocked) return;
             if (canvasSession) { void canvasPanel?.close(); return; }
-            if (dialog) { dialog = null; return; }
+            if (dialog) { if (!topicActionBusy) dialog = null; return; }
             if (searchOpen) { searchOpen = false; return; }
             if (sidebar) { sidebar = false; return; }
             void (async () => {
               captureUI();
               const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
               if (backupController?.writebackBlocked) return;
+              await vault?.settled();
               if (saved.every(Boolean) && await persistConfig() && !backupBusy && !backupController?.writebackBlocked) await exit(0);
               else notify($t('仍有正文或配置未保存，请处理保存失败后关闭。'));
             })();
@@ -1804,6 +2147,7 @@
               await captureWindowPlacement();
               const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
               const configured = await persistConfig();
+              await vault?.settled();
               if (updateInstalling || backupBusy || backupController?.writebackBlocked) return;
               if (saved.every(Boolean) && configured) await getCurrentWindow().destroy();
               else notify($t("仍有正文或配置未保存，请处理保存失败后关闭。"));
@@ -1822,7 +2166,7 @@
               if (status.kind === 'ready') notify($t("Taskrail {version} 已下载，可在更新面板安装。", { version: status.version ?? packageInfo.version }));
             },
           });
-          if (config.preferences.autoCheckUpdates ?? true) void updater.check();
+          if ((loaded || listed.length) && (config.preferences.autoCheckUpdates ?? true)) void updater.check();
         }
       } catch (error) {
         fatal = errorMessage(error);
@@ -1842,7 +2186,11 @@
         captureUI(); void persistConfig(); for (const session of sessions.values()) void session.saver.flush();
       })();
     };
-    const focus = () => { if (backupBusy || backupController?.writebackBlocked) return; for (const session of sessions.values()) void session.saver.checkExternal(); };
+    const focus = () => {
+      if (backupBusy || backupController?.writebackBlocked) return;
+      if (native && active?.saver.isPersisted) void checkRole(active.topic.id).catch(error => notify(errorMessage(error)));
+      for (const session of sessions.values()) void session.saver.checkExternal();
+    };
     const visibility = () => { if (document.hidden) beforeUnload(); };
     document.addEventListener('visibilitychange', visibility);
     const viewport = () => { if (mobile) document.documentElement.style.setProperty('--mobile-height', `${window.visualViewport?.height ?? window.innerHeight}px`); };
@@ -1852,6 +2200,8 @@
       motionPreference.removeEventListener('change', updateMotionPreference);
       colorPreference.removeEventListener('change', updateSystemTheme);
       document.removeEventListener('visibilitychange', visibility); window.visualViewport?.removeEventListener('resize', viewport);
+      for (const library of libraries.values()) library.close();
+      ++openGeneration; ++indexGeneration;
       disposed = true; unlistenClose(); unlistenBack(); unlistenRestore(); windowMaterial.dispose(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('focus', focus);
       clearTimeout(searchTimer); clearTimeout(configTimer); clearTimeout(toastTimer);
       updater?.dispose();
@@ -1905,10 +2255,16 @@
             ondragend={() => { draggedTopicId = null; topicDropTarget = null; }}
             oncontextmenu={event => showTopicMenu(event, topic)}
             onkeydown={event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); showTopicMenu(event as unknown as MouseEvent, topic); } }}
-            onclick={() => void openTopic(topic)} title={topic.name}><ProjectIcon icon={topic.icon}/><span class="project-name">{topic.name}</span>{#if pinnedTopicIds.has(topic.id)}<svg class="topic-pin-mark" width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5 13 11l.5 3.5-4.5-4.5-5 5 5-5-4.5-4.5L8 7z"/></svg>{/if}</button>
+            onclick={() => void openTopic(topic)} title={topicTitle(topic)}><ProjectIcon icon={topic.icon}/><span class="project-name">{topic.name}</span>{#if pinnedTopicIds.has(topic.id)}<svg class="topic-pin-mark" width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5 13 11l.5 3.5-4.5-4.5-5 5 5-5-4.5-4.5L8 7z"/></svg>{/if}</button>
         {/each}
       </nav>
-      <div class="sidebar-bottom"><button class="icon-button" aria-label={$t("设置")} onclick={() => openDialog('settings')}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 2-.5 2-1.5.9-2-.6-2 3.4 1.5 1.4v1.8L2 12.3l2 3.4 2-.6 1.5.9.5 2h4l.5-2 1.5-.9 2 .6 2-3.4-1.5-1.4V9.1L18 7.7l-2-3.4-2 .6-1.5-.9-.5-2Z"/><circle cx="10" cy="10" r="3"/></svg></button></div>
+      <div class="sidebar-bottom">
+        {#if native && activeConnection && vaultLoaded}
+          <button class="profile-button" aria-label={$t('个人资料')} title={serviceLabel(activeConnection)} onclick={() => openDialog('profile')}>
+            <AccountAvatar name={activeConnection.profile.name} avatar={activeConnection.profile.avatar} size="sm" />
+          </button>
+        {/if}
+        <button class="icon-button" aria-label={$t("设置")} onclick={() => openDialog('settings')}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 2-.5 2-1.5.9-2-.6-2 3.4 1.5 1.4v1.8L2 12.3l2 3.4 2-.6 1.5.9.5 2h4l.5-2 1.5-.9 2 .6 2-3.4-1.5-1.4V9.1L18 7.7l-2-3.4-2 .6-1.5-.9-.5-2Z"/><circle cx="10" cy="10" r="3"/></svg></button></div>
       {/if}
     </aside>
     </div>
@@ -1924,18 +2280,20 @@
       <div class="top-actions"><button class="search-button" data-global-search aria-expanded={searchOpen} onclick={() => { searchOpen = !searchOpen; scheduleIndex(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
       {#if menuOpen}<div class="dropdown" data-more-menu role="menu">
         {#if screen === 'project' && active}
-        <button role="menuitem" disabled={!activePersisted} onclick={save}>{$t("保存")} <kbd>Ctrl S</kbd></button>
-        <button role="menuitem" onclick={() => { editor?.insertTask(); menuOpen = false; }}>{$t("新增任务")} <kbd>Ctrl N</kbd></button>
-        <button role="menuitem" disabled={mode !== 'todo'} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
+        <button role="menuitem" disabled={!activePersisted || !writable} onclick={save}>{$t("保存")} <kbd>Ctrl S</kbd></button>
+        <button role="menuitem" disabled={!writable} onclick={() => { editor?.insertTask(); menuOpen = false; }}>{$t("新增任务")} <kbd>Ctrl N</kbd></button>
+        <button role="menuitem" disabled={!writable || mode !== 'todo' || !!activeConnection?.remote} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
         {#if activePersisted && activeTopic}
         <hr/>
+        {#if writable}
         <button role="menuitem" onclick={() => openDialog('rename', activeTopic)}>{$t("重命名主题")}</button>
         <button role="menuitem" onclick={() => { if (activeTopic) openIconPicker(activeTopic); }}>{$t("设置主题图标")}</button>
+        {/if}
         {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicPin(activeTopic); }}>{$t(pinnedTopicIds.has(activeTopic.id) ? "取消置顶" : "置顶主题")}</button>{/if}
         {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicAggregation(activeTopic); }}>{$t(excludedProjectIds.has(activeTopic.id) ? "加入全部待办" : "退出全部待办")}</button>{/if}
         <button role="menuitem" onclick={() => exportMarkdown()}>{$t("导出 Markdown")}</button>
-        <button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>
-        <button role="menuitem" onclick={() => openDialog('remove', activeTopic)}>{$t("删除主题")}</button>
+        {#if !activeConnection?.remote}<button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>{/if}
+        {@render ownerActions(activeTopic, false)}
         {/if}
         <hr/>{/if}
         <button role="menuitem" onclick={() => void openBlankDraft()}>{$t("新建主题")}</button>
@@ -1986,7 +2344,7 @@
                 {/each}
                 <div class="aggregate-task" class:aggregate-section-task={result.sectionChain.length > 0} class:aggregate-nested={result.depth > 0} style:--depth={aggregateDepth(result)}>
                   {#each aggregateGuides(visibleResults, index) as guide}<i class="task-guide" class:task-guide-end={!guide.continues} class:task-guide-drop={guide.drop} style:--level={guide.level} aria-hidden="true"></i>{/each}
-                  <button type="button" class="aggregate-checkbox" role="checkbox" aria-checked="false" aria-label={$t("完成任务：{title}", { title: result.title })} onclick={() => void toggleAggregateTask(result)}></button>
+                  <button type="button" class="aggregate-checkbox" disabled={!editable(result.projectId)} role="checkbox" aria-checked="false" aria-label={$t("完成任务：{title}", { title: result.title })} onclick={() => void toggleAggregateTask(result)}></button>
                   <button type="button" class="aggregate-jump" aria-label={result.title} onclick={() => void locate(result)}><span class="aggregate-content"><span class="aggregate-title" use:taskTitle={result}></span></span><svg class="result-arrow" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></button>
                 </div>
                 {#if aggregateGroupPrompt && aggregateGroupPrompt.projectId === result.projectId && aggregateGroupPrompt.taskId === result.taskId}
@@ -2004,7 +2362,7 @@
         {#if !aggregateResults.length}<p class="all-clear">{indexing ? $t("正在读取主题…") : $t("暂时没有待办。给自己留一点空闲。")}</p>{/if}
       </section>
     {/if}
-    {#if mobile && active && screen === 'project'}
+    {#if mobile && active && writable && screen === 'project'}
       <div class="mobile-edit-tools" role="toolbar" aria-label="编辑操作">
         {#each [['task','新增任务'],['outdent','减少缩进'],['indent','增加缩进'],['up','上移'],['down','下移'],['undo','撤销'],['redo','重做']] as action}
           <button aria-label={action[1]} title={action[1]} onpointerdown={event => event.preventDefault()} onclick={() => editor?.mobileCommand(action[0] as 'task' | 'indent' | 'outdent' | 'up' | 'down' | 'undo' | 'redo')}>
@@ -2038,6 +2396,17 @@
   <CanvasPanel bind:this={canvasPanel} session={canvasSession} documentPath={active.resourcePath} assets={canvasAssets} theme={resolvedThemeMode} {desktop} documentSaved={saveStatus?.kind === 'saved'} onClose={closeCanvas} onSave={async () => { captureUI(); return await active?.saver.flush() ?? false; }} onDownload={downloadCanvasFile} onError={notify}/>
 {/if}
 
+{#snippet ownerActions(topic: TopicSummary, archive: boolean)}
+  {#if owner(topic.id)}
+    {#if native && connectionFor(topic.id)}
+      <button role="menuitem" onclick={() => openDialog('share', topic)}>{$t('共享成员')}</button>
+      {#if canMigrate(topic.id)}<button role="menuitem" onclick={() => openDialog('migrate', topic)}>{$t('迁移主题')}</button>{/if}
+    {/if}
+    {#if archive}<button role="menuitem" onclick={() => void retireTopic(topic, true)}>{$t("归档主题")}</button>{/if}
+    <button role="menuitem" onclick={() => openDialog('remove', topic)}>{$t("删除主题")}</button>
+  {/if}
+{/snippet}
+
 {#if topicMenu}
   <div class="dropdown project-context-menu" data-project-menu role="menu" tabindex="-1" aria-label={$t("主题操作")} style:left={`${topicMenu.x}px`} style:top={`${topicMenu.y}px`}
     onkeydown={event => {
@@ -2050,11 +2419,12 @@
       if (event.key === 'Tab') topicMenu = null;
     }}>
     <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) toggleTopicPin(target); }}>{$t(pinnedTopicIds.has(topicMenu.topic.id) ? "取消置顶" : "置顶主题")}</button>
+    {#if editable(topicMenu.topic.id)}
     <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) openDialog('rename', target); }}>{$t("重命名主题")}</button>
     <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) openIconPicker(target); }}>{$t("设置主题图标")}</button>
+    {/if}
     <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) toggleTopicAggregation(target); }}>{$t(excludedProjectIds.has(topicMenu.topic.id) ? "加入全部待办" : "退出全部待办")}</button>
-    <button role="menuitem" onclick={() => { if (topicMenu) void retireTopic(topicMenu.topic, true); }}>{$t("归档主题")}</button>
-    <button role="menuitem" onclick={() => { const target = topicMenu?.topic; openDialog('remove', target ?? null); }}>{$t("删除主题")}</button>
+    {@render ownerActions(topicMenu.topic, true)}
   </div>
 {/if}
 
@@ -2080,7 +2450,7 @@
 
 {#if dialog}
   <div class="modal-backdrop" role="presentation">
-    <div class="modal" class:settings-modal={dialog === 'settings'} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1" use:modalFocus>
+    <div class="modal" class:settings-modal={['settings', 'agents', 'services', 'profile', 'share'].includes(dialog)} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby={dialog === 'share' ? 'tr-share-heading' : dialog === 'agents' ? 'tr-agent-heading' : dialog === 'services' || dialog === 'profile' ? 'tr-collab-service-heading' : 'dialog-title'} tabindex="-1" use:modalFocus>
       <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || topicActionBusy || importBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'import'}
         <h2 id="dialog-title">{$t("导入文档")}</h2>
@@ -2143,16 +2513,54 @@
       {:else if dialog === 'icon'}
         <ProjectIconPicker projectName={iconTarget?.name ?? ''} icon={iconTarget?.icon} {mobile} onSelect={icon => void saveTopicIcon(icon)} onReset={() => void saveTopicIcon(null)}/>
       {:else if dialog === 'remove'}
-        <h2 id="dialog-title">{$t('删除「{name}」主题？', { name: removeTarget?.name ?? '' })}</h2><p>{$t("将从本机主题库永久删除该主题及其编辑记录。")}</p><div class="modal-actions"><button onclick={() => dialog = null}>{$t("取消")}</button><button class="primary" disabled={topicActionBusy} onclick={() => void removeTopic()}>{$t("删除主题")}</button></div>
+        <h2 id="dialog-title">{$t('删除「{name}」主题？', { name: removeTarget?.name ?? '' })}</h2><p>{removeTarget && connectionFor(removeTarget.id)?.remote ? $t('将从远端服务永久删除该主题及其编辑记录。') : $t("将从本机主题库永久删除该主题及其编辑记录。")}</p><div class="modal-actions"><button onclick={() => dialog = null}>{$t("取消")}</button><button class="primary" disabled={topicActionBusy} onclick={() => void removeTopic()}>{$t("删除主题")}</button></div>
       {:else if dialog === 'archived-topics'}
         <h2 id="dialog-title">{$t("归档主题列表")}</h2><p class="muted">{$t("恢复后，主题会重新显示在左侧列表中。")}</p>
         <div class="archived-project-list">
           {#each archivedTopics as topic (topic.id)}
-            <div class="archived-project-row"><div><strong>{topic.name}</strong></div><button aria-label={$t("恢复主题：{name}", { name: topic.name })} onclick={() => void restoreTopic(topic)}>{$t("恢复主题")}</button></div>
+            <div class="archived-project-row">
+              <button title={topicTitle(topic)} onclick={() => { dialog = null; void openTopic(topic, undefined, undefined, { allowArchived: true }); }}>{topic.name}</button>
+              {#if owner(topic.id)}<button aria-label={$t("恢复主题：{name}", { name: topic.name })} onclick={() => void restoreTopic(topic)}>{$t("恢复主题")}</button>{/if}
+            </div>
           {:else}<p class="muted">{$t("暂无归档主题")}</p>{/each}
         </div>
+      {:else if (dialog === 'services' || dialog === 'profile') && native}
+        <ServicePanel {desktop} {connections} {localProfile} bind:activeConnectionId={selectedService}
+          profileOpen={dialog === 'profile'} {beforeLeave} onRefresh={refreshService}
+          onConnectionsChange={changeConnections}
+          onSignedIn={({ connection }) => void refreshService(connection).catch(error => notify(errorMessage(error)))}
+          onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
+      {:else if dialog === 'agents' && native}
+        {#if services.length > 1}
+          <select aria-label={$t('服务与连接')} bind:value={selectedService}>
+            {#each services as item (item.id)}<option value={item.id}>{serviceLabel(item)}</option>{/each}
+          </select>
+        {/if}
+        {#if selectedConnection}
+          {#key selectedConnection}
+            <AgentPanel remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id} />
+          {/key}
+        {/if}
+      {:else if dialog === 'share' && serviceTarget && shareConnection && owner(serviceTarget.id)}
+        <SharePanel topicId={shareId} topicName={serviceTarget.name} remote={shareConnection.remote}
+          topicServiceKey={serviceScopeKey(shareConnection.remote, shareConnection.profile.id)}
+          expectedServiceKey={shareConnection.id} currentProfile={shareConnection.profile} serviceLabel={serviceLabel(shareConnection)} />
+      {:else if dialog === 'migrate' && serviceTarget}
+        <h2 id="dialog-title">{$t('迁移主题')}</h2>
+        <p>{$t('将「{name}」的正文与归档复制到目标服务。原主题、评论和委托记录保留在原处。', { name: serviceTarget.name })}</p>
+        <label>{$t('目标服务')}
+          <select bind:value={destination} disabled={topicActionBusy}>
+            <option value="" disabled>{$t('选择目标服务')}</option>
+            {#each destinations as item (item.id)}<option value={item.id}>{serviceLabel(item)}</option>{/each}
+          </select>
+        </label>
+        <div class="modal-actions">
+          <button disabled={topicActionBusy} onclick={() => dialog = null}>{$t('取消')}</button>
+          <button class="primary" disabled={topicActionBusy || !destination} onclick={migrateTopic}>{$t('迁移主题')}</button>
+        </div>
       {:else if dialog === 'settings'}
-        <SettingsPanel bind:preferences={config.preferences} {themes} material={selectedWindowMaterial} {desktop} {configReady}
+        <SettingsPanel onServices={native && vaultLoaded ? () => openDialog('services') : undefined}
+          onAgents={native && selectedConnection ? () => openDialog('agents') : undefined} bind:preferences={config.preferences} {themes} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
           backups={backupController} {backupBusy}/>
@@ -2169,11 +2577,11 @@
       {:else if dialog === 'conflict'}
         <p class="eyebrow">{$t("外部修改")}</p><h2 id="dialog-title">{$t("选择要保留的内容")}</h2><p class="muted">{$t("可先另存副本，再选择版本；也可以关闭此窗口，在编辑器中手动合并。")}</p>
         <div class="compare"><label>{$t("当前编辑")}<textarea readonly value={active?.state.doc.toString()}></textarea></label><label>{$t("最新版本")}<textarea readonly value={active?.status.external?.text}></textarea></label></div>
-        <div class="modal-actions"><button onclick={() => exportMarkdown()}>{$t("另存当前副本")}</button><button onclick={() => resolveConflict(false)}>{$t("选用最新版本")}</button><button class="primary" onclick={() => resolveConflict(true)}>{$t("保留当前编辑")}</button></div>
+        <div class="modal-actions"><button onclick={() => exportMarkdown()}>{$t("另存当前副本")}</button><button onclick={() => resolveConflict(false)}>{$t("选用最新版本")}</button><button class="primary" disabled={!writable} onclick={() => resolveConflict(true)}>{$t("保留当前编辑")}</button></div>
       {:else if dialog === 'recovery'}
         <p class="eyebrow">{$t("编辑恢复")}</p><h2 id="dialog-title">{$t("发现一份未写入主题库的草稿")}</h2><p>{$t("草稿与当前主题内容均保留。恢复后可继续编辑，也可先另存草稿副本。")}</p>
         <div class="compare"><label>{$t("恢复草稿")}<textarea readonly value={recovery?.text}></textarea></label><label>{$t("主题库内容")}<textarea readonly value={recovery?.disk.text}></textarea></label></div>
-        <div class="modal-actions"><button onclick={() => exportMarkdown(recovery?.text)}>{$t("另存草稿副本")}</button><button onclick={() => { dialog = null; }}>{$t("暂不恢复")}</button><button class="primary" onclick={recoverDraft}>{$t("恢复草稿继续编辑")}</button></div>
+        <div class="modal-actions"><button onclick={() => exportMarkdown(recovery?.text)}>{$t("另存草稿副本")}</button><button onclick={() => { dialog = null; }}>{$t("暂不恢复")}</button><button class="primary" disabled={!writable} onclick={recoverDraft}>{$t("恢复草稿继续编辑")}</button></div>
       {/if}
       {#if dialogError}<p class="dialog-error" role="alert">{dialogError}</p>{/if}
     </div>
