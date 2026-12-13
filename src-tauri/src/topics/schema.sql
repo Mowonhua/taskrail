@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS topic_members (
     topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
     account_id TEXT NOT NULL REFERENCES accounts(id),
     role TEXT NOT NULL CHECK (role IN ('viewer', 'commenter', 'editor')),
+    grant_id TEXT NOT NULL,
     PRIMARY KEY (topic_id, account_id)
 );
 CREATE INDEX IF NOT EXISTS members_account ON topic_members(account_id, topic_id);

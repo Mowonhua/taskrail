@@ -2,7 +2,7 @@ import { TopicError, topicErrorCode } from '../topics/errors';
 import type { CreateTopicInput, SaveTopicInput, TaskAnchor, TopicDocument, TopicPort, TopicSummary, UpdateTopicInput } from '../topics/types';
 import { TopicCache, type Entry } from './cache';
 import { mergeTopic, sameBody } from './merge';
-import { revoked, type LiveClient, type LiveRole } from './protocol';
+import { revoked, type GrantedSave, type LiveClient, type LiveDocument, type LiveRole } from './protocol';
 
 export interface OfflineOptions {
   scope: string;
@@ -55,6 +55,7 @@ export class OfflineTopicPort implements TopicPort {
   private closed = false;
   private generation = 0;
   private readonly versions = new Map<string, number>();
+  private readonly baselines = new Map<string, { revision: number; grantId?: string }[]>();
   private offline?: boolean;
 
   constructor(private readonly options: OfflineOptions) {
@@ -164,7 +165,7 @@ export class OfflineTopicPort implements TopicPort {
       check();
       const remote = snapshot(data.id, await this.options.port.create(data));
       check();
-      await this.cache.put({ id: remote.id, remote, role: 'owner' });
+      await this.cache.put({ id: remote.id, remote, role: 'owner', grantId: 'owner' });
       this.connection(false);
       return remote;
     });
@@ -202,7 +203,15 @@ export class OfflineTopicPort implements TopicPort {
   read(id: string): Promise<TopicDocument> {
     return this.run(id, async check => {
       const entry = await this.cache.get(id) ?? { id };
-      return this.refresh(entry, check);
+      const doc = await this.refresh(entry, check);
+      // 跨窗口共享缓存。同一正文版本被重新授权时，已打开的编辑器仍持有原基线。
+      if (doc.revision > 0) {
+        const known = this.baselines.get(id) ?? [];
+        const current = known.find(item => item.revision === doc.revision);
+        const previous = known.filter(item => item !== current && item.revision === entry.previous?.revision);
+        this.baselines.set(id, [current ?? { revision: doc.revision, grantId: entry.grantId }, ...previous]);
+      }
+      return doc;
     });
   }
 
@@ -234,8 +243,13 @@ export class OfflineTopicPort implements TopicPort {
         const current = entry.draft?.local ?? entry.remote;
         const base = current.revision === expectedRevision ? current : entry.previous;
         if (!base || base.revision !== expectedRevision || (entry.draft && base !== current)) throw conflict();
+        const baseline = this.baselines.get(id)?.find(item => item.revision === expectedRevision);
+        let grantId = base === entry.previous ? entry.previousGrantId : entry.grantId;
+        if (baseline) grantId = baseline.grantId;
+        if (entry.draft) grantId = entry.draft.grantId;
         // 负版本只在本机生效，不能当作服务端 CAS 或选区版本。
         entry.draft = {
+          grantId,
           local: { ...base, revision: -Math.max(Date.now(), 1 - base.revision), text, anchors },
           operationId, request: { operationId, digest: hash }, sent: entry.draft?.sent,
           origin: entry.draft?.origin ?? (base === entry.previous ? base : undefined),
@@ -272,41 +286,51 @@ export class OfflineTopicPort implements TopicPort {
     const { client, port } = this.options;
     check();
     try {
-      const role = await client.rpc<LiveRole>('role', { topic: id });
+      const document: LiveDocument = await port.read(id);
+      check();
+      const remote = snapshot(id, document);
+      const role = document.role ?? await client.rpc<LiveRole>('role', { topic: id });
+      const grantId = typeof document.grantId === 'string' && document.grantId ? document.grantId : undefined;
       check();
       if (!canEdit(role) && role !== 'viewer' && role !== 'commenter') throw new TopicError('TOPIC_INVALID', '无效的主题角色。');
-      const roleChanged = entry.role !== role;
       entry.role = role;
       this.options.onRole?.(id, role);
-      if (draft && !canEdit(role)) draft.blocked = true;
-      if (entry.remote && roleChanged) await this.cache.put(entry);
-      check();
-      const remote = snapshot(id, await port.read(id));
       check();
       this.connection(false);
+      const previousGrantId = entry.grantId;
+      entry.grantId = grantId;
       if (!draft) {
-        if (entry.remote && entry.remote.revision !== remote.revision) entry.previous = entry.remote;
+        if (entry.remote && entry.remote.revision !== remote.revision) {
+          entry.previous = entry.remote;
+          entry.previousGrantId = previousGrantId;
+        }
         entry.remote = remote;
         await this.cache.put(entry);
         return remote;
       }
-      if (choice && (entry.remote?.revision !== remote.revision || !sameBody(entry.remote, remote))) {
+      if (choice && (previousGrantId !== grantId || entry.remote?.revision !== remote.revision || !sameBody(entry.remote, remote))) {
         await this.block(entry, remote, check);
         throw conflict();
       }
       if (choice === 'remote') return this.accept(entry, remote, check);
       if (choice === 'local' && !canEdit(role)) throw forbidden();
-      if (!canEdit(role) || (!choice && draft.blocked)) return this.block(entry, remote, check);
+      if (choice === 'local' && !grantId) throw conflict();
+      if (!canEdit(role) || !grantId || (!choice && (draft.blocked || draft.grantId !== grantId))) {
+        return this.block(entry, remote, check);
+      }
       let base = draft.origin ?? entry.remote;
       if (!base || !entry.remote || remote.revision < entry.remote.revision
         || (remote.revision === entry.remote.revision && !sameBody(entry.remote, remote))) return this.block(entry, remote, check);
       if (choice === 'local') {
+        draft.grantId = grantId;
+        draft.origin = undefined;
         draft.operationId = crypto.randomUUID();
         draft.request = undefined;
         draft.blocked = false;
         draft.sent = undefined;
       }
       const sent = draft.sent;
+      if (sent && sent.input.expectedGrantId !== grantId) return this.block(entry, remote, check);
       if (sent && remote.revision > sent.input.expectedRevision) {
         // 丢回执后远端可能已继续编辑。只用原请求查询历史回执，绝不把旧正文改挂到新版本。
         try {
@@ -326,7 +350,8 @@ export class OfflineTopicPort implements TopicPort {
       const merged = choice === 'local' ? draft.local : mergeTopic(base, draft.local, remote);
       if (!merged) return this.block(entry, remote, check);
       if (sameBody(merged, remote)) return this.accept(entry, remote, check);
-      const request: SaveTopicInput = {
+      const request: GrantedSave = {
+        expectedGrantId: grantId,
         id, expectedRevision: remote.revision, operationId: draft.operationId, text: merged.text, anchors: merged.anchors,
       };
       if (sent && (!sameBody(sent.input, request) || sent.input.expectedRevision !== request.expectedRevision)) {
@@ -355,6 +380,7 @@ export class OfflineTopicPort implements TopicPort {
       if (code === 'TOPIC_NETWORK' && entry.remote && !choice) {
         this.connection(true);
         if (entry.role) this.options.onRole?.(id, entry.role);
+        if (draft?.blocked) this.options.onConflict?.(structuredClone(draft.local), structuredClone(entry.remote));
         return draft && !draft.blocked ? draft.local : entry.remote;
       }
       if (draft && !revoked(error) && code !== 'TOPIC_NETWORK' && code !== 'TOPIC_LOCKED') {
@@ -377,14 +403,16 @@ export class OfflineTopicPort implements TopicPort {
   }
 
   private async accept(entry: Entry, remote: TopicDocument, check: () => void) {
-    const { local, request } = entry.draft!;
+    const { local, request, grantId } = entry.draft!;
     entry.previous = local;
+    entry.previousGrantId = grantId;
     entry.remote = remote;
     entry.draft = undefined;
     const result = sameBody(local, remote) ? remote : local;
     const receipt = request && { digest: request.digest, summary: summary(result) };
     await this.cache.put(entry, request?.operationId, receipt);
     check();
+    this.baselines.set(entry.id, [{ revision: remote.revision, grantId: entry.grantId }]);
     this.options.onDraft?.(entry.id, null);
     this.options.onSaved?.(structuredClone(remote));
     return remote;
