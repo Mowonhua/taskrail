@@ -238,6 +238,7 @@
     selectedLegacyKeys.filter(key => legacySources.some(source => source.key === key)).length
     + pendingImportFiles.filter(file => file.checked).length,
   );
+  const activeTopic = $derived.by(() => { void version; return active?.topic ?? null; });
   const activePersisted = $derived.by(() => { void version; return !!active && (active.saver.isPersisted || active.saver.hasLocalChanges); });
   const mode = $derived.by(() => { void version; return active?.ui.mode ?? 'todo'; });
   const previewMode = $derived.by(() => { void version; return mode === 'source' ? active?.ui.sourceView ?? 'todo' : mode; });
@@ -271,7 +272,7 @@
     }
     const session = sessions.get(summary.id);
     if (session) session.topic = summary;
-    if (active?.topic.id === summary.id) active.topic = summary;
+    if (active?.topic.id === summary.id) { active.topic = summary; version += 1; }
   }
 
   /** 对未打开主题的读写操作按主题 ID 串行排队，避免与打开、聚合勾选或并发改名冲突。 */
@@ -654,7 +655,7 @@
     menuOpen = false; topicMenu = null; crumbMenu = null; searchOpen = false; toast = ''; fatal = ''; screen = 'project';
     if (active && !active.saver.isPersisted && !active.saver.hasLocalChanges) {
       await tick();
-      if (!mobile) editor?.view.focus();
+      editor?.view.focus();
       return;
     }
     const generation = ++openGeneration;
@@ -680,7 +681,7 @@
     switching = false;
     version += 1;
     await tick();
-    if (!mobile && generation === openGeneration) editor?.view.focus();
+    if (generation === openGeneration) editor?.view.focus();
   }
 
   function createTopicSaver(
@@ -862,6 +863,7 @@
     captureUI(); version += 1; scheduleConfig();
   }
   async function showAll(): Promise<void> {
+    ++openGeneration;
     if (mobile) sidebar = false;
     captureUI();
     discardUntouchedDraft();
@@ -1870,22 +1872,22 @@
     {/if}
     {#if !cardMode}
     <header class="topbar" data-tauri-drag-region={desktop ? true : undefined}>
-      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider">/</span>{#if screen === 'project' && active}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{active.topic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t("全部待办") : $t("欢迎")}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
+      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider">/</span>{#if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t("全部待办") : $t("欢迎")}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
       <div class="top-actions"><button class="search-button" data-global-search aria-expanded={searchOpen} onclick={() => { searchOpen = !searchOpen; scheduleIndex(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
       {#if menuOpen}<div class="dropdown" data-more-menu role="menu">
         {#if screen === 'project' && active}
         <button role="menuitem" disabled={!activePersisted} onclick={save}>{$t("保存")} <kbd>Ctrl S</kbd></button>
         <button role="menuitem" onclick={() => { editor?.insertTask(); menuOpen = false; }}>{$t("新增任务")} <kbd>Ctrl N</kbd></button>
         <button role="menuitem" disabled={mode !== 'todo'} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
-        {#if activePersisted}
+        {#if activePersisted && activeTopic}
         <hr/>
-        <button role="menuitem" onclick={() => openDialog('rename', active?.topic)}>{$t("重命名主题")}</button>
-        <button role="menuitem" onclick={() => { if (active) openIconPicker(active.topic); }}>{$t("设置主题图标")}</button>
-        {#if !active.topic.archived}<button role="menuitem" onclick={() => { if (active) toggleTopicPin(active.topic); }}>{$t(pinnedTopicIds.has(active.topic.id) ? "取消置顶" : "置顶主题")}</button>{/if}
-        {#if !active.topic.archived}<button role="menuitem" onclick={() => { if (active) toggleTopicAggregation(active.topic); }}>{$t(excludedProjectIds.has(active.topic.id) ? "加入全部待办" : "退出全部待办")}</button>{/if}
+        <button role="menuitem" onclick={() => openDialog('rename', activeTopic)}>{$t("重命名主题")}</button>
+        <button role="menuitem" onclick={() => { if (activeTopic) openIconPicker(activeTopic); }}>{$t("设置主题图标")}</button>
+        {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicPin(activeTopic); }}>{$t(pinnedTopicIds.has(activeTopic.id) ? "取消置顶" : "置顶主题")}</button>{/if}
+        {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicAggregation(activeTopic); }}>{$t(excludedProjectIds.has(activeTopic.id) ? "加入全部待办" : "退出全部待办")}</button>{/if}
         <button role="menuitem" onclick={() => exportMarkdown()}>{$t("导出 Markdown")}</button>
         <button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>
-        <button role="menuitem" onclick={() => openDialog('remove', active?.topic)}>{$t("删除主题")}</button>
+        <button role="menuitem" onclick={() => openDialog('remove', activeTopic)}>{$t("删除主题")}</button>
         {/if}
         <hr/>{/if}
         <button role="menuitem" onclick={() => void openBlankDraft()}>{$t("新建主题")}</button>
