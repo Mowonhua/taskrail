@@ -21,6 +21,8 @@ const STORE_OPERATIONS = 'operations';
 const INDEX_OPERATIONS_BY_TOPIC = 'by_topic';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TASK_MARKER_PATTERN = /^\[[ xX]\]$/;
+const TEXT_ENCODER = new TextEncoder();
 
 export interface BrowserTopicPortOptions {
   /** 自定义 IndexedDB 库名；缺省为 taskrail-topics。 */
@@ -48,11 +50,33 @@ interface StoredOperation {
   topicId: string;
   operationId: string;
   expectedRevision: number;
-  result: TopicDocument;
+  revision: number;
+  payloadDigest: string;
+  name: string;
+  icon?: string;
+  archived: boolean;
 }
 
 function invalid(message: string): TopicError {
   return new TopicError('TOPIC_INVALID', message);
+}
+
+function notFound(id: string): TopicError {
+  return new TopicError('TOPIC_NOT_FOUND', `主题不存在：${id}`);
+}
+
+function conflict(expected: number, current: number): TopicError {
+  return new TopicError('TOPIC_CONFLICT', `主题版本冲突：期望 ${expected}，当前 ${current}。`);
+}
+
+function toIoError(cause: unknown, fallbackMessage: string): TopicError {
+  if (cause instanceof TopicError) return cause;
+  const rawMessage = typeof cause === 'string'
+    ? cause
+    : typeof cause === 'object' && cause !== null && 'message' in cause && typeof cause.message === 'string'
+      ? cause.message
+      : '';
+  return new TopicError('TOPIC_IO', rawMessage || fallbackMessage, cause != null ? { cause } : undefined);
 }
 
 function assertUuid(value: unknown, field: string): string {
@@ -89,9 +113,17 @@ function assertUpdateIcon(value: unknown): string | null | undefined {
   return assertOptionalIcon(value);
 }
 
-function validateAndCloneAnchors(anchors: readonly TaskAnchor[], textLength: number): TaskAnchor[] {
+function isInsideSurrogatePair(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  const prev = text.charCodeAt(index - 1);
+  const next = text.charCodeAt(index);
+  return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+}
+
+function validateAndCloneAnchors(anchors: readonly TaskAnchor[], text: string): TaskAnchor[] {
   if (!Array.isArray(anchors)) throw invalid('anchors 必须是数组。');
   const seen = new Set<string>();
+  const openParents: TaskAnchor[] = [];
   const cloned: TaskAnchor[] = [];
   let previousFrom = -1;
 
@@ -105,23 +137,37 @@ function validateAndCloneAnchors(anchors: readonly TaskAnchor[], textLength: num
       typeof from !== 'number' || !Number.isSafeInteger(from)
       || typeof marker !== 'number' || !Number.isSafeInteger(marker)
       || typeof to !== 'number' || !Number.isSafeInteger(to)
-      || from < 0 || from > marker || marker >= to || to > textLength
+      || from < 0 || from > marker || marker + 3 > to || to > text.length
     ) {
       throw invalid(`任务锚点范围无效：${id}`);
+    }
+    if (isInsideSurrogatePair(text, from) || isInsideSurrogatePair(text, to)) {
+      throw invalid(`任务锚点不能落在代理对中间：${id}`);
+    }
+    if (!TASK_MARKER_PATTERN.test(text.slice(marker, marker + 3))) {
+      throw invalid(`任务锚点标记无效：${id}`);
     }
     if (from <= previousFrom) {
       throw invalid('任务锚点必须按正文顺序严格递增。');
     }
-    if (parentId !== null) {
-      assertUuid(parentId, 'anchor.parentId');
-      if (!seen.has(parentId)) {
-        throw invalid(`任务锚点父级不存在或顺序非法：${parentId}`);
-      }
+
+    while (openParents.length > 0 && openParents[openParents.length - 1].to <= from) {
+      openParents.pop();
+    }
+    const parent = openParents.length > 0 ? openParents[openParents.length - 1] : null;
+    if (parentId !== null) assertUuid(parentId, 'anchor.parentId');
+    if (parentId !== (parent?.id ?? null)) {
+      throw invalid(`任务锚点父级不存在或包含关系无效：${id}`);
+    }
+    if (parent && (from < parent.marker + 3 || to > parent.to)) {
+      throw invalid(`任务锚点超出父级范围：${id}`);
     }
 
+    const copy: TaskAnchor = { id, from, marker, to, parentId };
     seen.add(id);
     previousFrom = from;
-    cloned.push({ id, from, marker, to, parentId });
+    openParents.push(copy);
+    cloned.push(copy);
   }
   return cloned;
 }
@@ -136,25 +182,21 @@ function cloneAnchors(anchors: readonly TaskAnchor[]): TaskAnchor[] {
   }));
 }
 
-function anchorsEqual(left: readonly TaskAnchor[], right: readonly TaskAnchor[]): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i += 1) {
-    const a = left[i];
-    const b = right[i];
-    if (
-      a.id !== b.id
-      || a.from !== b.from
-      || a.marker !== b.marker
-      || a.to !== b.to
-      || a.parentId !== b.parentId
-    ) {
-      return false;
-    }
+async function computePayloadDigest(text: string, anchors: readonly TaskAnchor[]): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new TopicError('TOPIC_IO', '当前环境不支持 Web Crypto SHA-256。');
   }
-  return true;
+  try {
+    const bytes = TEXT_ENCODER.encode(JSON.stringify([text, anchors]));
+    const digest = await subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  } catch (error: unknown) {
+    throw toIoError(error, '无法计算主题保存摘要。');
+  }
 }
 
-function toTopicSummary(record: StoredSummary): TopicSummary {
+function toTopicSummary(record: TopicSummary): TopicSummary {
   const summary: TopicSummary = {
     id: record.id,
     name: record.name,
@@ -165,25 +207,12 @@ function toTopicSummary(record: StoredSummary): TopicSummary {
   return summary;
 }
 
-function toTopicDocument(summary: StoredSummary, body: StoredBody): TopicDocument {
+function toTopicDocument(summary: TopicSummary, text: string, anchors: readonly TaskAnchor[]): TopicDocument {
   return {
     ...toTopicSummary(summary),
-    text: body.text,
-    anchors: cloneAnchors(body.anchors),
+    text,
+    anchors: cloneAnchors(anchors),
   };
-}
-
-function cloneDocument(doc: TopicDocument): TopicDocument {
-  const copy: TopicDocument = {
-    id: doc.id,
-    name: doc.name,
-    archived: doc.archived,
-    revision: doc.revision,
-    text: doc.text,
-    anchors: cloneAnchors(doc.anchors),
-  };
-  if (doc.icon !== undefined) copy.icon = doc.icon;
-  return copy;
 }
 
 /**
@@ -228,8 +257,17 @@ export class BrowserTopicPort implements TopicPort {
       return Promise.reject(new TopicError('TOPIC_IO', '当前环境不支持 IndexedDB。'));
     }
 
+    let request: IDBOpenDBRequest;
+    try {
+      request = idb.open(this.dbName, DB_VERSION);
+    } catch (error: unknown) {
+      return Promise.reject(toIoError(error, '无法打开 IndexedDB 主题库。'));
+    }
+
     const promise = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = idb.open(this.dbName, DB_VERSION);
+      const reset = (): void => {
+        if (this.dbPromise === promise) this.dbPromise = undefined;
+      };
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains(STORE_SUMMARIES)) {
@@ -247,19 +285,17 @@ export class BrowserTopicPort implements TopicPort {
         const db = request.result;
         db.onversionchange = () => {
           db.close();
-          if (this.dbPromise === promise) this.dbPromise = undefined;
+          reset();
         };
-        db.onclose = () => {
-          if (this.dbPromise === promise) this.dbPromise = undefined;
-        };
+        db.onclose = reset;
         resolve(db);
       };
       request.onerror = () => {
-        if (this.dbPromise === promise) this.dbPromise = undefined;
-        reject(new TopicError('TOPIC_IO', request.error?.message ?? '无法打开 IndexedDB 主题库。', { cause: request.error }));
+        reset();
+        reject(toIoError(request.error, '无法打开 IndexedDB 主题库。'));
       };
       request.onblocked = () => {
-        if (this.dbPromise === promise) this.dbPromise = undefined;
+        reset();
         reject(new TopicError('TOPIC_IO', 'IndexedDB 主题库被其他窗口阻塞。'));
       };
     });
@@ -271,14 +307,33 @@ export class BrowserTopicPort implements TopicPort {
   private async runTransaction<T>(
     stores: readonly string[],
     mode: IDBTransactionMode,
-    executor: (transaction: IDBTransaction, fail: (error: TopicError) => void, finish: (value: T) => void) => void,
+    executor: (
+      transaction: IDBTransaction,
+      onSuccess: <R>(request: IDBRequest<R>, handler: (value: R) => void) => void,
+      fail: (error: TopicError) => void,
+      finish: (value: T) => void,
+    ) => void,
   ): Promise<T> {
     const db = await this.openDatabase();
     return new Promise<T>((resolve, reject) => {
-      const transaction = db.transaction(stores, mode);
+      let transaction: IDBTransaction;
+      try {
+        transaction = db.transaction(stores, mode);
+      } catch (error: unknown) {
+        reject(toIoError(error, '无法开启 IndexedDB 事务。'));
+        return;
+      }
+
       let domainError: TopicError | undefined;
       let hasResult = false;
       let result!: T;
+      let settled = false;
+
+      const rejectOnce = (error: TopicError): void => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+      };
 
       const fail = (error: TopicError): void => {
         if (domainError) return;
@@ -286,7 +341,7 @@ export class BrowserTopicPort implements TopicPort {
         try {
           transaction.abort();
         } catch {
-          // 事务已结束时直接由 onabort/onerror 统一收口。
+          rejectOnce(error);
         }
       };
 
@@ -295,82 +350,94 @@ export class BrowserTopicPort implements TopicPort {
         result = value;
       };
 
+      const onSuccess = <R>(request: IDBRequest<R>, handler: (value: R) => void): void => {
+        request.onsuccess = () => {
+          try {
+            handler(request.result);
+          } catch (error: unknown) {
+            fail(toIoError(error, 'IndexedDB 事务执行失败。'));
+          }
+        };
+        request.onerror = () => {
+          fail(toIoError(request.error, 'IndexedDB 请求失败。'));
+        };
+      };
+
       transaction.oncomplete = () => {
         if (domainError) {
-          reject(domainError);
+          rejectOnce(domainError);
           return;
         }
         if (!hasResult) {
-          reject(new TopicError('TOPIC_IO', 'IndexedDB 事务未产出结果。'));
+          rejectOnce(new TopicError('TOPIC_IO', 'IndexedDB 事务未产出结果。'));
           return;
         }
+        if (settled) return;
+        settled = true;
         resolve(result);
       };
       transaction.onabort = () => {
-        reject(domainError ?? new TopicError('TOPIC_IO', transaction.error?.message ?? 'IndexedDB 事务已中止。', { cause: transaction.error }));
+        rejectOnce(domainError ?? toIoError(transaction.error, 'IndexedDB 事务已中止。'));
       };
-      transaction.onerror = () => {
-        reject(domainError ?? new TopicError('TOPIC_IO', transaction.error?.message ?? 'IndexedDB 事务失败。', { cause: transaction.error }));
+      transaction.onerror = (event) => {
+        const requestError = (event.target as IDBRequest | null)?.error;
+        if (!domainError) {
+          domainError = toIoError(requestError ?? transaction.error, 'IndexedDB 事务失败。');
+        }
       };
 
       try {
-        executor(transaction, fail, finish);
+        executor(transaction, onSuccess, fail, finish);
       } catch (error: unknown) {
-        fail(error instanceof TopicError ? error : new TopicError('TOPIC_IO', String(error), { cause: error }));
+        fail(toIoError(error, 'IndexedDB 事务执行失败。'));
       }
     });
   }
 
   async list(): Promise<TopicSummary[]> {
-    return this.runTransaction<TopicSummary[]>([STORE_SUMMARIES], 'readonly', (transaction, _fail, finish) => {
-      const request = transaction.objectStore(STORE_SUMMARIES).getAll();
-      request.onsuccess = () => {
-        const records = (request.result as StoredSummary[]).slice();
+    return this.runTransaction<TopicSummary[]>([STORE_SUMMARIES], 'readonly', (transaction, onSuccess, _fail, finish) => {
+      onSuccess(transaction.objectStore(STORE_SUMMARIES).getAll(), (raw) => {
+        const records = (raw as StoredSummary[]).slice();
         records.sort((a, b) => (a.createdOrder - b.createdOrder) || a.id.localeCompare(b.id));
         finish(records.map(toTopicSummary));
-      };
+      });
     });
   }
 
   async read(id: string): Promise<TopicDocument> {
     const topicId = assertUuid(id, 'id');
-    return this.runTransaction<TopicDocument>([STORE_SUMMARIES, STORE_BODIES], 'readonly', (transaction, fail, finish) => {
-      const summaryRequest = transaction.objectStore(STORE_SUMMARIES).get(topicId);
-      summaryRequest.onsuccess = () => {
-        const summary = summaryRequest.result as StoredSummary | undefined;
+    return this.runTransaction<TopicDocument>([STORE_SUMMARIES, STORE_BODIES], 'readonly', (transaction, onSuccess, fail, finish) => {
+      onSuccess(transaction.objectStore(STORE_SUMMARIES).get(topicId), (rawSummary) => {
+        const summary = rawSummary as StoredSummary | undefined;
         if (!summary) {
-          fail(new TopicError('TOPIC_NOT_FOUND', `主题不存在：${topicId}`));
+          fail(notFound(topicId));
           return;
         }
-        const bodyRequest = transaction.objectStore(STORE_BODIES).get(topicId);
-        bodyRequest.onsuccess = () => {
-          const body = bodyRequest.result as StoredBody | undefined;
+        onSuccess(transaction.objectStore(STORE_BODIES).get(topicId), (rawBody) => {
+          const body = rawBody as StoredBody | undefined;
           if (!body) {
             fail(new TopicError('TOPIC_IO', `主题正文数据缺失：${topicId}`));
             return;
           }
-          finish(toTopicDocument(summary, body));
-        };
-      };
+          finish(toTopicDocument(summary, body.text, body.anchors));
+        });
+      });
     });
   }
 
   async create(input: CreateTopicInput): Promise<TopicDocument> {
-    // 在首个 await 前校验并冻结快照，避免调用方复用数组影响写入结果。
     const id = assertUuid(input.id, 'id');
     const name = assertTopicName(input.name);
     const icon = assertOptionalIcon(input.icon);
     if (typeof input.text !== 'string') throw invalid('text 必须是字符串。');
     const text = input.text;
-    const anchors = validateAndCloneAnchors(input.anchors, text.length);
+    const anchors = validateAndCloneAnchors(input.anchors, text);
 
-    return this.runTransaction<TopicDocument>([STORE_SUMMARIES, STORE_BODIES], 'readwrite', (transaction, fail, finish) => {
+    return this.runTransaction<TopicDocument>([STORE_SUMMARIES, STORE_BODIES], 'readwrite', (transaction, onSuccess, fail, finish) => {
       const summaries = transaction.objectStore(STORE_SUMMARIES);
       const bodies = transaction.objectStore(STORE_BODIES);
-      const existingRequest = summaries.get(id);
-
-      existingRequest.onsuccess = () => {
-        if (existingRequest.result !== undefined) {
+      onSuccess(summaries.get(id), (existing) => {
+        if (existing !== undefined) {
           fail(new TopicError('TOPIC_EXISTS', `主题已存在：${id}`));
           return;
         }
@@ -386,8 +453,8 @@ export class BrowserTopicPort implements TopicPort {
 
         summaries.add(summary);
         bodies.add(body);
-        finish(toTopicDocument(summary, body));
-      };
+        finish(toTopicDocument(summary, text, anchors));
+      });
     });
   }
 
@@ -397,68 +464,75 @@ export class BrowserTopicPort implements TopicPort {
     const operationId = assertUuid(input.operationId, 'operationId');
     if (typeof input.text !== 'string') throw invalid('text 必须是字符串。');
     const text = input.text;
-    const anchors = validateAndCloneAnchors(input.anchors, text.length);
+    const anchors = validateAndCloneAnchors(input.anchors, text);
+    const payloadDigest = await computePayloadDigest(text, anchors);
 
     return this.runTransaction<TopicDocument>(
       [STORE_SUMMARIES, STORE_BODIES, STORE_OPERATIONS],
       'readwrite',
-      (transaction, fail, finish) => {
+      (transaction, onSuccess, fail, finish) => {
         const summaries = transaction.objectStore(STORE_SUMMARIES);
         const bodies = transaction.objectStore(STORE_BODIES);
         const operations = transaction.objectStore(STORE_OPERATIONS);
 
-        const summaryRequest = summaries.get(id);
-        summaryRequest.onsuccess = () => {
-          const summary = summaryRequest.result as StoredSummary | undefined;
+        onSuccess(summaries.get(id), (rawSummary) => {
+          const summary = rawSummary as StoredSummary | undefined;
           if (!summary) {
-            fail(new TopicError('TOPIC_NOT_FOUND', `主题不存在：${id}`));
+            fail(notFound(id));
             return;
           }
 
-          // 先查幂等操作日志再校验版本，确保同一 operationId 重试不会误报 TOPIC_CONFLICT。
-          const operationRequest = operations.get([id, operationId]);
-          operationRequest.onsuccess = () => {
-            const existingOperation = operationRequest.result as StoredOperation | undefined;
+          onSuccess(operations.get([id, operationId]), (rawOperation) => {
+            const existingOperation = rawOperation as StoredOperation | undefined;
             if (existingOperation) {
-              const samePayload = existingOperation.expectedRevision === expectedRevision
-                && existingOperation.result.text === text
-                && anchorsEqual(existingOperation.result.anchors, anchors);
-              if (!samePayload) {
+              if (
+                existingOperation.expectedRevision !== expectedRevision
+                || existingOperation.payloadDigest !== payloadDigest
+              ) {
                 fail(invalid(`operationId 重复但负载不一致：${operationId}`));
                 return;
               }
-              finish(cloneDocument(existingOperation.result));
-              return;
-            }
-
-            if (summary.revision !== expectedRevision) {
-              fail(new TopicError(
-                'TOPIC_CONFLICT',
-                `主题版本冲突：期望 ${expectedRevision}，当前 ${summary.revision}。`,
+              finish(toTopicDocument(
+                {
+                  id: existingOperation.topicId,
+                  name: existingOperation.name,
+                  icon: existingOperation.icon,
+                  archived: existingOperation.archived,
+                  revision: existingOperation.revision,
+                },
+                text,
+                anchors,
               ));
               return;
             }
 
-            // 每次新操作均递增整型 revision；即使正文完全相同、仅锚点换位也会产生新版本。
+            if (summary.revision !== expectedRevision) {
+              fail(conflict(expectedRevision, summary.revision));
+              return;
+            }
+
             const nextSummary: StoredSummary = {
               ...summary,
               revision: summary.revision + 1,
             };
             const nextBody: StoredBody = { id, text, anchors };
-            const document = toTopicDocument(nextSummary, nextBody);
             const operation: StoredOperation = {
               topicId: id,
               operationId,
               expectedRevision,
-              result: cloneDocument(document),
+              revision: nextSummary.revision,
+              payloadDigest,
+              name: nextSummary.name,
+              archived: nextSummary.archived,
             };
+            if (nextSummary.icon !== undefined) operation.icon = nextSummary.icon;
 
             summaries.put(nextSummary);
             bodies.put(nextBody);
             operations.add(operation);
-            finish(document);
-          };
-        };
+            finish(toTopicDocument(nextSummary, text, anchors));
+          });
+        });
       },
     );
   }
@@ -471,21 +545,16 @@ export class BrowserTopicPort implements TopicPort {
     if (typeof input.archived !== 'boolean') throw invalid('archived 必须是布尔值。');
     const archived = input.archived;
 
-    return this.runTransaction<TopicSummary>([STORE_SUMMARIES], 'readwrite', (transaction, fail, finish) => {
+    return this.runTransaction<TopicSummary>([STORE_SUMMARIES], 'readwrite', (transaction, onSuccess, fail, finish) => {
       const summaries = transaction.objectStore(STORE_SUMMARIES);
-      const summaryRequest = summaries.get(id);
-
-      summaryRequest.onsuccess = () => {
-        const summary = summaryRequest.result as StoredSummary | undefined;
+      onSuccess(summaries.get(id), (rawSummary) => {
+        const summary = rawSummary as StoredSummary | undefined;
         if (!summary) {
-          fail(new TopicError('TOPIC_NOT_FOUND', `主题不存在：${id}`));
+          fail(notFound(id));
           return;
         }
         if (summary.revision !== expectedRevision) {
-          fail(new TopicError(
-            'TOPIC_CONFLICT',
-            `主题版本冲突：期望 ${expectedRevision}，当前 ${summary.revision}。`,
-          ));
+          fail(conflict(expectedRevision, summary.revision));
           return;
         }
 
@@ -504,7 +573,7 @@ export class BrowserTopicPort implements TopicPort {
 
         summaries.put(nextSummary);
         finish(toTopicSummary(nextSummary));
-      };
+      });
     });
   }
 
@@ -515,36 +584,31 @@ export class BrowserTopicPort implements TopicPort {
     return this.runTransaction<void>(
       [STORE_SUMMARIES, STORE_BODIES, STORE_OPERATIONS],
       'readwrite',
-      (transaction, fail, finish) => {
+      (transaction, onSuccess, fail, finish) => {
         const summaries = transaction.objectStore(STORE_SUMMARIES);
         const bodies = transaction.objectStore(STORE_BODIES);
         const operations = transaction.objectStore(STORE_OPERATIONS);
 
-        const summaryRequest = summaries.get(topicId);
-        summaryRequest.onsuccess = () => {
-          const summary = summaryRequest.result as StoredSummary | undefined;
+        onSuccess(summaries.get(topicId), (rawSummary) => {
+          const summary = rawSummary as StoredSummary | undefined;
           if (!summary) {
-            fail(new TopicError('TOPIC_NOT_FOUND', `主题不存在：${topicId}`));
+            fail(notFound(topicId));
             return;
           }
           if (summary.revision !== revision) {
-            fail(new TopicError(
-              'TOPIC_CONFLICT',
-              `主题版本冲突：期望 ${revision}，当前 ${summary.revision}。`,
-            ));
+            fail(conflict(revision, summary.revision));
             return;
           }
 
           summaries.delete(topicId);
           bodies.delete(topicId);
-          const keysRequest = operations.index(INDEX_OPERATIONS_BY_TOPIC).getAllKeys(IDBKeyRange.only(topicId));
-          keysRequest.onsuccess = () => {
-            for (const key of keysRequest.result) {
+          onSuccess(operations.index(INDEX_OPERATIONS_BY_TOPIC).getAllKeys(IDBKeyRange.only(topicId)), (keys) => {
+            for (const key of keys) {
               operations.delete(key);
             }
             finish(undefined);
-          };
-        };
+          });
+        });
       },
     );
   }
