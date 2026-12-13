@@ -192,3 +192,60 @@ fn member_changes_and_revocation_interrupt_active_polls_without_document_updates
     assert_eq!(handle.join().unwrap().unwrap_err().code, "UNAUTHORIZED");
     assert_eq!(repo.collab.waiter_count(), 0);
 }
+
+#[test]
+fn standalone_restarts_resync_presence_and_activity_survives_without_revision_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("standalone.sqlite3");
+    let start =
+        || TopicRepository::open_standalone(&path, "独立用户", "temporary-password").unwrap();
+    let repo = start();
+    let token = repo
+        .login("独立用户", "temporary-password")
+        .unwrap()
+        .session
+        .token;
+    let call = |repo: &TopicRepository, rpc: Rpc| rpc.execute(repo, repo.session(&token)).unwrap();
+    call(
+        &repo,
+        Rpc::parse(json!({"action":"create_topic","params":{"input":twins()}})).unwrap(),
+    );
+    let first = call(&repo, pull(0, None, 0));
+    assert_eq!(first["document"]["id"], TOPIC);
+    assert_eq!(first["role"], "owner");
+    let event = first["event"].as_u64();
+    let clone = repo.clone();
+    let other_token = token.clone();
+    let handle = thread::spawn(move || {
+        pull(1, event, 5000)
+            .execute(&clone, clone.session(&other_token))
+            .unwrap()
+    });
+    wait_for_poll(&repo);
+    repo.write(|tx| crate::topics::collab::touch(tx, TOPIC))
+        .unwrap();
+    let activity = handle.join().unwrap();
+    assert_eq!(activity["changed"], true);
+    assert!(activity.get("document").is_none());
+    let event = activity["event"].as_u64();
+    let paired = repo
+        .pair(&repo.session(&token).pairing_code().unwrap().token)
+        .unwrap();
+    presence(1, 0, 1)
+        .execute(&repo, repo.session(&paired.session.token))
+        .unwrap();
+    assert_eq!(
+        call(&repo, pull(1, event, 0))["presence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(repo);
+    let repo = start();
+    let reset = call(&repo, pull(1, event, 5000));
+    assert_eq!(reset["changed"], true);
+    assert_eq!(reset["presence"], json!([]));
+    assert!(reset.get("document").is_none());
+    assert_eq!(call(&repo, pull(99, None, 0))["document"]["id"], TOPIC);
+}
