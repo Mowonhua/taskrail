@@ -227,6 +227,48 @@
   padding: 6px 0 12px;
 }
 
+.tr-agent-credential {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 0 6px 8px 16px;
+}
+
+.tr-credential-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 400;
+  color: color-mix(in srgb, #d99012 68%, var(--ink));
+}
+
+.tr-credential-state.valid {
+  color: color-mix(in srgb, #319865 72%, var(--ink));
+}
+
+.tr-credential-state .project-icon,
+.tr-credential-state svg {
+  width: 14px;
+  height: 14px;
+  flex-basis: 14px;
+  color: inherit;
+}
+
+.tr-credential-actions {
+  display: flex;
+  gap: 12px;
+  margin-inline-start: auto;
+}
+
+@media (pointer: fine) {
+  .tr-credential-actions .tr-collab-btn {
+    min-height: 28px;
+    padding: 4px 9px;
+  }
+}
+
 .tr-collab-tabs {
   display: inline-flex;
   flex-wrap: wrap;

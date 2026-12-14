@@ -57,6 +57,7 @@ export interface AgentRights {
 }
 
 export interface AgentGrant {
+  hasValidCredential?: boolean;
   profile: Profile;
   rights: AgentRights;
 }

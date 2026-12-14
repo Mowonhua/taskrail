@@ -219,12 +219,16 @@
     void runTask(async signal => {
       if (rotate) {
         const signedIn = await rotateAgentSession(current.profile.id, remote);
-        if (!signal.aborted) showSignedInSecret(signedIn);
+        if (signal.aborted) return;
+        current.hasValidCredential = true;
+        showSignedInSecret(signedIn);
       } else {
         await revokeAgentSession(current.profile.id, remote);
         if (signal.aborted) return;
+        current.hasValidCredential = false;
         issuedSecret = null;
         revoking = false;
+        notify($t('已吊销登录凭证'));
       }
     });
   }
@@ -515,19 +519,32 @@
 
                 <details class="tr-collab-details">
                   <summary><ProjectIcon icon="lucide:key-round" />{$t('登录凭证')}</summary>
-                  <div class="tr-collab-details-body">
-                    <div class="tr-collab-actions">
-                      <button type="button" class="tr-collab-btn" disabled={working} onclick={() => handleCredential(true)}>
-                        {$t('轮换登录凭证')}
-                      </button>
-                      <button
-                        type="button"
-                        class="tr-collab-btn tr-collab-btn-danger"
-                        disabled={working}
-                        onclick={() => { notice = null; revoking = true; }}
-                      >
-                        {$t('吊销登录凭证')}
-                      </button>
+                  <div class="tr-agent-credential">
+                    <span class="tr-credential-state" class:valid={selectedAgent.hasValidCredential} role="status">
+                      {#if selectedAgent.hasValidCredential}
+                        <ProjectIcon icon="lucide:shield-check" />{$t('凭证有效')}
+                      {:else}
+                        <ProjectIcon icon="lucide:shield-alert" />{$t('无有效凭证')}
+                      {/if}
+                    </span>
+                    <div class="tr-credential-actions">
+                      {#if selectedAgent.hasValidCredential}
+                        <button type="button" class="tr-collab-btn" disabled={working} onclick={() => handleCredential(true)}>
+                          {$t('轮换')}
+                        </button>
+                        <button
+                          type="button"
+                          class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
+                          disabled={working}
+                          onclick={() => { notice = null; revoking = true; }}
+                        >
+                          {$t('吊销')}
+                        </button>
+                      {:else}
+                        <button type="button" class="tr-collab-btn tr-collab-btn-primary" disabled={working} onclick={() => handleCredential(true)}>
+                          {$t('生成凭证')}
+                        </button>
+                      {/if}
                     </div>
                   </div>
                 </details>

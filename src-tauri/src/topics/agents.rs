@@ -17,6 +17,8 @@ pub struct AgentRights {
 pub struct AgentGrant {
     pub profile: Profile,
     pub rights: AgentRights,
+    #[serde(rename = "hasValidCredential", skip_serializing_if = "Option::is_none")]
+    pub has_valid_credential: Option<bool>,
 }
 
 fn grant_row(row: &Row<'_>) -> rusqlite::Result<AgentGrant> {
@@ -26,6 +28,7 @@ fn grant_row(row: &Row<'_>) -> rusqlite::Result<AgentGrant> {
             can_manage: row.get(4)?,
             can_use: row.get(5)?,
         },
+        has_valid_credential: row.get(6)?,
     })
 }
 
@@ -67,7 +70,9 @@ impl TopicAccess<'_> {
     pub fn agents(&self) -> Result<Vec<AgentGrant>> {
         self.read_user(|tx, actor| {
             let mut stmt = tx.prepare(
-                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use
+                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use,
+                        EXISTS(SELECT 1 FROM account_tokens t
+                               WHERE t.account_id=a.id AND t.purpose='session' AND t.expires>unixepoch())
                  FROM agent_grants g JOIN accounts a ON a.id=g.agent_id
                  WHERE g.user_id=?1 ORDER BY a.name",
             )?;
@@ -80,7 +85,7 @@ impl TopicAccess<'_> {
         self.read_user(|tx, actor| {
             require_manager(tx, actor, agent)?;
             let mut stmt = tx.prepare(
-                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use
+                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use,NULL
                  FROM agent_grants g JOIN accounts a ON a.id=g.user_id
                  WHERE g.agent_id=?1 ORDER BY a.name",
             )?;

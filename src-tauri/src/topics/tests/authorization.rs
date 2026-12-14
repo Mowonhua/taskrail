@@ -397,6 +397,7 @@ fn agent_grants_are_independent_of_membership_and_of_each_other() {
     assert_eq!(renamed.id, *id);
     assert_eq!(agent.profile().unwrap(), renamed);
     let rotated = user.rotate_agent_session(id).unwrap();
+    assert_eq!(owner.agents().unwrap()[0].has_valid_credential, Some(true));
     assert_eq!(agent.profile().unwrap_err().code, "UNAUTHORIZED");
     let fresh = repo.session(&rotated.session.token);
     assert_eq!(fresh.profile().unwrap(), renamed);
@@ -406,5 +407,6 @@ fn agent_grants_are_independent_of_membership_and_of_each_other() {
     assert!(user.agents().unwrap().is_empty());
     denied(user.revoke_agent_session(id));
     owner.revoke_agent_session(id).unwrap();
+    assert_eq!(owner.agents().unwrap()[0].has_valid_credential, Some(false));
     assert_eq!(fresh.profile().unwrap_err().code, "UNAUTHORIZED");
 }
