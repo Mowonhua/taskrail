@@ -2538,13 +2538,23 @@ describe('主界面任务讨论与委托', () => {
     });
   });
 
+  it('待办委托子菜单在 Agent 名称旁显示头像', async () => {
+    await start(['- [ ] 处理内容']);
+    await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
+    document.querySelector('.fm-task-checkbox')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    document.querySelector<HTMLButtonElement>('[data-submenu="delegate"]')!.click();
+    const item = document.querySelector('.fm-delegation-menu [data-agent="agent"]');
+    expect(item?.querySelector('[aria-hidden="true"]')?.textContent).toBe('小');
+    expect(item?.textContent).toContain('小墨');
+  });
+
   it('无 Agent 时仍能在原任务行评论，普通回复不会触发任何委托状态变化', async () => {
     available = false;
     await start(['- [ ] 讨论任务']);
     await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
     document.querySelector('.fm-task-checkbox')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     await tick();
-    expect(document.querySelector('.fm-context-menu')?.textContent).not.toContain('委托给 Agent');
+    expect(document.querySelector('.fm-context-menu')?.textContent).not.toContain('委托给');
     expect(document.querySelector('.all-nav + .assignment-nav')).toBe(button('委托列表'));
     button('评论').click();
     await vi.waitFor(() => expect(document.querySelector('.fm-task-comments textarea')).not.toBeNull());
@@ -2581,14 +2591,19 @@ describe('主界面任务讨论与委托', () => {
     await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
     button('更多操作').click(); await tick();
     button('委托设置').click(); await tick();
-    const select = document.querySelector<HTMLSelectElement>('.assignment-settings select')!;
-    select.selectedIndex = 1;
-    select.dispatchEvent(new Event('change', { bubbles: true })); await tick();
+    const select = document.querySelector<HTMLButtonElement>('#assignment-default')!;
+    select.click(); await tick();
+    const option = document.querySelector<HTMLButtonElement>('#assignment-default-listbox [data-value="agent"]')!;
+    expect(option.querySelector('[aria-hidden="true"]')?.textContent).toBe('小');
+    option.click(); await tick();
+    expect(select.textContent).toContain('小墨');
+    expect(document.querySelector('#assignment-executor .agent')?.textContent).toContain('小墨');
+    expect(document.querySelector<HTMLButtonElement>('#assignment-reviewer-listbox [data-value="agent"]')?.disabled).toBe(true);
     const autoComplete = document.querySelector<HTMLInputElement>('.assignment-settings [role=switch]')!;
     expect(autoComplete.checked).toBe(false);
     autoComplete.click();
     await tick();
-    expect(document.querySelectorAll<HTMLSelectElement>('.assignment-settings select')[1].disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('#assignment-reviewer')!.disabled).toBe(true);
     autoComplete.click();
     await tick();
     const path = document.querySelector<HTMLInputElement>('#assignment-path')!;

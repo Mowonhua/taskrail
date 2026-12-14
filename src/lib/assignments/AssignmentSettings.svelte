@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Avatar from './Avatar.svelte';
+  import ThemeSelect from '../ThemeSelect.svelte';
   import Toast from '../Toast.svelte';
   import { untrack } from 'svelte';
   import { errorMessage } from '../errors';
@@ -12,6 +14,17 @@
   let { discussion, onSaved }: { discussion: Discussion; onSaved?: () => void | Promise<void> } = $props();
   const form = $state(untrack(() => structuredClone(discussion.preferences)));
   const agents = $derived(discussion.agents);
+  const profiles = $derived(new Map(agents.map(agent => [agent.id, agent])));
+  const agentOptions = $derived(agents.map(agent => ({ value: agent.id, label: agent.name })));
+
+  function choices(current: string, excluded: string) {
+    const options = agentOptions.map(option => ({ ...option, disabled: option.value === excluded }));
+    if (current && !profiles.has(current)) {
+      options.unshift({ value: current, label: $t('不可用', 'Unavailable'), disabled: true });
+    }
+    return [{ value: '', label: $t('不指定', 'None') }, ...options];
+  }
+
   let directoryAgent = $state('');
   const selected = $derived(agents.find(agent => agent.id === (directoryAgent || form.defaultAgentId))?.id ?? agents[0]?.id);
   let error = $state('');
@@ -49,32 +62,21 @@
   }
 </script>
 
+{#snippet renderOption(option: { value: string; label: string })}
+  {@const profile = profiles.get(option.value)}
+  <span class="agent">
+    {#if profile}<Avatar {profile} small />{/if}
+    <span>{option.label}</span>
+  </span>
+{/snippet}
+
 {#if canDelegate(discussion.options.profile, discussion.role)}
   <form class="assignment-settings" onsubmit={event => { event.preventDefault(); void save(); }}>
-    <label>
-      {$t('默认 Agent', 'Default agent')}
-      <select bind:value={form.defaultAgentId}>
-        <option value="">{$t('不指定', 'None')}</option>
-        {#if form.defaultAgentId && !agents.some(agent => agent.id === form.defaultAgentId)}
-          <option value={form.defaultAgentId} disabled>{$t('不可用', 'Unavailable')}</option>
-        {/if}
-        {#each agents as agent (agent.id)}
-          <option value={agent.id} disabled={agent.id === form.reviewer}>{agent.name}</option>
-        {/each}
-      </select>
-    </label>
-    <label>
-      {$t('验收 Agent', 'Review agent')}
-      <select bind:value={form.reviewer} disabled={form.autoComplete}>
-        <option value="">{$t('不指定', 'None')}</option>
-        {#if form.reviewer && !agents.some(agent => agent.id === form.reviewer)}
-          <option value={form.reviewer} disabled>{$t('不可用', 'Unavailable')}</option>
-        {/if}
-        {#each agents as agent (agent.id)}
-          <option value={agent.id} disabled={agent.id === form.defaultAgentId}>{agent.name}</option>
-        {/each}
-      </select>
-    </label>
+    <ThemeSelect id="assignment-default" label={$t('默认 Agent', 'Default agent')}
+      bind:value={form.defaultAgentId} options={choices(form.defaultAgentId, form.reviewer)} {renderOption} />
+    <ThemeSelect id="assignment-reviewer" label={$t('验收 Agent', 'Review agent')}
+      bind:value={form.reviewer} options={choices(form.reviewer, form.defaultAgentId)}
+      disabled={form.autoComplete} {renderOption} />
     <label class="auto-complete">
       {$t('交付后自动完成', 'Complete on delivery')}
       <span class="settings-switch" class:settings-switch-disabled={!!form.reviewer}>
@@ -84,13 +86,9 @@
     </label>
     {#if agents.length}
       <div class="directory">
+        <ThemeSelect id="assignment-executor" label={$t('执行 Agent', 'Execution agent')} inline
+          bind:value={() => selected, value => directoryAgent = value} options={agentOptions} {renderOption} />
         <label for="assignment-path">{$t('工作目录', 'Working directory')}</label>
-        <select value={selected} aria-label={$t('执行 Agent', 'Execution agent')}
-          onchange={event => directoryAgent = event.currentTarget.value}>
-          {#each agents as agent (agent.id)}
-            <option value={agent.id}>{agent.name}</option>
-          {/each}
-        </select>
         <div class="path file-buttons">
           <input id="assignment-path" type="text" placeholder={$t('可选', 'Optional')} spellcheck="false"
             value={form.workDirs[selected] ?? ''} oninput={event => form.workDirs[selected] = event.currentTarget.value} />
@@ -115,7 +113,7 @@
     font-size: 13px;
   }
   label { display: grid; gap: 7px; min-width: 0; }
-  .auto-complete, .directory, .path, .modal-actions { grid-column: 1 / -1; }
+  .auto-complete, .directory, .modal-actions { grid-column: 1 / -1; }
   .auto-complete { display: flex; align-items: center; justify-content: space-between; }
   .settings-switch { position: relative; cursor: pointer; }
   .settings-switch-disabled { cursor: default; }
@@ -127,10 +125,22 @@
     padding-top: 16px;
     gap: 10px 16px;
   }
+  .assignment-settings :global(.theme-select-field) { margin: 0; }
+  .assignment-settings > :global(.theme-select-field label) { display: block; margin: 0 0 7px; }
+  .assignment-settings :global(.theme-select-trigger) { height: 36px; padding: 5px 8px; gap: 6px; }
+  .directory :global(.theme-select-inline) {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+  }
+  .directory :global(.theme-select-inline label) { margin: 0; }
+  .agent { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .agent > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .path { margin: 0; flex-wrap: nowrap; gap: 8px; }
   .path input { flex: 1; }
   .path button { flex: none; padding-block: 0; }
-  input[type=text], select {
+  input[type=text] {
     min-width: 0;
     padding: 6px 8px;
     background: var(--field-background, var(--surface));

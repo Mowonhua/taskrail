@@ -14,7 +14,7 @@ import { markerGestures } from './gestures';
 import { canDelegate, fillDelegationMenu, itemMenuEntries, taskAt, taskMenuButton, taskMenuEntries } from './task-menu';
 import type { TaskAnchor } from './task-anchors';
 
-const submenuLabels = { paragraph: '段落', insert: '插入', delegate: '委托给 Agent' };
+const submenuLabels = { paragraph: '段落', insert: '插入', delegate: '委托给' };
 type SubmenuGroup = keyof typeof submenuLabels;
 
 /**
@@ -22,7 +22,7 @@ type SubmenuGroup = keyof typeof submenuLabels;
  * 字段说明：trigger 属于主菜单；panel 进入顶层，不受主菜单滚动裁切。
  * 约束条件：同一时间仅打开一个面板，主菜单关闭时一起释放。
  */
-interface Submenu { trigger: HTMLButtonElement; panel: HTMLDivElement }
+interface Submenu { trigger: HTMLButtonElement; panel: HTMLDivElement; dispose?: () => void }
 /** 菜单元数据仅描述动作入口；语法可用性、活动态与写入契约由共享 Markdown 命令决定。 */
 interface MarkdownEntry { action: MarkdownAction; label: string; glyph?: string }
 const inlineEntries: readonly MarkdownEntry[] = [
@@ -161,6 +161,7 @@ export class EditorContextMenu {
   }
   private closeSubmenu(): void {
     this.submenu?.trigger.setAttribute('aria-expanded', 'false');
+    this.submenu?.dispose?.();
     this.submenu?.panel.remove(); this.submenu = null;
   }
 
@@ -182,10 +183,11 @@ export class EditorContextMenu {
     panel.setAttribute('role', 'menu'); panel.setAttribute('popover', 'manual');
     panel.setAttribute('aria-label', translate(submenuLabels[group]));
     const entries = group === 'paragraph' ? paragraphEntries : insertEntries;
+    let dispose: (() => void) | undefined;
     if (group === 'delegate') {
       if (!this.task || !canDelegate(this.view.state, this.task)) return;
       panel.classList.add('fm-delegation-menu');
-      fillDelegationMenu(panel, this.view, this.task, () => { this.close(); this.view.focus(); });
+      dispose = fillDelegationMenu(panel, this.view, this.task, () => { this.close(); this.view.focus(); });
     } else if (group === 'paragraph') {
       panel.append(this.markdownButton(entries[0]));
       const headings = document.createElement('div'); headings.className = 'fm-menu-grid fm-heading-grid';
@@ -209,7 +211,7 @@ export class EditorContextMenu {
       }
     }
     panel.onkeydown = this.menuKey; panel.oncontextmenu = event => event.preventDefault();
-    this.submenu = { trigger, panel }; trigger.setAttribute('aria-expanded', 'true');
+    this.submenu = { trigger, panel, dispose }; trigger.setAttribute('aria-expanded', 'true');
     document.body.append(panel); panel.showPopover?.();
     const bounds = trigger.getBoundingClientRect(), edge = this.popup!.getBoundingClientRect();
     this.positionMenu(panel, edge.right + 4, bounds.top, edge);

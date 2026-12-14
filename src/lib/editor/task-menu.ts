@@ -123,9 +123,10 @@ export function taskMenuButton(label: string, run: () => void): HTMLButtonElemen
   return button;
 }
 
-export function fillDelegationMenu(panel: HTMLElement, view: EditorView, task: TaskAnchor, close: () => void): void {
+export function fillDelegationMenu(panel: HTMLElement, view: EditorView, task: TaskAnchor, close: () => void): (() => void) | undefined {
   const options = view.state.field(taskRowsField);
   if (!options?.agents) return;
+  const unmountAvatars: (() => void)[] = [];
   let selected: ContextChoice | undefined;
   let includeHistory = true;
   const shortcut = defaultShortcut(options);
@@ -137,6 +138,11 @@ export function fillDelegationMenu(panel: HTMLElement, view: EditorView, task: T
         context: selected ? [{ from: selected.from, to: selected.to }] : [] });
     });
     button.dataset.agent = agent.id;
+    if (agent.mountAvatar) {
+      const host = document.createElement('span');
+      button.prepend(host);
+      unmountAvatars.push(agent.mountAvatar(host));
+    }
     if (shortcut && agent.id === options.defaultAgentId) {
       const key = document.createElement('kbd');
       key.textContent = delegationShortcutLabel();
@@ -162,4 +168,5 @@ export function fillDelegationMenu(panel: HTMLElement, view: EditorView, task: T
     button.setAttribute('aria-checked', 'false');
     panel.append(button);
   }
+  return () => unmountAvatars.forEach(unmount => unmount());
 }

@@ -8,7 +8,7 @@ export const taskRowMessages = {
   '待办评论': 'Task comments',
   '收起评论': 'Hide comments',
   '评论': 'Comments',
-  '委托给 Agent': 'Delegate to agent',
+  '委托给': 'Delegate to',
   '停止执行': 'Request stop',
   '撤回委托': 'Withdraw delegation',
   '强制结束': 'Force end',

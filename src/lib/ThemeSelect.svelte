@@ -1,11 +1,12 @@
 <script lang="ts">
   /** 页内单选菜单；导航只改变活动项，确认后才写回绑定值，选项 value 必须唯一。 */
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { observeAnchoredPopover, positionAnchoredPopover } from './anchored-popover';
 
   interface Option {
     value: string;
     label: string;
+    disabled?: boolean;
   }
 
   interface Props {
@@ -13,12 +14,13 @@
     label: string;
     value: string;
     options: Option[];
+    renderOption?: Snippet<[Option]>;
     disabled?: boolean;
     /** 为紧凑设置列表使用左右排列；只改变布局，不改变选项、焦点及确认契约。 */
     inline?: boolean;
   }
 
-  let { id, label, value = $bindable(), options, disabled = false, inline = false }: Props = $props();
+  let { id, label, value = $bindable(), options, renderOption, disabled = false, inline = false }: Props = $props();
   let trigger: HTMLButtonElement;
   let popup: HTMLDivElement;
   let open = $state(false);
@@ -37,7 +39,8 @@
 
   async function reveal(index = options.findIndex((option) => option.value === value)) {
     if (disabled || options.length === 0) return;
-    activeIndex = Math.max(0, index);
+    activeIndex = index >= 0 && !options[index]?.disabled ? index : options.findIndex(option => !option.disabled);
+    if (activeIndex < 0) return;
     open = true;
     await tick();
     // 等待 hidden 更新后再进入顶层；异步间隙关闭或卸载时不能重新打开。
@@ -57,13 +60,16 @@
   }
 
   function activate(index: number) {
-    activeIndex = Math.max(0, Math.min(index, options.length - 1));
+    const step = index < activeIndex ? -1 : 1;
+    while (options[index]?.disabled) index += step;
+    if (!options[index]) return;
+    activeIndex = index;
     void tick().then(scrollActiveIntoView);
   }
 
   function commit(index: number) {
     const option = options[index];
-    if (!option || disabled) return;
+    if (!option || option.disabled || disabled) return;
     value = option.value;
     close();
     trigger.focus();
@@ -77,7 +83,7 @@
     const start = query.length === 1 ? activeIndex + 1 : activeIndex;
     for (let offset = 0; offset < options.length; offset += 1) {
       const index = (Math.max(0, start) + offset) % options.length;
-      if (options[index].label.toLocaleLowerCase().startsWith(query)) {
+      if (!options[index].disabled && options[index].label.toLocaleLowerCase().startsWith(query)) {
         activate(index);
         return;
       }
@@ -100,11 +106,13 @@
     const navigation = ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key);
     if (navigation) {
       event.preventDefault();
+      const boundary = event.key === "Home" ? options.findIndex(option => !option.disabled)
+        : event.key === "End" ? options.map(option => !option.disabled).lastIndexOf(true) : undefined;
       if (!open) {
-        void reveal(event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : undefined);
+        void reveal(boundary);
         return;
       }
-      activate(event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : activeIndex + (event.key === "ArrowDown" ? 1 : -1));
+      activate(boundary ?? activeIndex + (event.key === "ArrowDown" ? 1 : -1));
       return;
     }
     if (event.key === "Enter" || (event.key === " " && (!search || Date.now() - searchAt > 700))) {
@@ -148,7 +156,11 @@
     onclick={() => open ? close() : void reveal()}
     onkeydown={onKeydown}
   >
-    <span>{selected?.label ?? value}</span>
+    {#if renderOption && selected}
+      {@render renderOption(selected)}
+    {:else}
+      <span>{selected?.label ?? value}</span>
+    {/if}
     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
   </button>
   <div
@@ -168,14 +180,19 @@
         class="theme-select-option"
         role="option"
         tabindex="-1"
+        disabled={option.disabled}
         aria-selected={option.value === value}
         data-active={index === activeIndex}
         data-value={option.value}
-        onpointermove={() => activeIndex = index}
+        onpointermove={() => { if (!option.disabled) activeIndex = index; }}
         onpointerdown={(event) => event.preventDefault()}
         onclick={() => commit(index)}
       >
-        <span>{option.label}</span>
+        {#if renderOption}
+          {@render renderOption(option)}
+        {:else}
+          <span>{option.label}</span>
+        {/if}
         <span class="theme-select-check" aria-hidden="true">{option.value === value ? "✓" : ""}</span>
       </button>
     {/each}

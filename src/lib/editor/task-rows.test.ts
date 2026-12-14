@@ -182,7 +182,7 @@ it('普通单行待办右键评论，标记菜单保留排序，权限刷新撤�
   const mountComments = () => () => {};
   bind({ mountComments, onCommentsChange });
   contextMenu(view.dom.querySelectorAll('.cm-line[data-task-id]')[1]);
-  expect(menuButton('委托给 Agent')).toBeUndefined();
+  expect(menuButton('委托给')).toBeUndefined();
   menuButton('评论')!.click();
   expect(onCommentsChange).toHaveBeenCalledWith(second.id, true);
   contextMenu(view.dom.querySelectorAll('.fm-task-checkbox')[1]);
@@ -211,7 +211,7 @@ it('键盘进入委托子菜单选择授权 Agent，主动附加上下文并取�
   bind({ agents, onDelegate, defaultAgentId: 'b' });
   view.dispatch({ selection: { anchor: task.to } });
   view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'F10', shiftKey: true }));
-  expect(document.activeElement).toBe(menuButton('委托给 Agent'));
+  expect(document.activeElement).toBe(menuButton('委托给'));
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }));
   expect(document.activeElement).toBe(menuButton('甲'));
   expect(menuButton('附带历史评论')?.getAttribute('aria-checked')).toBe('true');

@@ -8,6 +8,7 @@ import { preferenceKey, readPreferences, type AssignmentPreferences } from './pr
 import type {
   AgentGrant, Assignment, DelegationRequest, DiscussionOptions, Profile, Role, TaskActivity,
 } from './types';
+import Avatar from './Avatar.svelte';
 import InlineDiscussion from './InlineDiscussion.svelte';
 
 export function createDiscussion(options: DiscussionOptions) {
@@ -50,7 +51,13 @@ export class Discussion {
       this.extra = undefined;
       this.version++;
       const { defaultAgentId, reviewer } = this.preferences;
-      const agents = this.agents.filter(agent => agent.id !== reviewer).map(rowAgent);
+      const agents = this.agents.filter(agent => agent.id !== reviewer).map(agent => ({
+        ...rowAgent(agent),
+        mountAvatar(target: HTMLElement) {
+          const avatar = mount(Avatar, { target, props: { profile: agent, small: true } });
+          return () => { void unmount(avatar); };
+        },
+      }));
       return {
         topicId: JSON.stringify([serviceId, profile.id, topic]),
         rows: this.activity.rows, agents,

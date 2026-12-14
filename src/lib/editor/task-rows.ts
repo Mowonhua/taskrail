@@ -7,6 +7,7 @@ export interface TaskRowAgent {
   id: string;
   name: string;
   avatar?: string | null;
+  mountAvatar?: (target: HTMLElement) => () => void;
 }
 
 export interface TaskRowMeta {
