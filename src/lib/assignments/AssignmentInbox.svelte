@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { untrack } from 'svelte';
   import { errorMessage } from '../errors';
   import Avatar from './Avatar.svelte';
@@ -86,7 +87,8 @@
 
 <div class="assignment-panel">
   {#if error}
-    <div role="alert">{error} <button type="button" onclick={() => retry++}>{$t('重试', 'Retry')}</button></div>
+    <Toast message={error} />
+    <button type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
   {/if}
   {#if loaded && !entries.length}
     <div class="assignment-empty">{$t('暂无通知', 'No notifications')}</div>

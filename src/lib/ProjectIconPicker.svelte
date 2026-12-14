@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from './Toast.svelte';
   /**
    * 文件职责：提供项目图标的选择、搜索、分类、自定义输入和恢复默认操作。
    * 定义范围：表情与 Lucide 数据加载、筛选状态、网格键盘焦点和输入校验；持久化由调用方负责。
@@ -271,8 +272,8 @@
     {#if loading}
       <p class="icon-picker-state" role="status">{$t('正在加载…')}</p>
     {:else if activeFailed}
-      <div class="icon-picker-state" role="alert">
-        <span>{$t('图标数据加载失败。')}</span>
+      <div class="icon-picker-state">
+        <Toast message={$t('图标数据加载失败。')} />
         <button type="button" class="icon-picker-retry" onclick={retry}>{$t('重试')}</button>
       </div>
     {:else if visibleItems.length === 0}
@@ -311,6 +312,6 @@
       <button type="button" class="icon-custom-apply" disabled={!custom.trim()} onclick={applyCustom}>{$t('使用此图标')}</button>
     </div>
   {/if}
-  {#if error}<p class="dialog-error" role="alert">{error}</p>{/if}
+  {#if error}<Toast message={error} close={() => error = ''} />{/if}
   {#if current}<button type="button" class="icon-reset" onclick={onReset}>{$t('恢复默认图标')}</button>{/if}
 </div>

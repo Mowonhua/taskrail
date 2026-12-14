@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { errorMessage } from '../errors';
   import ProjectIcon from '../ProjectIcon.svelte';
   import Avatar from './Avatar.svelte';
@@ -45,7 +46,8 @@
 
 <div class="assignment-panel" aria-busy={loading}>
   {#if error}
-    <div role="alert">{error} <button type="button" onclick={() => retry++}>{$t('重试', 'Retry')}</button></div>
+    <Toast message={error} />
+    <button type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
   {/if}
   {#if !groups.length && loading}
     <div class="assignment-empty" role="status">{$t('正在加载…', 'Loading…')}</div>

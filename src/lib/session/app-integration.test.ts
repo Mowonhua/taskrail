@@ -811,7 +811,7 @@ describe('主题图标', () => {
     const input = document.querySelector<HTMLInputElement>('[aria-label="自定义图标"]')!;
     input.value = 'ab'; input.dispatchEvent(new Event('input', { bubbles: true })); await tick();
     button('使用此图标').click(); await tick();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain('请输入一个字符或表情');
+    expect(document.querySelector('.toast')?.textContent).toContain('请输入一个字符或表情');
     expect((await topicStore.read(firstTopic.id)).icon).toBeUndefined();
     input.value = '🦄'; input.dispatchEvent(new Event('input', { bubbles: true })); await tick();
     button('使用此图标').click(); await tick();
@@ -1279,7 +1279,7 @@ describe('App 主题导入与持久化', () => {
   it('内置包重复导入不覆盖已有主题', async () => {
     await start(['# 重复主题\n']); button('设置').click(); await tick();
     await importThemeFile(JSON.stringify(builtInThemes[1]));
-    expect(document.querySelector('.dialog-error')?.textContent).toContain('THEME_DUPLICATE');
+    expect(document.querySelector('.toast')?.textContent).toContain('THEME_DUPLICATE');
     expect(themeControl('主题').value).toBe('paper');
     expect((await files.loadConfig())?.customThemes ?? []).toEqual([]);
   });
@@ -1289,7 +1289,7 @@ describe('App 主题导入与持久化', () => {
     await chooseThemeSetting('主题', 'mono'); await chooseMode('dark');
     await vi.waitFor(async () => expect((await files.loadConfig())?.preferences.themeId).toBe('mono'));
     await importThemeFile(JSON.stringify({ ...customTheme, dark: { canvas: 'url(https://example.com)' } }));
-    expect(document.querySelector('.dialog-error')?.textContent).toContain('THEME_INVALID');
+    expect(document.querySelector('.toast')?.textContent).toContain('THEME_INVALID');
     expect(themeControl('主题').value).toBe('mono');
     expect(document.documentElement.style.getPropertyValue('--canvas')).toBe('#0A0A0A');
     const saved = await files.loadConfig();
@@ -1539,7 +1539,9 @@ describe('App 顶部工具栏窗口控制', () => {
     const saveRecovery = vi.spyOn(BrowserFilePort.prototype, 'saveRecovery').mockRejectedValue(new Error('FILE_PERMISSION: 恢复目录不可写'));
     await insertTask(); await paste('关闭时不能丢失的草稿');
     button('关闭窗口').click();
-    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('FILE_PERMISSION'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('FILE_PERMISSION'));
+    expect(button('重试保存')).toBeDefined();
+    expect(button('另存副本')).toBeDefined();
     expect(desktopBoundary.requestClose).toHaveBeenCalledOnce();
     expect(desktopBoundary.destroy).not.toHaveBeenCalled();
     expect(documentInput().textContent).toContain('关闭时不能丢失的草稿');
@@ -1592,7 +1594,7 @@ describe('App 桌面主题模板下载', () => {
     await vi.waitFor(() => expect(desktopBoundary.save).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(button('下载主题模板').disabled).toBe(false));
     expect(create).not.toHaveBeenCalled();
-    expect(document.querySelector('.dialog-error')).toBeNull();
+    expect(document.querySelector('.toast')).toBeNull();
     expect(document.body.textContent).not.toContain('主题模板已保存');
   });
 
@@ -1601,7 +1603,7 @@ describe('App 桌面主题模板下载', () => {
     desktopBoundary.save.mockResolvedValue(exportPath);
     await start(['# 保存失败\n']); button('设置').click(); await tick();
     await openThemeManager(); button('下载主题模板').click(); await tick();
-    await vi.waitFor(() => expect(document.querySelector('.dialog-error')?.textContent).toContain('FILE_EXISTS'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('FILE_EXISTS'));
     expect((await files.read(exportPath)).text).toBe('原有内容');
     expect(button('下载主题模板').disabled).toBe(false);
     expect(document.body.textContent).not.toContain('主题模板已保存');
@@ -1611,7 +1613,7 @@ describe('App 桌面主题模板下载', () => {
     desktopBoundary.save.mockRejectedValue(new Error('保存对话框不可用'));
     await start(['# 对话框失败\n']); button('设置').click(); await tick();
     await openThemeManager(); button('下载主题模板').click(); await tick();
-    await vi.waitFor(() => expect(document.querySelector('.dialog-error')?.textContent).toContain('保存对话框不可用'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('保存对话框不可用'));
     expect(button('下载主题模板').disabled).toBe(false);
   });
 });
@@ -2243,7 +2245,9 @@ describe('主题操作失败与聚合视图边界', () => {
     expect(document.querySelector('.modal')?.textContent).toContain('将从本机主题库永久删除该主题及其编辑记录');
     button('删除主题').click();
     if (fail) {
-      await vi.waitFor(() => expect(document.querySelector('.modal')?.textContent).toContain('数据库删除失败'));
+      await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('数据库删除失败'));
+      expect(document.querySelector('.modal')?.textContent).toContain('删除「甲主题」主题？');
+      expect(document.querySelector('.modal')?.textContent).not.toContain('数据库删除失败');
       expect((await topicStore.read(firstTopic.id)).text).toBe('甲正文');
     } else {
       await vi.waitFor(async () => expect((await topicStore.list()).some(topic => topic.id === firstTopic.id)).toBe(false));
@@ -3033,7 +3037,7 @@ it('原生设置取消恢复不触发写入，备份等待正文与配置保存�
     expect(desktopBoundary.destroy).not.toHaveBeenCalled();
   } finally { release(); }
   await vi.waitFor(() => expect(button('关闭对话框').disabled).toBe(false));
-  expect(document.querySelector('.settings-backup-status')?.textContent).toBe('已创建备份');
+  expect(document.querySelector('.toast')).toBeNull();
 });
 
 describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量迁入', () => {

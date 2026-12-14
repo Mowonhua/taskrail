@@ -47,7 +47,7 @@
 | S-06 | 并发 | 同文档复制出相同画布 ID 时，只更新打开的源文范围；范围前的编辑不改变提交目标 | src/lib/editor/canvas.test.ts::Markdown 内嵌画布 > 同 ID 的两个块只更新被打开的范围\，块前插入文字后仍命中原块 |
 | S-07 | 异常 | 外部改写、删除、整块替换或切换文档后拒绝旧会话提交；即使正文相同或撤销恢复也不复活旧会话 | src/lib/editor/canvas.test.ts::Markdown 内嵌画布 > 外部改写或删除后拒绝旧提交\，即使撤销回来也不能复活旧会话, src/lib/editor/canvas.test.ts::Markdown 内嵌画布 > 相同正文切换文档仍使会话失效\，旧 close 不干扰新文档, src/lib/editor/canvas.test.ts::Markdown 内嵌画布 > 删除原块后在同处粘贴相同快照\，也不把旧会话移交给新块 |
 | S-08 | 约束 | 归档画布可展开查看，禁止提交编辑 | src/lib/editor/canvas.test.ts::Markdown 内嵌画布 > 列表内插入保留容器\，归档可打开只读会话\，坏格式保持原文 |
-| S-09 | 异常 | 保存队列失败后保留待提交场景并允许重试，不显示已保存 | src/lib/canvas/save-queue.test.ts::画布提交队列 > 附件写入失败不提交正文\，重试保留同一场景, src/lib/canvas/save-queue.test.ts::画布提交队列 > 源块失效时拒绝提交\，不能误报已保存 |
+| S-09 | 异常 | 保存队列失败后通过底部通知显示原因，保留待提交场景并允许重试，不显示已保存 | src/lib/canvas/save-queue.test.ts::画布提交队列 > 附件写入失败不提交正文\，重试保留同一场景, src/lib/canvas/save-queue.test.ts::画布提交队列 > 源块失效时拒绝提交\，不能误报已保存 |
 | S-10 | 约束 | 收起时不加载完整白板引擎；展开后才加载渲染引擎和同源字体，浅深色切换不修改图形颜色 | - |
 | S-11 | 正常 | 导出当前画布为 PNG；导出使用白色背景，最长边不超过 4096 像素，不携带可编辑场景 | - |
 | S-12 | 边界 | 引擎默认字段含 undefined 时，保存队列仍可提交，JSON 省略 undefined 并保留图形 | src/lib/editor/canvas.test.ts::Markdown 内嵌画布 > 保存队列传入引擎的 undefined 默认字段时\，真实会话仍能提交并保留图形 |

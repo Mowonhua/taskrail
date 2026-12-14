@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { untrack } from 'svelte';
   import { errorMessage } from '../errors';
   import { canDelegate } from './assignment';
@@ -99,7 +100,7 @@
         </div>
       </div>
     {/if}
-    {#if error}<div role="alert">{error}</div>{/if}
+    {#if error}<Toast message={error} close={() => error = ''} />{/if}
     <div class="modal-actions">
       <button class="primary" type="submit" disabled={saving || browsing || saved === JSON.stringify(form)}>{$t('保存', 'Save')}</button>
     </div>
@@ -114,7 +115,7 @@
     font-size: 13px;
   }
   label { display: grid; gap: 7px; min-width: 0; }
-  .auto-complete, .directory, .path, [role=alert], .modal-actions { grid-column: 1 / -1; }
+  .auto-complete, .directory, .path, .modal-actions { grid-column: 1 / -1; }
   .auto-complete { display: flex; align-items: center; justify-content: space-between; }
   .settings-switch { position: relative; cursor: pointer; }
   .settings-switch-disabled { cursor: default; }
@@ -136,5 +137,4 @@
     height: 36px;
   }
   .modal-actions { margin-top: 4px; }
-  [role=alert] { color: var(--danger); overflow-wrap: anywhere; }
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   /**
    * 文件职责：在次级设置中展示本机主题快照列表，提供立即备份、按条恢复与二次确认交互。
    * 定义范围：仅原生环境挂载；不直接访问 Tauri 或持久化细节，通过控制器执行写入屏障与重载。
@@ -29,7 +30,6 @@
   let pendingRestore = $state<TopicBackup | null>(null);
   let restoreTrigger: HTMLButtonElement | null = null;
   let error = $state('');
-  let notice = $state('');
   let listGeneration = 0;
   let destroyed = false;
 
@@ -73,7 +73,6 @@
     pendingRestore = null;
     restoreTrigger = null;
     error = '';
-    notice = '';
   }
 
   async function createBackup(): Promise<void> {
@@ -81,7 +80,6 @@
     operating = true;
     creating = true;
     error = '';
-    notice = '';
     const generation = ++listGeneration;
     try {
       const created = await controller.create();
@@ -89,7 +87,6 @@
       backups = [created, ...backups.filter(item => item.id !== created.id)].sort((left, right) => right.createdAt - left.createdAt);
       loaded = true;
       loadFailed = false;
-      notice = $t('已创建备份');
     } catch (cause) {
       if (!destroyed) error = errorMessage(cause);
     } finally {
@@ -105,7 +102,6 @@
     restoreTrigger = trigger;
     pendingRestore = item;
     error = '';
-    notice = '';
     await tick();
     cancelButton?.focus();
   }
@@ -132,7 +128,6 @@
     operating = true;
     restoring = true;
     error = '';
-    notice = '';
     try {
       await controller.restore(target.id);
     } catch (cause) {
@@ -181,8 +176,7 @@
       </div>
     {/if}
 
-    {#if error}<p class="settings-backup-error" role="alert">{error}</p>{/if}
-    {#if notice}<p class="settings-backup-status" role="status">{notice}</p>{/if}
+    {#if error}<Toast message={error} />{/if}
 
     {#if loading && !loaded}
       <p class="settings-backup-empty" role="status">{$t('正在加载…')}</p>

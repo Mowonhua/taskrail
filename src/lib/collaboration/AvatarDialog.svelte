@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { untrack } from 'svelte';
   import {
     categories, initialPreset, presetChoices, presetUrl, serializeAvatarPreset, type AvatarPreset,
@@ -90,7 +91,7 @@
       </div>
     </div>
   </div>
-  {#if error}<p class="tr-collab-error" role="alert">{error}</p>{/if}
+  {#if error}<Toast message={error} close={() => error = ''} />{/if}
   <div class="tr-dialog-actions">
     {#if avatar}
       <button type="button" class="tr-collab-btn tr-collab-btn-text" {disabled}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { getAbortSignal } from 'svelte';
   import { serviceScopeKey } from './connections';
   import { isTauri } from '@tauri-apps/api/core';
@@ -71,7 +72,7 @@
       if (cause.code === 'UNAUTHORIZED') return $t('当前登录已失效，请重新登录目标服务。');
       if (cause.code === 'TOPIC_FORBIDDEN') return $t('当前身份无权修改此主题的共享成员。');
     }
-    return errorMessage(cause);
+    return cause instanceof Error ? cause.message : errorMessage(cause);
   }
 
   $effect(() => {
@@ -198,9 +199,7 @@
   {#if !native}
     <p class="tr-collab-note" role="status">{$t('共享管理仅在原生应用中可用。')}</p>
   {:else if serviceMismatch}
-    <p class="tr-collab-error" role="alert">
-      {$t('当前主题与目标服务不匹配，请先切换到对应服务再管理共享成员。')}
-    </p>
+    <Toast message={$t('当前主题与目标服务不匹配，请先切换到对应服务再管理共享成员。')} />
   {:else if loading}
     <p class="tr-collab-note" role="status">{$t('正在加载…')}</p>
   {:else}
@@ -232,7 +231,7 @@
     {/if}
 
     {#if error}
-      <p class="tr-collab-error" role="alert">{error}</p>
+      <Toast message={error} close={() => error = ''} />
     {/if}
 
     {#if role}

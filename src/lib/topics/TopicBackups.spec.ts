@@ -118,7 +118,7 @@ describe('SettingsPanel 数据备份入口与交互', () => {
     backupButton.click();
     await vi.waitFor(() => expect(root.querySelectorAll('.settings-backup-row').length).toBe(2));
     expect(root.querySelector('.settings-backup-row')!.textContent).toContain('手动');
-    expect(root.querySelector('.settings-backup-status')?.textContent).toContain('已创建备份');
+    expect(root.querySelector('.toast')).toBeNull();
 
     setLocalePreference('en');
     await tick();
@@ -234,7 +234,7 @@ describe('SettingsPanel 数据备份入口与交互', () => {
 
       // 首次确认失败：展示错误、保留确认态、不重载、可重试
       confirmButton().click();
-      await vi.waitFor(() => expect(root.querySelector('.settings-backup-error')?.textContent).toContain('磁盘暂时忙碌'));
+      await vi.waitFor(() => expect(root.querySelector('.toast')?.textContent).toContain('磁盘暂时忙碌'));
       expect(reloaded).toBe(false);
       expect(controller.busy).toBe(false);
       expect(controller.writebackBlocked).toBe(false);

@@ -94,7 +94,6 @@
   let canvasPanel = $state.raw<CanvasPanel>();
   let importFileInput = $state<HTMLInputElement>();
   let bundleBusy = $state(false);
-  const TOAST_DURATION_MS = 3000;
   const windowMaterial = new WindowMaterialController(document.documentElement, (material, theme, keepTransparentOnBlur) =>
     desktop ? invoke<boolean>('set_window_material', { material, theme: theme === 'system' ? null : theme, keepTransparentOnBlur }) : Promise.resolve(false));
 
@@ -226,9 +225,7 @@
   let searchTimer: ReturnType<typeof setTimeout>;
   let configTimer: ReturnType<typeof setTimeout>;
   let configQueue: Promise<void> = Promise.resolve();
-  let toast = $state('');
-  let toastUndo = $state(false);
-  let toastTimer: ReturnType<typeof setTimeout>;
+  let toast = $state<{ message: string; undoable: boolean } | null>(null);
   let fatal = $state('');
   let menuOpen = $state(false);
   /** 右键目标独立于当前编辑会话，避免改名、删除或归档错误的主题。 */
@@ -243,7 +240,6 @@
   let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | 'profile' | 'share' | 'migrate' | 'assignment-settings' | 'inbox' | 'force-end' | null>(null);
   let topicNameInput = $state('');
   const settingsDialog = $derived(dialog === 'settings' || dialog === 'profile' || dialog === 'updates');
-  let dialogError = $state('');
   let systemDark = $state(false);
   let themeImportBusy = $state(false);
   let themeExportBusy = $state(false);
@@ -958,7 +954,7 @@
   $effect(() => {
     if (!configReady) return;
     const update = windowMaterial.update(selectedWindowMaterial, config.preferences.theme, config.preferences.keepTransparentOnBlur ?? false)
-      .catch(error => { toast = $t("窗口材质应用失败：{error}", { error: errorMessage(error) }); });
+      .catch(error => notify($t("窗口材质应用失败：{error}", { error: errorMessage(error) })));
     initialMaterialReady ??= update;
     if (ready) scheduleConfig();
   });
@@ -1000,8 +996,7 @@
   }
 
   function notify(message: string, undoable = false): void {
-    toast = message; toastUndo = undoable; clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toast = ''; }, TOAST_DURATION_MS);
+    toast = { message, undoable };
   }
 
   /**
@@ -1010,7 +1005,7 @@
   async function prepareUpdateInstall(): Promise<boolean> {
     if (backupBusy || backupController?.writebackBlocked) return false;
     updateInstalling = true;
-    toast = ''; toastUndo = false; clearTimeout(toastTimer);
+    toast = null;
     await tick();
     if (canvasPanel && !await canvasPanel.flush()) { updateInstalling = false; return false; }
     captureUI(); clearTimeout(configTimer);
@@ -1021,6 +1016,12 @@
   }
 
   /** 更新偏好与普通配置走同一持久化队列；禁用自动下载不会打断已经开始的校验。 */
+  async function checkUpdates(): Promise<void> {
+    if (!updater) return;
+    await updater.check();
+    if (updateStatus.kind === 'current') notify($t('当前已是最新版本。'));
+  }
+
   function updatePreferences(autoCheck: boolean, autoDownload: boolean): void {
     config.preferences.autoCheckUpdates = autoCheck;
     config.preferences.autoDownloadUpdates = autoDownload;
@@ -1032,7 +1033,7 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file || themeImportBusy) return;
-    themeImportBusy = true; dialogError = '';
+    themeImportBusy = true;
     try {
       if (file.size > 65536) throw new Error($t("THEME_INVALID: 主题文件不能超过 64 KiB。"));
       const theme = parseTheme(await file.text());
@@ -1040,20 +1041,20 @@
       config.customThemes = [...(config.customThemes ?? []), theme];
       config.preferences.themeId = theme.id;
       await persistConfig();
-    } catch (error) { dialogError = errorMessage(error); }
+    } catch (error) { notify(errorMessage(error)); }
     finally { input.value = ''; themeImportBusy = false; }
   }
 
   /** 移除只作用于应用保存的主题副本，并回退到内置主题；原始 JSON 文件不变。 */
   function removeTheme(): void {
     config.customThemes = (config.customThemes ?? []).filter(theme => theme.id !== selectedTheme.id);
-    config.preferences.themeId = 'paper'; dialogError = '';
+    config.preferences.themeId = 'paper';
   }
 
   /** 桌面 WebView 不依赖浏览器下载行为，必须经系统对话框与文件端口保存；取消不写入，失败保留错误反馈。 */
   async function exportThemeTemplate(): Promise<void> {
     if (themeExportBusy) return;
-    themeExportBusy = true; dialogError = '';
+    themeExportBusy = true;
     const template = { ...selectedTheme, id: `custom-${selectedTheme.id}`.slice(0, 64), name: $t("{name}（自制）", { name: selectedTheme.name }).slice(0, 80) };
     try {
       const text = JSON.stringify(template, null, 2);
@@ -1071,7 +1072,7 @@
       document.body.append(anchor);
       try { anchor.click(); }
       finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
-    } catch (error) { dialogError = $t("主题模板保存失败：{error}", { error: errorMessage(error) }); }
+    } catch (error) { notify($t("主题模板保存失败：{error}", { error: errorMessage(error) })); }
     finally { themeExportBusy = false; }
   }
 
@@ -1079,7 +1080,7 @@
     port: new TauriTopicBackupPort(),
     setBusy: busy => { backupBusy = busy; },
     beforeFlush: async () => {
-      toast = ''; toastUndo = false; clearTimeout(toastTimer);
+      toast = null;
       await tick();
     },
     flushCanvas: async () => !canvasPanel || await canvasPanel.flush(),
@@ -1091,7 +1092,7 @@
     },
     flushConfig: () => { clearTimeout(configTimer); return persistConfig(); },
     freezeAndReload: () => {
-      clearTimeout(searchTimer); clearTimeout(configTimer); clearTimeout(toastTimer);
+      clearTimeout(searchTimer); clearTimeout(configTimer);
       ++openGeneration; ++indexGeneration;
       updater?.dispose();
       for (const session of sessions.values()) session.saver.dispose();
@@ -1269,7 +1270,7 @@
     if (compact) sidebar = false;
     if (topicActionBusy && active) return;
     ++openGeneration;
-    menuOpen = false; topicMenu = null; crumbMenu = null; searchOpen = false; toast = ''; fatal = ''; screen = 'project';
+    menuOpen = false; topicMenu = null; crumbMenu = null; searchOpen = false; toast = null; fatal = ''; screen = 'project';
     if (active && !active.saver.isPersisted && !active.saver.hasLocalChanges) {
       await tick();
       editor?.view.focus();
@@ -1386,7 +1387,7 @@
     if (backupBusy || backupController?.writebackBlocked) return;
     const generation = ++openGeneration;
     captureUI();
-    screen = 'project'; fatal = ''; menuOpen = false; toast = '';
+    screen = 'project'; fatal = ''; menuOpen = false; toast = null;
     try {
       const session = await runWithTopicLock(topic.id, async () => {
         if (generation !== openGeneration) return null;
@@ -1522,7 +1523,7 @@
     captureUI();
     discardUntouchedDraft();
     screen = next;
-    query = ''; searchOpen = false; toast = ''; aggregateGroupPrompt = null;
+    query = ''; searchOpen = false; toast = null; aggregateGroupPrompt = null;
     if (next === 'all') void updateIndex();
   }
 
@@ -1681,7 +1682,6 @@
       if (!aggregateGroupPrompt) await updateIndex();
       if (completed) {
         version += 1;
-        notify(group ? $t('整组已完成') : $t('任务已完成'));
       }
     } catch (error) {
       notify(errorMessage(error));
@@ -1857,7 +1857,6 @@
     const library = [...libraries.values()].find(item => item.connectionId === target.id);
     if (target.remote && !library) return;
     topicActionBusy = true;
-    dialogError = '';
     captureUI();
     try {
       const copy = await runWithTopicLock(source.id, async () => {
@@ -1885,7 +1884,7 @@
       scheduleIndex();
       await openTopic(copy);
     } catch (error) {
-      dialogError = errorMessage(error);
+      notify(errorMessage(error));
     } finally {
       topicActionBusy = false;
     }
@@ -1893,7 +1892,7 @@
 
   function openDialog(next: typeof dialog, target?: TopicSummary | null): void {
     if (mobile && next === 'help') return;
-    menuOpen = false; topicMenu = null; dialogError = ''; dialog = next;
+    menuOpen = false; topicMenu = null; dialog = next;
     if (next === 'inbox') {
       const notified = configuredServices.find(item => unread.has(accountFor(item)!.serviceId));
       selectedService = (notified || activeConnection || configuredServices[0])?.id ?? LOCAL_CONNECTION_ID;
@@ -1941,12 +1940,12 @@
     const target = renameTarget;
     const nextName = topicNameInput.trim();
     if (!target || !nextName || topicActionBusy) return;
-    topicActionBusy = true; dialogError = '';
+    topicActionBusy = true;
     try {
       await updateTopicMetadata(target.id, { name: nextName, icon: target.icon ?? null, archived: target.archived });
       dialog = null; renameTarget = null; version += 1; scheduleIndex();
     } catch (error) {
-      dialogError = errorMessage(error);
+      notify(errorMessage(error));
     } finally {
       topicActionBusy = false;
     }
@@ -1961,13 +1960,13 @@
   async function saveTopicIcon(icon: IconReference | null): Promise<void> {
     const target = iconTarget;
     if (!target || topicActionBusy) return;
-    topicActionBusy = true; dialogError = '';
+    topicActionBusy = true;
     try {
       const value = icon ? serializeProjectIcon(icon) : null;
       await updateTopicMetadata(target.id, { name: target.name, icon: value, archived: target.archived });
       iconTarget = null; dialog = null; version += 1;
     } catch (error) {
-      dialogError = errorMessage(error);
+      notify(errorMessage(error));
     } finally {
       topicActionBusy = false;
     }
@@ -1984,7 +1983,7 @@
       const session = sessions.get(topic.id);
       if (session && !await session.saver.flush()) {
         const message = $t("仍有未保存内容，请先处理保存失败或冲突，再归档或删除主题。");
-        if (dialog) dialogError = message; else notify(message);
+        notify(message);
         return;
       }
       if (archive) {
@@ -2035,7 +2034,7 @@
       await persistConfig();
       scheduleIndex();
     } catch (error) {
-      if (dialog) dialogError = errorMessage(error); else notify(errorMessage(error));
+      notify(errorMessage(error));
     } finally { topicActionBusy = false; }
   }
 
@@ -2045,7 +2044,7 @@
 
   async function restoreTopic(topic: TopicSummary): Promise<void> {
     if (!owner(topic.id) || topicActionBusy) return;
-    topicActionBusy = true; dialogError = '';
+    topicActionBusy = true;
     try {
       const updated = await updateTopicMetadata(topic.id, { name: topic.name, icon: topic.icon ?? null, archived: false });
       scheduleIndex();
@@ -2056,7 +2055,7 @@
         await openTopic(updated);
       }
     } catch (error) {
-      dialogError = errorMessage(error);
+      notify(errorMessage(error));
     } finally {
       topicActionBusy = false;
     }
@@ -2086,14 +2085,19 @@
     if (id) document.querySelector<HTMLButtonElement>(`.project-list button[data-topic-id="${id}"]`)?.focus();
   }
 
+  function notifyUnsaved(): void {
+    if (saveStatus?.kind === 'error') {
+      notify($t('保存失败：{error}', { error: saveStatus.message }));
+      return;
+    }
+    notify(configError || $t('仍有正文或配置未保存，请处理保存失败后关闭。'));
+  }
+
   async function save(): Promise<void> {
     if (canvasPanel && !await canvasPanel.flush()) return;
     if (active && (active.saver.isPersisted || active.saver.hasLocalChanges)) {
       captureUI();
-      const session = active;
-      if (await session.saver.flush() && active === session) {
-        notify($t(Number(session.saver.diskSnapshot.revision) < 0 ? '已保存到本机，等待同步' : '已保存'));
-      }
+      await active.saver.flush();
     }
   }
 
@@ -2186,7 +2190,6 @@
   }
 
   async function pickImportFiles(): Promise<void> {
-    dialogError = '';
     if (!native) {
       importFileInput?.click();
       return;
@@ -2214,7 +2217,7 @@
       }
       pendingImportFiles = [...pendingImportFiles, ...added];
     } catch (error) {
-      dialogError = errorMessage(error);
+      notify(errorMessage(error));
     }
   }
 
@@ -2238,7 +2241,7 @@
    */
   async function runBatchImport(): Promise<void> {
     if (importBusy || selectedImportCount === 0) return;
-    importBusy = true; dialogError = '';
+    importBusy = true;
     const importedTopics: TopicDocument[] = [];
     const failedMessages: string[] = [];
     const newlyImportedLegacyKeys = new Set(config.importedLegacyKeys ?? []);
@@ -2306,13 +2309,12 @@
 
       if (failedMessages.length === 0) {
         dialog = null;
-        notify($t('已导入 {count} 个主题', { count: importedTopics.length }));
       } else {
-        dialogError = $t('导入完成（成功 {ok}，失败 {failed}）：{errors}', {
+        notify($t('导入完成（成功 {ok}，失败 {failed}）：{errors}', {
           ok: importedTopics.length,
           failed: failedMessages.length,
           errors: failedMessages.join('；'),
-        });
+        }));
       }
     } finally {
       importBusy = false;
@@ -2337,7 +2339,7 @@
         });
         upsertTopicSummary(summary);
         dialog = null;
-      } catch (error) { dialogError = errorMessage(error); }
+      } catch (error) { notify(errorMessage(error)); }
       finally { topicActionBusy = false; }
       return;
     }
@@ -2347,12 +2349,12 @@
       if (keepLocal) await active.saver.keepLocal(external);
       else await active.saver.acceptExternal(external);
       dialog = null;
-    } catch (error) { dialogError = errorMessage(error); }
+    } catch (error) { notify(errorMessage(error)); }
   }
 
   async function recoverDraft(): Promise<void> {
     if (!recovery || !active || !editor || !writable) return;
-    if (recovery.topic.id !== active.topic.id) { dialogError = $t("请先切换到草稿所属主题再恢复。"); return; }
+    if (recovery.topic.id !== active.topic.id) { notify($t("请先切换到草稿所属主题再恢复。")); return; }
     editor.setText(recovery.text, false, recovery.anchors);
     active.state = editor.state;
     // 恢复操作来自已展示双方全文的对话框，表示采用草稿作为当前编辑内容。
@@ -2587,7 +2589,7 @@
               if (backupController?.writebackBlocked) return;
               await vault?.settled();
               if (saved.every(Boolean) && await persistConfig() && !backupBusy && !backupController?.writebackBlocked) await exit(0);
-              else notify($t('仍有正文或配置未保存，请处理保存失败后关闭。'));
+              else notifyUnsaved();
             })();
           });
           unlistenBack = () => { void back.unregister(); };
@@ -2618,7 +2620,7 @@
               await vault?.settled();
               if (updateInstalling || backupBusy || backupController?.writebackBlocked) return;
               if (saved.every(Boolean) && configured) await getCurrentWindow().destroy();
-              else notify($t("仍有正文或配置未保存，请处理保存失败后关闭。"));
+              else notifyUnsaved();
             } finally { canvasClosing = false; }
           });
         }
@@ -2680,7 +2682,7 @@
       rows?.destroy();
       ++openGeneration; ++indexGeneration;
       disposed = true; unlistenClose(); unlistenBack(); unlistenRestore(); windowMaterial.dispose(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('focus', focus);
-      clearTimeout(searchTimer); clearTimeout(configTimer); clearTimeout(toastTimer);
+      clearTimeout(searchTimer); clearTimeout(configTimer);
       updater?.dispose();
       discardUntouchedDraft();
       for (const session of sessions.values()) { session.saver.dispose(); }
@@ -2808,10 +2810,16 @@
 
     {#if showLegacyBanner}<div class="conflict-banner legacy-banner" role="status">{$t("发现旧版项目或灵感文档，可批量导入为主题（原文件保持不动）。")}<button onclick={() => openDialog('import')}>{$t("导入旧版文档")}</button><button onclick={() => { config.legacyMigrationDismissed = true; scheduleConfig(); }}>{$t("暂不提示")}</button></div>{/if}
     {#if fatal}<div class="error-banner" role="alert">{fatal}</div>{/if}
-    {#if configError}<div class="error-banner" role="alert">{configError}<button onclick={() => persistConfig()}>{$t("重试配置保存")}</button></div>{/if}
+    {#if configError}<div class="error-banner"><button onclick={() => persistConfig()}>{$t("重试配置保存")}</button></div>{/if}
     {#if active?.recoveryWarning}<div class="error-banner" role="alert">{active.recoveryWarning}{$t("。当前显示完好的主题内容。")}</div>{/if}
     {#if conflict || saveStatus?.kind === 'conflict'}<div class="conflict-banner" role="status">{$t("该主题存在更新版本，你的编辑已保留。")}<button onclick={() => openDialog('conflict')}>{$t("比较并处理")}</button></div>{/if}
-    {#if !conflict && saveStatus?.kind === 'error'}<div class="error-banner" role="alert">{$t('保存失败：{error}', { error: saveStatus.message })}<button onclick={save}>{$t("重试保存")}</button><button onclick={() => exportMarkdown()}>{$t("另存副本")}</button></div>{/if}
+    {#if !conflict && saveStatus?.kind === 'error'}
+      <Toast message={$t('保存失败：{error}', { error: saveStatus.message })} />
+      <div class="error-banner">
+        <button onclick={save}>{$t("重试保存")}</button>
+        <button onclick={() => exportMarkdown()}>{$t("另存副本")}</button>
+      </div>
+    {/if}
 
     <div class="editor-region" class:offscreen={screen !== 'project' || !active || !!fatal} bind:this={editorHost}></div>
     {#if screen === 'all'}
@@ -2966,10 +2974,12 @@
 {/if}
 
 {#if toast}
-  <Toast message={toast} close={() => toast = ''} inert={updateInstalling || topicActionBusy || backupBusy}
-    undo={toastUndo ? () => {
-      if (!updateInstalling && !topicActionBusy && !backupBusy) { editor?.undo(); toast = ''; }
-    } : undefined} />
+  {#key toast}
+    <Toast message={toast.message} close={() => toast = null} inert={updateInstalling || topicActionBusy || backupBusy}
+      undo={toast.undoable ? () => {
+        if (!updateInstalling && !topicActionBusy && !backupBusy) { editor?.undo(); toast = null; }
+      } : undefined} />
+  {/key}
 {/if}
 
 {#if dialog}
@@ -3098,7 +3108,7 @@
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
-          backups={backupController} {backupBusy} themeError={dialogError}>
+          backups={backupController} {backupBusy}>
           {#snippet servicePanel(page: 'account' | 'services')}
             <ServicePanel {page} {desktop} {connections} {localProfile} bind:activeConnectionId={selectedService}
               {beforeLeave} onRefresh={refreshService}
@@ -3123,8 +3133,8 @@
           {#snippet updatePanel()}
             <UpdatePanel supported={native} {mobile} currentVersion={packageInfo.version} status={updateStatus}
               autoCheck={config.preferences.autoCheckUpdates ?? true} autoDownload={config.preferences.autoDownloadUpdates ?? true}
-              onCheck={() => { void updater?.check(); }} onDownload={() => { void updater?.download(); }}
-              onInstall={() => { void updater?.install(); }} onRetry={() => { void updater?.retry(); }} onPreferences={updatePreferences}
+              onCheck={checkUpdates} onDownload={() => { void updater?.download(); }}
+              onInstall={() => { void updater?.install(); }} onRetry={() => updateStatus.retry === 'check' ? checkUpdates() : updater?.retry()} onPreferences={updatePreferences}
               onOpenLink={url => void openDocumentLink(url)}/>
           {/snippet}
         </SettingsPanel>
@@ -3150,7 +3160,6 @@
         <div class="compare"><label>{$t("恢复草稿")}<textarea readonly value={recovery?.text}></textarea></label><label>{$t("主题库内容")}<textarea readonly value={recovery?.disk.text}></textarea></label></div>
         <div class="modal-actions"><button onclick={() => exportMarkdown(recovery?.text)}>{$t("另存草稿副本")}</button><button onclick={() => { dialog = null; }}>{$t("暂不恢复")}</button><button class="primary" disabled={!writable} onclick={recoverDraft}>{$t("恢复草稿继续编辑")}</button></div>
       {/if}
-      {#if dialogError && !settingsDialog}<p class="dialog-error" role="alert">{dialogError}</p>{/if}
     </div>
   </div>
 {/if}

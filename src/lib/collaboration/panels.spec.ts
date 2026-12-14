@@ -88,8 +88,9 @@ describe('服务与连接', () => {
     expect(target.textContent).not.toContain(pair.url);
     flushSync(() => target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click());
     expect(target.textContent).toContain(pair.url);
-    target.querySelector<HTMLButtonElement>('.tr-service-address button')!.click();
-    await displayed('已复制');
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-service-address button')!.click());
+    await vi.waitFor(() => expect(button('复制证书').disabled).toBe(false));
+    expect(target.querySelector('.toast')).toBeNull();
     expect(clipboard.writeText).toHaveBeenCalledWith(pair.url);
     click('复制证书');
     await vi.waitFor(() => expect(button('生成配对二维码').disabled).toBe(false));
@@ -97,8 +98,14 @@ describe('服务与连接', () => {
     click('生成配对二维码');
     await displayed('复制配对信息');
     click('复制配对信息');
-    await displayed('已复制');
+    await vi.waitFor(() => expect(button('复制配对信息').disabled).toBe(false));
+    expect(target.querySelector('.toast')).toBeNull();
     expect(clipboard.writeText).toHaveBeenCalledWith(JSON.stringify(pair));
+    vi.mocked(clipboard.writeText).mockRejectedValueOnce(new Error('剪贴板暂不可用'));
+    click('复制配对信息');
+    await vi.waitFor(() => expect(target.querySelector('dialog .toast > span')?.textContent).toBe('剪贴板暂不可用'));
+    flushSync(() => target.querySelector<HTMLButtonElement>('dialog .toast button')!.click());
+    expect(target.querySelector('.toast')).toBeNull();
     expect(target.querySelector('dialog[open] img')).not.toBeNull();
     flushSync(() => target.querySelector<HTMLButtonElement>('dialog [data-settings-back]')!.click());
     click('停用');
@@ -216,7 +223,8 @@ describe('服务与连接', () => {
     expect(chooseFile).toHaveBeenCalledOnce();
     expect(target.querySelector('dialog')).toBeNull();
     click('保存资料');
-    await displayed('资料已更新');
+    await vi.waitFor(() => expect(onProfileUpdated).toHaveBeenCalledOnce());
+    expect(target.querySelector('.toast')).toBeNull();
     expect(onProfileUpdated).toHaveBeenCalledWith({ remote: null, connectionId: 'local', profile: updated });
     expect(requests[0]).toEqual({ action: 'update_profile', params: { name: updated.name, avatar: updated.avatar }, remote: null });
     button('签发邀请码').closest('details')!.querySelector('summary')!.click();
@@ -299,7 +307,7 @@ describe('共享成员', () => {
     const select = target.querySelector<HTMLSelectElement>('select[aria-label]')!;
     select.value = 'editor';
     select.dispatchEvent(new Event('change', { bubbles: true }));
-    await displayed('连接不可用');
+    await vi.waitFor(() => expect(target.querySelector('.toast')?.textContent).toContain('连接不可用'));
     expect(select.value).toBe('commenter');
     replies.set_member = null;
     click('移除');

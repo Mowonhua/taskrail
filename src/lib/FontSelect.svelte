@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from './Toast.svelte';
   /**
    * 文件职责：提供可搜索、可预览的字体族选择菜单。
    * 定义范围：弹层交互、系统字体懒加载与键盘确认契约；不解析字体栈或访问持久化。
@@ -54,7 +55,6 @@
 
   const status = $derived.by<string | null>(() => {
     if (loading) return $t('正在加载系统字体…');
-    if (loadFailed) return $t('无法读取系统字体，可手动输入字体名。');
     if (fonts === null) return null;
     const keyword = query.trim().toLowerCase();
     const matched = fonts.filter((family) => family.toLowerCase().includes(keyword));
@@ -238,7 +238,9 @@
         </button>
       {/each}
     </div>
-    {#if status !== null}
+    {#if loadFailed}
+      <Toast message={$t('无法读取系统字体，可手动输入字体名。')} />
+    {:else if status !== null}
       <p class="font-select-status" role="status">{status}</p>
     {/if}
   </div>

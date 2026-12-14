@@ -10,7 +10,7 @@
 
   let { kind, name, onError, avatar = $bindable(), disabled, busy = $bindable(false) }: {
     kind: AccountKind;
-    onError?: (message: string) => void;
+    onError: (message: string) => void;
     name: string;
     avatar: string | null;
     disabled: boolean;
@@ -19,7 +19,6 @@
 
   let input: HTMLInputElement;
   let choosing = $state(false);
-  let error = $state('');
   let scope: AbortSignal;
 
   $effect(() => {
@@ -31,14 +30,12 @@
     input.value = '';
     if (!file) return;
     busy = true;
-    error = '';
     try {
       const result = await readAvatarImageFile(file);
       if (!scope.aborted) avatar = result;
     } catch (cause) {
       if (scope.aborted) return;
-      if (onError) onError(errorMessage(cause));
-      else error = errorMessage(cause);
+      onError(cause instanceof Error ? cause.message : errorMessage(cause));
     } finally {
       if (!scope.aborted) busy = false;
     }
@@ -48,7 +45,7 @@
 <div class="tr-avatar-editor">
   <div class="tr-avatar-buttons">
     <button type="button" class="tr-avatar-trigger" aria-haspopup="dialog" disabled={disabled || busy}
-      aria-label={$t('更换头像')} title={$t('预设头像')} onclick={() => { choosing = true; error = ''; }}>
+      aria-label={$t('更换头像')} title={$t('预设头像')} onclick={() => { choosing = true; }}>
       <AccountAvatar {name} {avatar} />
     </button>
     <button type="button" class="tr-avatar-camera" disabled={disabled || busy}
@@ -62,6 +59,3 @@
     <AvatarDialog {kind} bind:avatar {disabled} close={() => choosing = false} />
   {/if}
 </div>
-{#if error}
-  <p class="tr-collab-error" role="alert">{error}</p>
-{/if}

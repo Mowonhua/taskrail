@@ -85,12 +85,6 @@
     notice = { message };
   }
 
-  $effect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => notice = null, 3000);
-    return () => clearTimeout(timer);
-  });
-
   function showError(cause: unknown): void {
     const code = topicErrorCode(cause);
     if (code === 'UNAUTHORIZED' || code === 'TOPIC_FORBIDDEN') {
@@ -367,7 +361,9 @@
 
 {#snippet notification()}
   {#if notice}
-    <Toast message={notice.message} close={() => notice = null} />
+    {#key notice}
+      <Toast message={notice.message} close={() => notice = null} />
+    {/key}
   {/if}
 {/snippet}
 

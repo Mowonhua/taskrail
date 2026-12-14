@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   /** 文件职责：承载全页画布及保存屏障，沿用应用主题，不管理图形和磁盘格式。 */
   import { onMount, tick } from 'svelte';
   import { t, locale } from '../i18n';
@@ -131,7 +132,7 @@
       {#if desktop}<WindowControls onerror={onError}/>{/if}
     </div>
   </header>
-  {#if error}<div class="canvas-error" role="alert"><span>{error}</span><button onclick={() => { if (engine) void flush(); else void load(); }}>{$t('重试')}</button></div>{/if}
+  {#if error}<Toast message={error} /><div class="canvas-error"><button onclick={() => { if (engine) void flush(); else void load(); }}>{$t('重试')}</button></div>{/if}
   <div class="canvas-engine-host" bind:this={host}></div>
   {#if loading}<div class="canvas-loading" role="status">{$t('正在打开画布…')}</div>{/if}
 </div>

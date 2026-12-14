@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { errorMessage } from '../errors';
   import type { Discussion } from './discussion.svelte';
   import { language as t, states, timestamp } from './messages';
@@ -36,7 +37,8 @@
 <aside>
   <strong>{$t('委托时间轴', 'Assignment history')}</strong>
   {#if error}
-    <div role="alert">{error} <button type="button" onclick={() => retry++}>{$t('重试', 'Retry')}</button></div>
+    <Toast message={error} />
+    <button type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
   {/if}
   {#each history as item (item.id)}
     <ol>
@@ -76,7 +78,6 @@
   }
   button { padding: 0; color: var(--accent); text-align: left; }
   time { display: block; color: var(--muted); font-size: 12px; }
-  [role=alert] { color: var(--danger); }
   @container (min-width: 580px) {
     aside { border-left: 1px solid var(--divider-color, var(--line)); padding-left: 16px; }
   }

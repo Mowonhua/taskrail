@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { onDestroy, tick, untrack } from 'svelte';
   import { errorMessage } from '../errors';
   import { topicErrorCode } from '../topics/errors';
@@ -224,7 +225,8 @@
         <button type="button" onclick={close} aria-label={$t('收起评论', 'Close comments')}><ProjectIcon icon="lucide:x" /></button>
       </div>
       {#if loadError}
-        <div role="alert">{loadError} <button type="button" onclick={refresh}>{$t('重试', 'Retry')}</button></div>
+        <Toast message={loadError} />
+        <button type="button" onclick={refresh}>{$t('重试', 'Retry')}</button>
       {/if}
       {#if loaded && writable}
         <div class="detail-comment-composer-row">
@@ -236,7 +238,7 @@
           <div role="alert">{$t('原评论已删除，请复制草稿。', 'The comment was deleted. Copy your draft.')}</div>
           {@render inlineForm()}
         {/if}
-        {#if actionError}<div role="alert">{actionError}</div>{/if}
+        {#if actionError}<Toast message={actionError} close={() => actionError = ''} />{/if}
       {/if}
       <ol class="detail-comments-list">
         {#each threads as thread (thread[0].id)}

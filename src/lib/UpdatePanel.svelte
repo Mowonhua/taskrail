@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from './Toast.svelte';
   /**
    * 文件职责：呈现更新进度与用户操作入口。
    * 定义范围：更新状态展示、事件契约与更新说明渲染；网络、安装与保存由应用协调。
@@ -48,7 +49,6 @@
     {#if supported}
       <div class="update-status" role="status" aria-live="polite">
         {#if status.kind === 'checking'}<p>{$t('正在检查更新…')}</p>
-        {:else if status.kind === 'current'}<p>{$t('当前已是最新版本。')}</p>
         {:else if status.kind === 'available'}<p>{$t('发现新版本 {version}', { version: status.version ?? '' })}</p>
         {:else if status.kind === 'downloading'}
           <div class="download-stats">
@@ -65,7 +65,7 @@
           </div>
         {:else if status.kind === 'ready'}<p>{$t('新版本 {version} 已准备好安装。', { version: status.version ?? '' })}</p>
         {:else if status.kind === 'installing'}<p>{$t('正在保存文档并安装更新，请稍候…')}</p>
-        {:else if status.kind === 'error'}<p class="update-error">{$t('更新未完成：{message}', { message: status.message ?? '' })}</p>{/if}
+        {:else if status.kind === 'error'}<Toast message={$t('更新未完成：{message}', { message: status.message ?? '' })} />{/if}
       </div>
     {:else}
       <p class="update-status">{$t('检测与自动更新仅在应用中可用。')}</p>
@@ -137,7 +137,6 @@
   .update-status {margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.65}
   .update-status p {margin:0}
   .update-status:empty {display:none}
-  .update-error { color: var(--danger); }
   .download-stats, .download-metrics {
     display: flex;
     flex-wrap: wrap;

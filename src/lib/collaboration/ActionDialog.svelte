@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Toast from '../Toast.svelte';
   import { onMount, type Snippet } from 'svelte';
   import { dismissOnOutsidePress } from '../dialog';
   import { t } from '../i18n';
@@ -42,7 +43,7 @@
     </button>
   </header>
   {@render children()}
-  {#if error}<p class="tr-collab-error" role="alert">{error}</p>{/if}
+  {#if error}<Toast message={error} />{/if}
   {#if confirm && onConfirm}
     <div class="tr-dialog-actions">
       <button type="button" class="tr-collab-btn" disabled={busy} onclick={close}>{$t('取消')}</button>

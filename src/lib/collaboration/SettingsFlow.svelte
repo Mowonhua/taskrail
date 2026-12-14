@@ -3,10 +3,9 @@
   import { t } from '../i18n';
   import ProjectIcon from '../ProjectIcon.svelte';
 
-  let { title, busy, error, back, home, detail }: {
+  let { title, busy, back, home, detail }: {
     title: string;
     busy: boolean;
-    error?: string;
     back: () => void;
     home: Snippet;
     detail: Snippet;
@@ -64,7 +63,6 @@
       </header>
       <div class="tr-settings-form">
         {@render detail()}
-        {#if error}<p class="tr-collab-error" role="alert">{error}</p>{/if}
       </div>
     </section>
   {/if}

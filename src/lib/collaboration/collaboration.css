@@ -40,25 +40,6 @@
   color: var(--muted);
 }
 
-.tr-collab-error {
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--danger);
-  border-radius: var(--control-radius, 5px);
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--danger);
-  background: var(--surface);
-  overflow-wrap: anywhere;
-}
-
-.tr-collab-status {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--accent);
-}
-
 .tr-collab-list {
   display: flex;
   flex-direction: column;
@@ -672,7 +653,7 @@
     column-gap: 24px;
   }
   .tr-profile-form > .tr-collab-field { grid-area: 1 / 2; }
-  .tr-profile-form > :is(.tr-collab-error, .tr-collab-actions) { grid-column: 1 / -1; }
+  .tr-profile-form > .tr-collab-actions { grid-column: 1 / -1; }
 }
 
 @container (width < 420px) {
@@ -691,7 +672,7 @@
   .tr-auth-certificate input { margin-top: 0; }
 }
 
-:is(.tr-service-panel, .tr-agent-panel) :is(.tr-collab-note, .tr-collab-error, .tr-collab-status, .tr-collab-secret-box)[role] {
+:is(.tr-service-panel, .tr-agent-panel) :is(.tr-collab-note, .tr-collab-secret-box)[role] {
   margin-block: 8px;
 }
 :is(.tr-service-panel, .tr-agent-panel) .tr-collab-details { padding: 0; }

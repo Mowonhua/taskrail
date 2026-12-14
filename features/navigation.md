@@ -29,7 +29,7 @@
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
 | S-01 | 正常 | 主题表情图标以 `emoji:表情` 写入主题元数据并在重启后恢复；从主题菜单编辑其他主题不切换当前正文 | src/lib/session/app-integration.test.ts::主题图标 > 默认显示通用标识\，右键其他主题可选择图标且不切换当前主题 |
-| S-02 | 正常 | 无自定义图标时显示通用文档标识；表情页签可搜索推荐之外的完整 Unicode 数据，中文名称和标签参与匹配；可输入单个自定义字符或恢复默认，多字素输入留在对话框并提示 | src/lib/session/app-integration.test.ts::主题图标 > 搜索可找到推荐之外的表情并写回主题库, src/lib/session/app-integration.test.ts::主题图标 > 可从更多菜单自定义图标、拒绝多字素输入并恢复默认, src/lib/emoji-icons.test.ts::表情数据 > 中文名称和标签可搜索\，结果优先精确名称 |
+| S-02 | 正常 | 无自定义图标时显示通用文档标识；表情页签可搜索推荐之外的完整 Unicode 数据，中文名称和标签参与匹配；可输入单个自定义字符或恢复默认，多字素输入留在对话框并通过底部通知提示 | src/lib/session/app-integration.test.ts::主题图标 > 搜索可找到推荐之外的表情并写回主题库, src/lib/session/app-integration.test.ts::主题图标 > 可从更多菜单自定义图标、拒绝多字素输入并恢复默认, src/lib/emoji-icons.test.ts::表情数据 > 中文名称和标签可搜索\，结果优先精确名称 |
 | S-03 | 正常 | 图标页签提供精选 Lucide 分类，完整集合可按英文名称、别名和中文分类词检索；选中后保存 `lucide:名称`，侧栏渲染跟随主题的线性图标，重启后恢复 | src/lib/session/app-integration.test.ts::主题图标 > 可切换到 Lucide 图标、搜索并持久化\，重启后恢复同一图标, src/lib/lucide-icons.test.ts::Lucide 图标数据 > 英文名称、别名和中文分类词均可搜索, src/lib/lucide-icons.test.ts::Lucide 图标数据 > 精选分类和常用图标全部存在于本地数据 |
 | S-04 | 约束 | 配置与图标边界只接受 `emoji:表情` 或 `lucide:名称`，拒绝裸表情、空值、多字素、非法图标名和非字符串，使配置整体失效；当前数据包的全部图标名都满足该规则 | src/lib/config-validation.test.ts::配置边界 > 项目图标只接受 emoji 和 lucide 前缀\，拒绝裸表情、空值、多字素与非法名称, src/lib/project-icons.test.ts::项目图标引用 > 拒绝裸表情、空值、多个字素、非法图标名和非字符串, src/lib/lucide-icons.test.ts::Lucide 图标数据 > 所有图标名都能写入项目配置 |
 

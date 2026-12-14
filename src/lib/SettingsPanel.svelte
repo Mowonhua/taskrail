@@ -40,14 +40,13 @@
     servicePanel?: Snippet<['account' | 'services']>;
     agentPanel?: Snippet;
     updatePanel?: Snippet;
-    themeError?: string;
     backups?: TopicBackupController;
     backupBusy?: boolean;
   }
 
   let {
     preferences = $bindable(), themes, selectedTheme, material, desktop, configReady,
-    importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove, themeError,
+    importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove,
     startPage, showServices, showAgents, servicePanel, agentPanel, updatePanel, backups, backupBusy = false,
   }: Props = $props();
 
@@ -245,7 +244,6 @@
             {#if canRemoveTheme}<button onclick={onRemove}>{$t('移除主题')}</button>{/if}
           </div>
         </details>
-        {#if themeError}<p class="dialog-error" role="alert">{themeError}</p>{/if}
       {:else if page.id === 'reading'}
         <section class="settings-section" aria-labelledby="settings-reading-heading">
           <h3 id="settings-reading-heading">{$t('正文')}</h3>

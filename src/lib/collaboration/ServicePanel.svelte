@@ -4,6 +4,7 @@
   import QRCode from 'qrcode';
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { clipboard } from '../clipboard';
+  import Toast from '../Toast.svelte';
   import { errorMessage } from '../errors';
   import { locale, t } from '../i18n';
   import SettingsFlow from './SettingsFlow.svelte';
@@ -102,11 +103,9 @@
   let readingAvatar = $state(false);
   const working = $derived(saving || readingAvatar);
   let error = $state('');
-  let status = $state('');
 
   let pairing = $state<{ credential: Credential; url: string; text: string; qr: string } | null>(null);
   let pairingZoom = $state(false);
-  let copiedPairing = $state(false);
 
   let subpage = $state<'connect' | 'profile' | null>(null);
   let signingOut = $state(false);
@@ -125,7 +124,6 @@
   let profileAvatar = $state<string | null>(null);
 
   let issuedInvite = $state<Credential | null>(null);
-  let copiedInvite = $state(false);
   let credentials = $state<CredentialInfo[]>([]);
   let scope = $state.raw<AbortSignal>(AbortSignal.abort());
   let initializing = $state(false);
@@ -154,7 +152,7 @@
     void fetchProfile(null).then(profile => {
       if (!signal.aborted) loadedLocalProfile = profile;
     }).catch(cause => {
-      if (!signal.aborted) error = errorMessage(cause);
+      if (!signal.aborted) error = cause instanceof Error ? cause.message : errorMessage(cause);
     });
   });
 
@@ -166,7 +164,7 @@
     void getTopicServiceInfo().then(info => {
       if (!signal.aborted) serviceInfo = info;
     }).catch(cause => {
-      if (!signal.aborted) error = errorMessage(cause);
+      if (!signal.aborted) error = cause instanceof Error ? cause.message : errorMessage(cause);
     }).finally(() => {
       if (!signal.aborted) initializing = false;
     });
@@ -194,7 +192,7 @@
     revoking = null;
     expandedService = null;
     clearInputs();
-    clearFeedback();
+    error = '';
   });
 
   function clearInputs(): void {
@@ -206,27 +204,22 @@
     serviceCertificate = '';
   }
 
-  function clearFeedback(): void {
-    error = '';
-    status = '';
-  }
-
   async function runTask(action: (signal: AbortSignal) => Promise<void>): Promise<void> {
     if (working || !native) return;
     const signal = scope;
     saving = true;
-    clearFeedback();
+    error = '';
     try {
       await action(signal);
     } catch (cause) {
-      if (!signal.aborted) error = errorMessage(cause);
+      if (!signal.aborted) error = cause instanceof Error ? cause.message : errorMessage(cause);
     } finally {
       if (!signal.aborted) saving = false;
     }
   }
 
   function selectConnection(connection: ServiceConnection): void {
-    clearFeedback();
+    error = '';
     activeConnectionId = connection.id;
     onSelectConnection?.(connection);
   }
@@ -279,11 +272,8 @@
     });
   }
 
-  function copyConnectionInfo(value: string): void {
-    void runTask(async signal => {
-      await clipboard.writeText(value);
-      if (!signal.aborted) status = $t('已复制');
-    });
+  function copyText(value: string): void {
+    void runTask(() => clipboard.writeText(value));
   }
 
   function generatePairingQr(nextUrl?: string): void {
@@ -298,16 +288,6 @@
       const qr = await QRCode.toDataURL(text, QR_OPTIONS);
       if (signal.aborted) return;
       pairing = { credential, url, text, qr };
-      copiedPairing = false;
-    });
-  }
-
-  function copyPairingText(): void {
-    if (!pairing) return;
-    const { text } = pairing;
-    void runTask(async signal => {
-      await clipboard.writeText(text);
-      if (!signal.aborted) copiedPairing = true;
     });
   }
 
@@ -327,7 +307,7 @@
     if (mode === connectMode) return;
     connectMode = mode;
     clearInputs();
-    clearFeedback();
+    error = '';
   }
 
   function handleAuth(event: SubmitEvent): void {
@@ -397,7 +377,6 @@
       }
       onProfileUpdated?.({ connectionId: current.id, remote: current.remote, profile: updated });
       subpage = null;
-      status = $t('资料已更新');
     });
   }
 
@@ -411,7 +390,7 @@
   }
 
   function navigate(next: typeof subpage): void {
-    clearFeedback();
+    error = '';
     clearInputs();
     connectMode = 'login';
     profileName = activeConnection?.profile.name ?? '';
@@ -427,7 +406,7 @@
     signingOut = false;
     revoking = null;
     pairing = null;
-    clearFeedback();
+    error = '';
   }
 
   function handleToggleCredentials(event: Event, invites: boolean): void {
@@ -442,17 +421,7 @@
       const result = await createInvite(current.remote);
       if (signal.aborted) return;
       issuedInvite = result;
-      copiedInvite = false;
       await loadCredentialsForActive(signal);
-    });
-  }
-
-  function copyInviteToken(): void {
-    const token = issuedInvite?.token;
-    if (!token) return;
-    void runTask(async signal => {
-      await clipboard.writeText(token);
-      if (!signal.aborted) copiedInvite = true;
     });
   }
 
@@ -485,7 +454,7 @@
 </script>
 
 <SettingsFlow title={subpage === 'profile' ? $t('编辑资料') : subpage === 'connect' ? connectTitle : ''}
-  busy={working} {error} back={() => navigate(null)} {home} {detail} />
+  busy={working} back={() => navigate(null)} {home} {detail} />
 
 {#snippet home()}
   <section class="settings-section tr-collab-section tr-service-panel" aria-labelledby="tr-collab-service-heading">
@@ -507,12 +476,6 @@
       {:else}
         {@render services()}
       {/if}
-      {#if status}
-        <p class="tr-collab-status" role="status">{status}</p>
-      {/if}
-      {#if error && !subpage && !signingOut && !revoking && !pairing}
-        <p class="tr-collab-error" role="alert">{error}</p>
-      {/if}
     {/if}
   </section>
 {/snippet}
@@ -520,7 +483,7 @@
 {#snippet detail()}
   {#if subpage === 'profile'}
     <form class="tr-profile-form" onsubmit={handleSaveProfile}>
-      <AvatarEditor kind="user" name={profileName || activeConnection?.profile.name || '?'} bind:avatar={profileAvatar}
+      <AvatarEditor kind="user" onError={message => error = message} name={profileName || activeConnection?.profile.name || '?'} bind:avatar={profileAvatar}
         disabled={working} bind:busy={readingAvatar} />
       <label class="tr-collab-field">
         <span>{$t('账户姓名')}</span>
@@ -658,7 +621,7 @@
 {#snippet serviceAddress(url: string)}
   <div class="tr-service-address">
     <code class="tr-collab-secret-code">{url}</code>
-    <button type="button" class="icon-button" disabled={working} onclick={() => copyConnectionInfo(url)}
+    <button type="button" class="icon-button" disabled={working} onclick={() => copyText(url)}
       aria-label={$t('复制地址') + ' ' + url} title={$t('复制地址')}>
       <ProjectIcon icon="lucide:copy" />
     </button>
@@ -701,7 +664,7 @@
             {#if serviceInfo.certificate}
               {@const certificate = serviceInfo.certificate}
               <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working}
-                onclick={() => copyConnectionInfo(certificate)}>{$t('复制证书')}</button>
+                onclick={() => copyText(certificate)}>{$t('复制证书')}</button>
             {/if}
           </div>
         {:else if item.kind === 'remote' && expandedService === item.id}
@@ -710,7 +673,7 @@
             {#if item.remote.certificate}
               {@const certificate = item.remote.certificate}
               <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working}
-                onclick={() => copyConnectionInfo(certificate)}>{$t('复制证书')}</button>
+                onclick={() => copyText(certificate)}>{$t('复制证书')}</button>
             {/if}
             {#if onRefresh}
               <button type="button" class="tr-collab-btn" disabled={working}
@@ -828,7 +791,7 @@
       {@render credentialSection(activeConnection, true)}
       {#if activeConnection.kind === 'remote'}
         <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger tr-sign-out"
-          disabled={working} onclick={() => { clearFeedback(); signingOut = true; }}>{$t('退出登录')}</button>
+          disabled={working} onclick={() => { error = ''; signingOut = true; }}>{$t('退出登录')}</button>
       {/if}
     {/if}
   {/key}
@@ -862,8 +825,8 @@
           <p class="tr-collab-note">{$t('一次性邀请码（24 小时内有效）')}</p>
           <code class="tr-collab-secret-code">{issuedInvite.token}</code>
           <div class="tr-collab-actions">
-            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => copyInviteToken()}>
-              {copiedInvite ? $t('已复制') : $t('复制邀请码')}
+            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => issuedInvite && copyText(issuedInvite.token)}>
+              {$t('复制邀请码')}
             </button>
             <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={() => (issuedInvite = null)}>
               {$t('收起')}
@@ -894,7 +857,7 @@
                   type="button"
                   class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
                   disabled={working}
-                  onclick={() => { clearFeedback(); revoking = item; }}
+                  onclick={() => { error = ''; revoking = item; }}
                 >
                   {$t('撤销凭证')}
                 </button>
@@ -939,8 +902,8 @@
         {/if}
         <div class="tr-collab-actions">
           <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working} onclick={() => generatePairingQr()}>{$t('刷新二维码')}</button>
-          <button type="button" class="tr-collab-btn tr-collab-btn-primary" disabled={working} onclick={copyPairingText}>
-            {copiedPairing ? $t('已复制') : $t('复制配对信息')}
+          <button type="button" class="tr-collab-btn tr-collab-btn-primary" disabled={working} onclick={() => pairing && copyText(pairing.text)}>
+            {$t('复制配对信息')}
           </button>
         </div>
       </div>
@@ -965,4 +928,6 @@
       ? $t('撤销后，此设备将退出登录。')
       : $t('撤销后，{type}（{id}）将立即失效。', { type: credentialPurposeLabel(credential.purpose), id: credential.id.slice(0, 8) })}</p>
   </ActionDialog>
+{:else if error}
+  <Toast message={error} close={() => error = ''} />
 {/if}
