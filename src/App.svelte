@@ -1925,7 +1925,7 @@
       });
     (focusable().find(element => element.matches('[data-autofocus]')) ?? focusable().find(element => element.matches('[role="combobox"], input, select, textarea')) ?? focusable()[0] ?? node).focus();
     const trap = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
+      if (event.key !== 'Tab' || event.target instanceof Element && event.target.closest('dialog[open]')) return;
       const elements = focusable(); const first = elements[0]; const last = elements.at(-1);
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
@@ -2467,6 +2467,7 @@
 
   function keydown(event: KeyboardEvent): void {
     if (canvasSession) return;
+    if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
     if (updateInstalling || topicActionBusy || importBusy || backupBusy) { event.preventDefault(); return; }
     if (event.isComposing || event.target instanceof Element && event.target.closest('.fm-task-comments')) return;
     if (event.key === 'Escape') { closeTopicMenu(); dialog = null; searchOpen = false; closeProjectSearch(); menuOpen = false; crumbMenu = null; aggregateGroupPrompt = null; return; }
@@ -2557,6 +2558,10 @@
           const back = await onBackButtonPress(() => {
             if (backupBusy || backupController?.writebackBlocked) return;
             if (canvasSession) { void canvasPanel?.close(); return; }
+            if (settingsDialog) {
+              const back = document.querySelector<HTMLButtonElement>('.preferences-modal [data-settings-back]');
+              if (back) { back.click(); return; }
+            }
             if (dialog) { if (!topicActionBusy) dialog = null; return; }
             if (searchOpen) { searchOpen = false; return; }
             if (sidebar) { sidebar = false; return; }

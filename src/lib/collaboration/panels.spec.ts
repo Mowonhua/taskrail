@@ -99,6 +99,8 @@ describe('服务与连接', () => {
     click('复制配对信息');
     await displayed('已复制');
     expect(clipboard.writeText).toHaveBeenCalledWith(JSON.stringify(pair));
+    expect(target.querySelector('dialog[open] img')).not.toBeNull();
+    flushSync(() => target.querySelector<HTMLButtonElement>('dialog [data-settings-back]')!.click());
     click('停用');
     await displayed('已停用');
     expect(target.querySelector('.tr-service-address')).toBeNull();
@@ -118,7 +120,7 @@ describe('服务与连接', () => {
     await displayed('one.test');
     expect(invoke).toHaveBeenCalledWith('plugin:taskrail-mobile|prepare');
     expect(onSignedIn.mock.calls[0][0].connection.remote).toEqual(remote);
-    expect(button('配对设备').getAttribute('aria-expanded')).toBe('false');
+    expect(target.querySelector('.tr-subpage')).toBeNull();
     click('配对设备');
     fill('textarea', JSON.stringify({ url: other.url, code: 'second' }));
     replies.pair = { profile: owner, session: { ...session, token: other.token } };
@@ -143,6 +145,11 @@ describe('服务与连接', () => {
     click('切换');
     expect(target.querySelector('.tr-current-account')?.textContent).toContain('two.test');
     click('退出登录');
+    expect(onLogout).not.toHaveBeenCalled();
+    click('取消');
+    expect(target.querySelector('dialog')).toBeNull();
+    click('退出登录');
+    click('确认退出');
     await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
     expect(requests).toEqual([
       { action: 'pair', params: { code: 'once' }, remote: { url: pair.url, certificate: pair.certificate } },
@@ -162,6 +169,7 @@ describe('服务与连接', () => {
     flushSync();
     click('编辑资料');
     fill('input[maxlength="64"]', updated.name);
+    flushSync(() => target.querySelector<HTMLButtonElement>('[aria-label="更换头像"]')!.click());
     fill('input[aria-label="头像"]', '茶');
     click('使用此图标');
     click('保存资料');
@@ -175,6 +183,7 @@ describe('服务与连接', () => {
     await displayed('invite-only');
     replies.credentials = [];
     click('撤销凭证');
+    click('确认撤销');
     await vi.waitFor(() => expect(target.textContent).not.toContain('invite-only'));
     expect(requests.at(-2)).toEqual({ action: 'revoke', params: { id: 'inv' }, remote: null });
   });
@@ -207,6 +216,7 @@ describe('服务与连接', () => {
     sessions.click();
     await displayed('当前设备');
     click('撤销凭证');
+    click('确认撤销');
     await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
     expect(requests.at(-1)).toMatchObject({ action: 'revoke', params: { id: session.id } });
     expect(target.textContent).not.toContain('one.test');
@@ -284,27 +294,35 @@ describe('Agent 管理', () => {
     click('创建 Agent');
     await displayed('轮换登录凭证');
     expect(target.textContent).toContain('session');
-    expect(button('新建 Agent').getAttribute('aria-expanded')).toBe('false');
+    expect(target.querySelector('.tr-subpage')).toBeNull();
     expect(target.querySelector('.tr-agent-choice')?.getAttribute('aria-pressed')).toBe('true');
     button('轮换登录凭证').closest('details')!.querySelector('summary')!.click();
     click('轮换登录凭证');
     await displayed('rotated');
     click('吊销登录凭证');
+    click('确认吊销');
     await displayed('已吊销');
     expect(target.textContent).not.toContain('rotated');
+    click('更改名称或头像');
+    fill('.tr-subpage input[type=text]', '文档助手');
+    replies.update_agent = { ...agent, name: '文档助手' };
+    click('保存资料');
+    await displayed('资料已更新');
+    expect(target.querySelector('.tr-subpage')).toBeNull();
+    expect(target.querySelector('.tr-agent-choice')?.textContent).toContain('文档助手');
     const permissions = button('添加成员').closest('details')!;
     expect(permissions.open).toBe(false);
     permissions.querySelector('summary')!.click();
     click('添加成员');
     fill('input[placeholder="输入用户姓名"]', guest.name);
-    const [use, manage] = target.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+    const [use, manage] = target.querySelectorAll<HTMLInputElement>('dialog[open] input[type=checkbox]');
     use.click();
     manage.click();
     replies.agent_grants = [{ profile: guest, rights: { canManage: true, canUse: false } }];
     click('授予权限');
     await displayed('小林');
     expect(permissions.open).toBe(true);
-    expect(button('添加成员').getAttribute('aria-expanded')).toBe('false');
+    expect(target.querySelector('dialog')).toBeNull();
     expect(requests).toContainEqual({ action: 'set_agent_rights', remote, params: {
       agent: 'a', user: 'v', rights: { canManage: true, canUse: false },
     } });
@@ -340,6 +358,7 @@ describe('Agent 管理', () => {
     click('轮换登录凭证');
     await displayed('secret');
     click('吊销登录凭证');
+    click('确认吊销');
     await displayed('无权执行此操作');
     expect(target.textContent).not.toContain('secret');
     expect(target.textContent).not.toContain('成员授权');

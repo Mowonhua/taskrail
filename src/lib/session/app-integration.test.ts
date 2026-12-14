@@ -2686,7 +2686,7 @@ describe('主界面多服务接线', () => {
     button('设置').click(); await tick();
     button('服务').click(); await tick();
     button('配对设备').click(); await tick();
-    const pair = document.querySelector<HTMLTextAreaElement>('.tr-collab-section textarea')!;
+    const pair = document.querySelector<HTMLTextAreaElement>('.tr-subpage textarea')!;
     pair.value = JSON.stringify({ url, code: 'once' });
     pair.dispatchEvent(new Event('input', { bubbles: true }));
     await tick();
@@ -2717,6 +2717,11 @@ describe('主界面多服务接线', () => {
     expect(document.querySelector('.tr-current-account')?.textContent).toContain(profile.name);
     button('添加账户').click(); await tick();
     expect(document.querySelector('.settings-content input[type=password]')).not.toBeNull();
+    button('返回').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await tick();
+    expect(button('账户').getAttribute('aria-current')).toBe('page');
+    expect(document.querySelector('.tr-subpage')).toBeNull();
+    button('添加账户').click(); await tick();
     expect(document.querySelector('.settings-content')?.textContent).not.toContain('配对设备');
     button('服务').click(); await tick();
     expect(document.querySelector('.settings-content input[type=password]')).toBeNull();

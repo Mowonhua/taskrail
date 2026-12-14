@@ -1,0 +1,45 @@
+<script lang="ts">
+  import { onMount, type Snippet } from 'svelte';
+  import { t } from '../i18n';
+  import ProjectIcon from '../ProjectIcon.svelte';
+
+  let { title, busy, close, children, error = '', confirm, onConfirm }: {
+    title: string;
+    busy: boolean;
+    close: () => void;
+    children: Snippet;
+    error?: string;
+    confirm?: string;
+    onConfirm?: () => void;
+  } = $props();
+
+  let dialog: HTMLDialogElement;
+  onMount(() => {
+    const origin = document.activeElement;
+    if (dialog.showModal) dialog.showModal();
+    else dialog.open = true;
+    dialog.querySelector<HTMLElement>('[data-first-field]')?.focus();
+    return () => {
+      dialog.close?.();
+      if (origin instanceof HTMLElement && origin.isConnected) origin.focus({ preventScroll: true });
+    };
+  });
+</script>
+
+<dialog bind:this={dialog} class="tr-action-dialog" aria-label={title}
+  oncancel={event => { event.preventDefault(); if (!busy) close(); }}>
+  <header class="tr-dialog-heading">
+    <h3>{title}</h3>
+    <button type="button" class="icon-button" data-settings-back aria-label={$t('关闭对话框')} disabled={busy} onclick={close}>
+      <ProjectIcon icon="lucide:x" />
+    </button>
+  </header>
+  {@render children()}
+  {#if error}<p class="tr-collab-error" role="alert">{error}</p>{/if}
+  {#if confirm && onConfirm}
+    <div class="tr-dialog-actions">
+      <button type="button" class="tr-collab-btn" disabled={busy} onclick={close}>{$t('取消')}</button>
+      <button type="button" class="tr-collab-btn tr-collab-btn-danger" disabled={busy} onclick={onConfirm}>{confirm}</button>
+    </div>
+  {/if}
+</dialog>

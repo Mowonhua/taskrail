@@ -6,6 +6,8 @@
   import { clipboard } from '../clipboard';
   import { errorMessage } from '../errors';
   import { locale, t } from '../i18n';
+  import SettingsFlow from './SettingsFlow.svelte';
+  import ActionDialog from './ActionDialog.svelte';
   import AvatarEditor from './AvatarEditor.svelte';
   import { isTopicError } from '../topics/errors';
   import AccountAvatar from './AccountAvatar.svelte';
@@ -105,7 +107,10 @@
   let pairingZoom = $state(false);
   let copiedPairing = $state(false);
 
-  let connecting = $state(false);
+  let subpage = $state<'connect' | 'profile' | null>(null);
+  let signingOut = $state(false);
+  let revoking = $state<CredentialInfo | null>(null);
+  const connectTitle = $derived(page === 'account' ? $t('添加账户') : $t('配对设备'));
   let expandedService = $state<string | null>(null);
   let connectMode = $state<'login' | 'register'>('login');
   let pairInput = $state('');
@@ -122,7 +127,6 @@
   let copiedInvite = $state(false);
   let credentials = $state<CredentialInfo[]>([]);
   let scope = $state.raw<AbortSignal>(AbortSignal.abort());
-  let editingProfile = $state(false);
   let initializing = $state(false);
   const localConnection = $derived(native && loadedLocalProfile
     ? createLocalConnection(loadedLocalProfile, $t('本机内嵌')) : null);
@@ -184,8 +188,9 @@
     pairingZoom = false;
     issuedInvite = null;
     credentials = [];
-    editingProfile = false;
-    connecting = false;
+    subpage = null;
+    signingOut = false;
+    revoking = null;
     expandedService = null;
     clearInputs();
     clearFeedback();
@@ -231,7 +236,7 @@
     if (previous && beforeLeave) await beforeLeave(previous);
     if (signal.aborted) return;
     clearInputs();
-    connecting = false;
+    subpage = null;
     const updated = upsertConnection(connections, next);
     connections = updated;
     activeConnectionId = next.id;
@@ -407,7 +412,7 @@
         onConnectionsChange?.(nextList);
       }
       onProfileUpdated?.({ connectionId: current.id, remote: current.remote, profile: updated });
-      editingProfile = false;
+      subpage = null;
       status = $t('资料已更新');
     });
   }
@@ -421,13 +426,23 @@
     if (issuedInvite && !list.some(item => item.id === issuedInvite?.id)) issuedInvite = null;
   }
 
-  function toggleProfile(): void {
-    if (!activeConnection) return;
-    connecting = false;
+  function navigate(next: typeof subpage): void {
+    clearFeedback();
     clearInputs();
-    profileName = activeConnection.profile.name;
-    profileAvatar = activeConnection.profile.avatar ?? null;
-    editingProfile = !editingProfile;
+    connectMode = 'login';
+    profileName = activeConnection?.profile.name ?? '';
+    profileAvatar = activeConnection?.profile.avatar ?? null;
+    subpage = next;
+  }
+
+  function closeDialog(): void {
+    if (pairingZoom) {
+      pairingZoom = false;
+      return;
+    }
+    signingOut = false;
+    revoking = null;
+    pairing = null;
     clearFeedback();
   }
 
@@ -471,6 +486,7 @@
         removeRemoteConnection(current, 'logout');
         return;
       }
+      revoking = null;
       if (issuedInvite?.id === item.id) issuedInvite = null;
       await loadCredentialsForActive(signal);
     });
@@ -482,181 +498,171 @@
     if (purpose === 'invite') return $t('邀请凭证');
     return purpose;
   }
-
-  function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && pairingZoom) {
-      event.preventDefault();
-      pairingZoom = false;
-    }
-  }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<SettingsFlow title={subpage === 'profile' ? $t('编辑资料') : subpage === 'connect' ? connectTitle : ''}
+  busy={working} {error} back={() => navigate(null)} {home} {detail} />
 
-<section class="settings-section tr-collab-section tr-service-panel" aria-labelledby="tr-collab-service-heading">
-  <header class="tr-collab-heading tr-settings-heading">
-    <h3 id="tr-collab-service-heading" class="tr-collab-section-title">{page === 'account' ? $t('账户') : $t('服务')}</h3>
-    {#if native}
-      <button type="button" class="tr-collab-btn tr-collab-btn-text tr-add-button" aria-expanded={connecting}
-        disabled={working} onclick={() => {
-          connecting = !connecting;
-          editingProfile = false;
-          clearInputs();
-          clearFeedback();
-        }}>
-        <ProjectIcon icon={connecting ? 'lucide:minus' : 'lucide:plus'} />{page === 'account' ? $t('添加账户') : $t('配对设备')}
-      </button>
+{#snippet home()}
+  <section class="settings-section tr-collab-section tr-service-panel" aria-labelledby="tr-collab-service-heading">
+    <header class="tr-collab-heading tr-settings-heading">
+      <h3 id="tr-collab-service-heading" class="tr-collab-section-title">{page === 'account' ? $t('账户') : $t('服务')}</h3>
+      {#if native}
+        <button type="button" class="tr-collab-btn tr-collab-btn-text tr-add-button" disabled={working}
+          onclick={() => navigate('connect')}>
+          <ProjectIcon icon="lucide:plus" />{connectTitle}
+        </button>
+      {/if}
+    </header>
+
+    {#if !native}
+      <p class="tr-collab-note" role="status">{$t('连接与同步服务仅在桌面或移动应用中可用。')}</p>
+    {:else}
+      {#if page === 'account'}
+        {@render account()}
+      {:else}
+        {@render services()}
+      {/if}
+      {#if status}
+        <p class="tr-collab-status" role="status">{status}</p>
+      {/if}
+      {#if error && !subpage && !signingOut && !revoking && !pairing}
+        <p class="tr-collab-error" role="alert">{error}</p>
+      {/if}
     {/if}
-  </header>
+  </section>
+{/snippet}
 
-  {#if !native}
-    <p class="tr-collab-note" role="status">{$t('连接与同步服务仅在桌面或移动应用中可用。')}</p>
+{#snippet detail()}
+  {#if subpage === 'profile'}
+    <form class="tr-collab-details-body" onsubmit={handleSaveProfile}>
+      <AvatarEditor name={profileName || activeConnection?.profile.name || '?'} bind:avatar={profileAvatar}
+        disabled={working} bind:busy={readingAvatar} />
+      <label class="tr-collab-field">
+        <span>{$t('账户姓名')}</span>
+        <input data-first-field type="text" bind:value={profileName} disabled={working} maxlength={64} />
+      </label>
+      <div class="tr-collab-actions">
+        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || !profileName.trim()}>
+          {$t('保存资料')}
+        </button>
+      </div>
+    </form>
   {:else}
-    <div class="tr-settings-form" hidden={!connecting}>
-      <div class="tr-collab-details-body">
-        <p class="tr-collab-note">{$t('连接远端不会自动上传本机主题。')}</p>
-        {#if page === 'account'}
-          <div class="tr-collab-tabs" role="tablist" tabindex="-1" onkeydown={focusConnectionTab} aria-label={$t('添加账户')}>
-            <button
-              type="button"
-              role="tab"
-              class="tr-collab-tab"
-              aria-selected={connectMode === 'login'}
-              tabindex={connectMode === 'login' ? 0 : -1}
-              disabled={working}
-              onclick={() => switchMode('login')}
-            >
-              {$t('登录账号')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="tr-collab-tab"
-              aria-selected={connectMode === 'register'}
-              tabindex={connectMode === 'register' ? 0 : -1}
-              disabled={working}
-              onclick={() => switchMode('register')}
-            >
-              {$t('受邀注册')}
-            </button>
-          </div>
-          <form class="tr-collab-details-body" onsubmit={handleAuth} autocomplete="off">
-            <label class="tr-collab-field">
-              <span>{$t('服务地址')}</span>
-              <input
-                type="url"
-                disabled={working}
-                bind:value={serviceUrl}
-                oninput={() => { authPassword = ''; inviteCodeInput = ''; serviceCertificate = ''; }}
-                placeholder={$t('例如 https://192.168.1.10:8443')}
-                autocomplete="url"
-                autocapitalize="off"
-                spellcheck={false}
-              />
-            </label>
-            <details class="tr-auth-certificate">
-              <summary>{$t('自签名证书（可选）')}</summary>
-              <input
-                type="text"
-                aria-label={$t('自签名证书（可选）')}
-                disabled={working}
-                bind:value={serviceCertificate}
-                oninput={() => { authPassword = ''; inviteCodeInput = ''; }}
-                placeholder={$t('粘贴 Base64 DER 证书')}
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck={false}
-              />
-            </details>
-            {#if connectMode === 'register'}
-              <label class="tr-collab-field">
-                <span>{$t('邀请码')}</span>
-                <input
-                  type="text"
-                  disabled={working}
-                  bind:value={inviteCodeInput}
-                  placeholder={$t('输入服务所有者签发的邀请码')}
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck={false}
-                />
-              </label>
-            {/if}
-            <label class="tr-collab-field">
-              <span>{$t('账户姓名')}</span>
-              <input type="text" bind:value={authName} disabled={working} placeholder={$t('输入姓名')} autocomplete="off" />
-            </label>
-            <label class="tr-collab-field">
-              <span>{$t('密码')}</span>
-              <input
-                type="password"
-                bind:value={authPassword}
-                disabled={working}
-                placeholder={connectMode === 'register' ? $t('至少 12 个字符') : ''}
-                autocomplete="off"
-              />
-            </label>
-            <div class="tr-collab-actions">
-              <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working}>
-                {connectMode === 'register' ? $t('注册并登录') : $t('登录')}
-              </button>
-            </div>
-          </form>
-        {:else}
+    <p class="tr-collab-note">{$t('连接远端不会自动上传本机主题。')}</p>
+    {#if page === 'account'}
+      <div class="tr-collab-tabs" role="tablist" tabindex="-1" onkeydown={focusConnectionTab} aria-label={$t('添加账户')}>
+        <button
+          type="button"
+          role="tab"
+          class="tr-collab-tab"
+          aria-selected={connectMode === 'login'}
+          tabindex={connectMode === 'login' ? 0 : -1}
+          disabled={working}
+          onclick={() => switchMode('login')}
+        >
+          {$t('登录账号')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="tr-collab-tab"
+          aria-selected={connectMode === 'register'}
+          tabindex={connectMode === 'register' ? 0 : -1}
+          disabled={working}
+          onclick={() => switchMode('register')}
+        >
+          {$t('受邀注册')}
+        </button>
+      </div>
+      <form class="tr-collab-details-body" onsubmit={handleAuth} autocomplete="off">
+        <label class="tr-collab-field">
+          <span>{$t('服务地址')}</span>
+          <input
+            type="url" data-first-field
+            disabled={working}
+            bind:value={serviceUrl}
+            oninput={() => { authPassword = ''; inviteCodeInput = ''; serviceCertificate = ''; }}
+            placeholder={$t('例如 https://192.168.1.10:8443')}
+            autocomplete="url"
+            autocapitalize="off"
+            spellcheck={false}
+          />
+        </label>
+        <details class="tr-auth-certificate">
+          <summary>{$t('自签名证书（可选）')}</summary>
+          <input
+            type="text"
+            aria-label={$t('自签名证书（可选）')}
+            disabled={working}
+            bind:value={serviceCertificate}
+            oninput={() => { authPassword = ''; inviteCodeInput = ''; }}
+            placeholder={$t('粘贴 Base64 DER 证书')}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+          />
+        </details>
+        {#if connectMode === 'register'}
           <label class="tr-collab-field">
-            <span>{$t('配对信息')}</span>
-            <textarea
+            <span>{$t('邀请码')}</span>
+            <input
+              type="text"
               disabled={working}
-              bind:value={pairInput}
-              placeholder={$t('粘贴配对信息 JSON')}
+              bind:value={inviteCodeInput}
+              placeholder={$t('输入服务所有者签发的邀请码')}
+              autocomplete="off"
               autocapitalize="off"
               spellcheck={false}
-            ></textarea>
+            />
           </label>
-          <div class="tr-collab-actions">
-            {#if canScan}
-              <button type="button" class="tr-collab-btn tr-scan" disabled={working} onclick={() => handlePair(true)}>
-                <ProjectIcon icon="lucide:scan-line" />{$t('扫描二维码')}
-              </button>
-            {/if}
-            <button
-              type="button"
-              class="tr-collab-btn tr-collab-btn-primary"
-              disabled={working || !pairInput.trim()}
-              onclick={() => handlePair(false)}
-            >
-              {$t('连接')}
-            </button>
-          </div>
         {/if}
-        {#if connecting && error}<p class="tr-collab-error" role="alert">{error}</p>{/if}
-      </div>
-    </div>
-
-    {#if page === 'account'}
-      {@render account()}
+        <label class="tr-collab-field">
+          <span>{$t('账户姓名')}</span>
+          <input type="text" bind:value={authName} disabled={working} placeholder={$t('输入姓名')} autocomplete="off" />
+        </label>
+        <label class="tr-collab-field">
+          <span>{$t('密码')}</span>
+          <input
+            type="password"
+            bind:value={authPassword}
+            disabled={working}
+            placeholder={connectMode === 'register' ? $t('至少 12 个字符') : ''}
+            autocomplete="off"
+          />
+        </label>
+        <div class="tr-collab-actions">
+          <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working}>
+            {connectMode === 'register' ? $t('注册并登录') : $t('登录')}
+          </button>
+        </div>
+      </form>
     {:else}
-      {@render services()}
-    {/if}
-    {#if status}
-      <p class="tr-collab-status" role="status">{status}</p>
-    {/if}
-    {#if error && !connecting}
-      <p class="tr-collab-error" role="alert">{error}</p>
+      {#if canScan}
+        <button type="button" class="tr-collab-btn tr-collab-btn-primary tr-scan" data-first-field disabled={working}
+          onclick={() => handlePair(true)}>
+          <ProjectIcon icon="lucide:scan-line" />{$t('扫描二维码')}
+        </button>
+      {/if}
+      <label class="tr-collab-field">
+        <span>{$t('配对信息')}</span>
+        <textarea
+          disabled={working}
+          bind:value={pairInput}
+          placeholder={$t('粘贴配对信息 JSON')}
+          autocapitalize="off"
+          spellcheck={false}
+        ></textarea>
+      </label>
+      <div class="tr-collab-actions">
+        <button type="button" class="tr-collab-btn" class:tr-collab-btn-primary={!canScan}
+          disabled={working || !pairInput.trim()} onclick={() => handlePair(false)}>
+          {$t('连接')}
+        </button>
+      </div>
     {/if}
   {/if}
-
-  {#if pairingZoom && pairing}
-    <button
-      type="button"
-      class="tr-collab-qr-zoom"
-      aria-label={$t('关闭放大的配对二维码')}
-      onclick={() => (pairingZoom = false)}
-    >
-      <img src={pairing.qr} alt={$t('配对二维码')} />
-    </button>
-  {/if}
-</section>
+{/snippet}
 
 {#snippet serviceAddress(url: string)}
   <div class="tr-service-address">
@@ -784,50 +790,12 @@
       </div>
       <div class="tr-collab-actions">
         <button type="button" class="tr-collab-btn" disabled={working} onclick={() => generatePairingQr()}>
-          {pairing ? $t('刷新二维码') : $t('生成配对二维码')}
+          {$t('生成配对二维码')}
         </button>
       </div>
     </div>
   {/if}
 
-  {#if pairing}
-    <div class="tr-collab-qr-block">
-      <button
-        type="button"
-        class="tr-collab-qr-button"
-        aria-label={$t('放大配对二维码')}
-        title={$t('点击放大')}
-        onclick={() => (pairingZoom = true)}
-      >
-        <img class="tr-collab-qr-img" src={pairing.qr} alt={$t('配对二维码')} />
-      </button>
-      <div class="tr-collab-qr-meta">
-        <p class="tr-collab-note">{$t('有效期至 {time}', { time: formatCredentialExpiry(pairing.credential.expires, $locale) })}</p>
-        {#if activeConnection?.kind === 'local' && lanUrls.length > 1}
-          <label class="tr-collab-field">
-            <span>{$t('配对地址')}</span>
-            <select
-              value={pairing.url}
-              disabled={working}
-              onchange={event => generatePairingQr(event.currentTarget.value)}
-            >
-              {#each lanUrls as endpoint (endpoint)}
-                <option value={endpoint}>{endpoint}</option>
-              {/each}
-            </select>
-          </label>
-        {:else if pairing.url}
-          <p class="tr-collab-note">{pairing.url}</p>
-        {/if}
-        <div class="tr-collab-actions">
-          <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={() => { pairing = null; pairingZoom = false; }}>{$t('收起')}</button>
-          <button type="button" class="tr-collab-btn" disabled={working} onclick={copyPairingText}>
-            {copiedPairing ? $t('已复制') : $t('复制配对信息')}
-          </button>
-        </div>
-      </div>
-    </div>
-  {/if}
 {/snippet}
 
 {#snippet account()}
@@ -841,26 +809,9 @@
             <span>{activeConnection.label}{activeConnection.kind === 'local' ? ' ' + $t('免登录') : ''}</span>
           </div>
         </div>
-        <button type="button" class="tr-collab-btn" disabled={working} aria-expanded={editingProfile}
-          onclick={toggleProfile}>{editingProfile ? $t('取消') : $t('编辑资料')}</button>
+        <button type="button" class="tr-collab-btn" disabled={working}
+          onclick={() => navigate('profile')}>{$t('编辑资料')}</button>
       </div>
-      {#if editingProfile}
-        <div class="tr-settings-form">
-          <form class="tr-collab-details-body" onsubmit={handleSaveProfile}>
-            <AvatarEditor name={profileName || activeConnection.profile.name} bind:avatar={profileAvatar}
-              disabled={working} bind:busy={readingAvatar} />
-            <label class="tr-collab-field">
-              <span>{$t('账户姓名')}</span>
-              <input type="text" bind:value={profileName} disabled={working} maxlength={64} />
-            </label>
-            <div class="tr-collab-actions">
-              <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working}>
-                {$t('保存资料')}
-              </button>
-            </div>
-          </form>
-        </div>
-      {/if}
     {/if}
 
     {#if otherAccounts.length}
@@ -885,9 +836,8 @@
       {@render credentialSection(activeConnection, false)}
       {@render credentialSection(activeConnection, true)}
       {#if activeConnection.kind === 'remote'}
-        {@const current = activeConnection}
         <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger tr-sign-out"
-          disabled={working} onclick={() => handleLogoutConnection(current)}>{$t('退出登录')}</button>
+          disabled={working} onclick={() => { clearFeedback(); signingOut = true; }}>{$t('退出登录')}</button>
       {/if}
     {/if}
   {/key}
@@ -953,7 +903,7 @@
                   type="button"
                   class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
                   disabled={working}
-                  onclick={() => handleRevokeCredential(item)}
+                  onclick={() => { clearFeedback(); revoking = item; }}
                 >
                   {$t('撤销凭证')}
                 </button>
@@ -965,3 +915,63 @@
     </div>
   </details>
 {/snippet}
+
+{#if pairing}
+  <ActionDialog title={$t('配对二维码')} busy={working} {error} close={closeDialog}>
+    <div class="tr-collab-qr-block">
+      <button
+        type="button"
+        class="tr-collab-qr-button"
+        aria-label={$t('放大配对二维码')}
+        title={$t('点击放大')}
+        onclick={() => (pairingZoom = true)}
+      >
+        <img class="tr-collab-qr-img" src={pairing.qr} alt={$t('配对二维码')} />
+      </button>
+      <div class="tr-collab-qr-meta">
+        <p class="tr-collab-note">{$t('有效期至 {time}', { time: formatCredentialExpiry(pairing.credential.expires, $locale) })}</p>
+        {#if activeConnection?.kind === 'local' && lanUrls.length > 1}
+          <label class="tr-collab-field">
+            <span>{$t('配对地址')}</span>
+            <select
+              value={pairing.url}
+              disabled={working}
+              onchange={event => generatePairingQr(event.currentTarget.value)}
+            >
+              {#each lanUrls as endpoint (endpoint)}
+                <option value={endpoint}>{endpoint}</option>
+              {/each}
+            </select>
+          </label>
+        {:else if pairing.url}
+          <p class="tr-collab-note">{pairing.url}</p>
+        {/if}
+        <div class="tr-collab-actions">
+          <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working} onclick={() => generatePairingQr()}>{$t('刷新二维码')}</button>
+          <button type="button" class="tr-collab-btn tr-collab-btn-primary" disabled={working} onclick={copyPairingText}>
+            {copiedPairing ? $t('已复制') : $t('复制配对信息')}
+          </button>
+        </div>
+      </div>
+    </div>
+    {#if pairingZoom}
+      <button type="button" class="tr-collab-qr-zoom" aria-label={$t('关闭放大的配对二维码')} onclick={closeDialog}>
+        <img src={pairing.qr} alt={$t('配对二维码')} />
+      </button>
+    {/if}
+  </ActionDialog>
+{:else if signingOut && activeConnection?.remote}
+  {@const current = activeConnection}
+  <ActionDialog title={$t('退出登录')} busy={working} {error} close={closeDialog}
+    confirm={$t('确认退出')} onConfirm={() => handleLogoutConnection(current)}>
+    <p>{$t('退出后，需要重新登录才能在此设备使用「{service}」的账户「{name}」。', { service: current.label, name: current.profile.name })}</p>
+  </ActionDialog>
+{:else if revoking}
+  {@const credential = revoking}
+  <ActionDialog title={$t('撤销凭证')} busy={working} {error} close={closeDialog}
+    confirm={$t('确认撤销')} onConfirm={() => handleRevokeCredential(credential)}>
+    <p>{activeConnection?.kind === 'remote' && activeConnection.sessionId === credential.id
+      ? $t('撤销后，此设备将退出登录。')
+      : $t('撤销后，{type}（{id}）将立即失效。', { type: credentialPurposeLabel(credential.purpose), id: credential.id.slice(0, 8) })}</p>
+  </ActionDialog>
+{/if}

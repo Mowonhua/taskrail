@@ -18,17 +18,20 @@ try {
         url.search = new URLSearchParams({ theme, mode });
         if (mobile) url.searchParams.set('mobile', '');
         await page.goto(url.href);
-        await dialog.getByText('配对设备', { exact: true }).click();
+        await dialog.getByRole('button', { name: '配对设备', exact: true }).click();
         if (mobile) {
           assert.equal(await dialog.getByText('编辑资料', { exact: true }).count(), 0);
           await dialog.getByRole('button', { name: '扫描二维码' }).click();
           assert.equal(await dialog.getByRole('alert').innerText(), '局域网权限已拒绝，请在系统设置中允许后重试');
+          await dialog.getByRole('button', { name: '返回' }).click();
+          await dialog.locator('.tr-connections .icon-button').first().click();
           assert(await dialog.evaluate(node => {
             const style = getComputedStyle(node);
             const borders = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
             return node.scrollHeight > node.clientHeight && node.offsetWidth - node.clientWidth === borders;
           }), `${theme}/${mode} 手机滚动条不得占据布局宽度`);
         } else {
+          await page.keyboard.press('Escape');
           await dialog.getByRole('button', { name: '生成配对二维码' }).click();
           const code = dialog.getByRole('button', { name: '放大配对二维码', exact: true });
           const image = code.locator('img');
@@ -43,6 +46,8 @@ try {
             assert.equal(await zoom.count(), 0);
             assert(await image.isVisible(), '关闭放大层后配对面板保持打开');
           }
+          await page.keyboard.press('Escape');
+          await dialog.locator('dialog').waitFor({ state: 'detached' });
         }
         assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth && document.documentElement.scrollWidth <= innerWidth),
           `${theme}/${mode} 服务面板不得横向溢出`);

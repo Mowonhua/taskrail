@@ -29,7 +29,7 @@ mount(ServicePanel, {
   target: document.getElementById('app')!,
   props: {
     desktop: !mobile,
-    connections: mobile ? ['studio', 'team', 'notes'].map(name =>
+    connections: mobile ? ['studio', 'team', 'notes', 'mobile', 'work', 'home', 'lab'].map(name =>
       createRemoteConnection({ url: `https://${name}.test`, token: 'preview' }, {
         profile: { id: name, name, avatar: null, kind: 'user' },
         session: { id: name, token: 'preview', purpose: 'session', expires: 1900000000 },
