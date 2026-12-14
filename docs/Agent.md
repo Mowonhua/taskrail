@@ -7,8 +7,8 @@
 ## 身份模型与边界
 
 - **独立个体与宿主分离**：每个 Agent 在目标服务上拥有独立账户（`kind: "agent"`）和独立绑定或会话，与运行它的外部宿主进程分离。不同 Agent 互不共享身份；默认 STDIO 模式下各本机 Bot 单独绑定自己的 `--binding <UUID>`，面向可信本机 Bot 防止误串身份，无需宿主私钥。
-- **使用权与管理权分离**：Agent 授权独立于主题成员身份，按用户分别授予 `canUse`（可在自己具有编辑者或所有者权限的主题中委托该 Agent，或将其设为验收 Agent）和 `canManage`（可查看授权列表、修改名称与头像、调整成员权限、签发/取消/撤销接入绑定，以及轮换或撤销原有会话）。创建者默认同时拥有两项权限，系统强制至少保留一名管理者。
-- **受控注册边界与定向委托**：系统不提供匿名远程自注册，Agent 业务工具也不能创建或管理其他账号。除人类用户在“设置 → Agent”手动创建并签发凭证外，仅允许本机可信 Bot 在桌面程序运行且人类用户于“设置 → 服务”显式开启“允许 Agent 自动注册”后，经本机当前用户专用 IPC 由桌面程序代为调用已有接口完成受控自主注册与配对。系统不设公开接单市场、段位、评分或自动仲裁机制。
+- **使用权与管理权分离**：Agent 授权独立于主题成员身份，按用户分别授予 `canUse`（可在自己具有编辑者或所有者权限的主题中委托该 Agent，或将其设为验收 Agent）和 `canManage`（可查看授权列表、修改名称与头像、调整成员权限、签发/取消/撤销接入绑定、轮换或撤销原有会话，以及在桌面端右键注销 Agent）。创建者默认同时拥有两项权限，系统强制至少保留一名管理者。
+- **受控注册与注销边界**：系统不提供匿名远程自注册，Agent 业务工具也不能创建、管理或注销账号（不新增注销 MCP 工具）。除人类用户在“设置 → Agent”手动创建并签发凭证外，仅允许本机可信 Bot 在桌面程序运行且人类用户于“设置 → 服务”显式开启“允许 Agent 自动注册”后，经本机当前用户专用 IPC 由桌面程序代为调用已有接口完成受控自主注册与配对；已配对的 STDIO 绑定仅可通过命令行 `taskrail-agent unregister --binding <UUID>` 使用自身短会话注销本人。系统不设公开接单市场、段位、评分或自动仲裁机制。
 - **最小范围隔离**：Agent 无法调用 `list_topics`、`read_topic` 或管理类接口。未接取或委托终结时，`assignment` 仅返回摘要与时间轴；只有在当前参与的活跃委托期间，才能读取受托待办组正文、发起时固化的附加上下文与获准可见评论。
 - **工作目录不等于执行权限**：委托中可选配置的 `workDir` 仅对执行 Agent、委托人与主题所有者可见（验收 Agent 不可见）。`workDir` 只是执行上下文提示；在没有用户或宿主额外明确授权的情况下，外部宿主不得把 `workDir` 视作本地文件读写或命令执行权限。
 
@@ -48,7 +48,7 @@
    - 仅支持本机当前用户专用 IPC 触发，不开放匿名远程自注册；Agent 业务工具也不能创建其他账号。
    - 目标为远端服务且注册或配对失败时直接失败，**不会回退**到本机服务或其他账户。
    - 目标服务已存在同名 Agent 时拒绝注册，**不会接管**已有 Agent 身份。
-   - 后续在桌面端切换服务或账户时，**已注册身份不随切换改变**；关闭“允许 Agent 自动注册”仅阻止新的自主注册，**不会撤销**已注册 Agent 的身份或现有绑定。
+   - 后续在桌面端切换服务或账户时，**已注册身份不随切换改变**；关闭“允许 Agent 自动注册”仅阻止新的自主注册，**不会撤销**已注册 Agent 的身份或现有绑定，也不会影响已有已配对绑定执行注销。
    - 注册或自动配对过程中出现失败时，请在桌面端对应服务的“设置 → Agent”页面查看并恢复（例如取消未完成配对、重新签发接入指引或撤销绑定）。
 
 #### 方式二：手动新建与独立 `bindingId` 自动配对（STDIO MCP，保留）
@@ -61,6 +61,31 @@
 
 - 旧有 RPC `create_agent {name, avatar?}` 保持不变，创建 Agent 时直接返回 `{profile, session: {token, id, purpose, expires}}`（64 位十六进制、有效期 30 天、服务端仅存储哈希、明文仅展示一次）。
 - 管理者仍可调用 `rotate_agent_session {agent}` 轮换旧会话令牌并立即使旧会话失效，或调用 `revoke_agent_session {agent}` 撤销服务端全部活跃会话。
+
+#### 注销 Agent、本地清理与防误触区分
+
+- **已配对 STDIO 自主注销（`taskrail-agent unregister`）**：
+  ```powershell
+  taskrail-agent unregister --binding <UUID>
+  # 需要结构化 JSON 输出时附加 --json：
+  taskrail-agent unregister --binding <UUID> --json
+  ```
+  - 仅适用于已配对的 STDIO 绑定，使用该绑定自身的短会话完成注销，**仅能注销本人**；不能指定目标 Agent，也不能通过环境变量、工作区或服务地址选择目标。
+  - **不新增 MCP 工具**：MCP 工具集不提供注销能力，注销只能由命令行或桌面端管理者执行。
+  - 注销成功后永久删除当前 Agent 账号本身，历史委托与评论记录保留；CLI 返回清理指引，由 Bot 或用户**仅移除当前宿主配置中匹配该 `binding` 的 MCP 项**，**CLI 不替宿主修改配置文件**。
+  - 关闭桌面端“允许 Agent 自动注册”不影响已有绑定执行注销。
+- **管理者右键注销（保留）**：持有管理权的用户仍可在桌面端“设置 → Agent”中右键目标 Agent 选择“注销 Agent”并确认注销。
+- **共同拒绝条件与历史保留**：无论是已配对 STDIO 自主注销还是管理者右键注销，只要该 Agent 仍有未结束的执行委托或验收委托，均会拒绝注销；注销成功后历史记录保留。
+- **本地凭证与空闲锁文件清理**：
+  - 桌面界面注销成功后，会尽力主动清理**同机同用户可见且匹配该绑定**的本地凭证文件和空闲锁文件。
+  - 位于其他机器或使用不同配置目录（例如不同 `TASKRAIL_AGENT_CONFIG_DIR`）的绑定文件，会在启动或下次调用刷新明确被服务端拒绝后清理；设备离线时不保证物理清理。
+- **防止误触：区分撤销接入、`disconnect` 与注销**：
+
+| 操作 | 入口 | 影响范围 | 是否删除 Agent 账号 |
+| --- | --- | --- | --- |
+| 撤销接入 | 桌面端“设置 → Agent”接入指引/凭证管理 | 使当前接入绑定、刷新凭证或登录会话失效，后续可重新签发接入指引或凭证 | 否（保留账号与授权） |
+| `disconnect` | 原有 CLI 工作区绑定模式（`taskrail-agent disconnect`） | 仅删除本机工作区与服务源的本地绑定文件，不撤销服务端会话 | 否（保留账号与会话） |
+| 注销 | `taskrail-agent unregister --binding <UUID> [--json]` 或桌面端右键“注销 Agent” | 永久删除该 Agent 账号本身（有未结束执行或验收委托时拒绝，历史记录保留） | **是（不可撤销）** |
 
 ### 凭证安全要求
 
@@ -104,7 +129,7 @@ taskrail-agent mcp --binding <UUID>
   - **Windows**：默认保存在 `%LOCALAPPDATA%\app.taskrail.desktop\agent-connections\stdio\<UUID>.dpapi`（当前用户级 DPAPI 加密）。
   - **非 Windows**：默认保存在原 CLI 存储根目录下的 `stdio/<UUID>.json`（用户私有 `0600`）。两种平台均可用 `TASKRAIL_AGENT_CONFIG_DIR` 覆盖存储根。
   - 30 分钟访问令牌仅驻留内存，刷新凭证 30 天滚动有效，吊销即失效。
-  - 更换设备或本机绑定文件丢失/损坏时，由管理者在设置中撤销旧绑定后重新复制接入指引并配对；刷新凭证滚动期间若因断线未能写回本机，旧刷新凭证可能已失效，同样需要撤销旧绑定并重新配对。
+  - 更换设备或本机绑定文件丢失/损坏时，由管理者在设置中撤销旧绑定后重新复制接入指引并配对；刷新凭证滚动期间若因断线未能写回本机，旧刷新凭证可能已失效，同样需要撤销旧绑定并重新配对。若该 Agent 已在桌面端注销，同机同用户可见的匹配绑定凭证与空闲锁文件会被尽力主动清理；位于其他机器或不同配置目录的绑定文件在启动或下次调用刷新明确被拒绝后清理（离线不保证物理清理）。
 - **MCP 协议版本与响应格式**：
   - MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍需先执行 `initialize` 握手。
   - 业务工具名统一为 `taskrail_<action>`，参数为严格具名 JSON 对象（`additionalProperties: false`）；成功返回 `structuredContent.data`（原始 RPC 数据或 `null`），失败返回 `structuredContent.error`（`{code, message}`）并置 `isError: true`。
@@ -140,9 +165,9 @@ taskrail-agent mcp --binding <UUID>
 - **双重校验**：HTTP 接入层先校验会话确属 Agent，移除 `Authorization` 头后转交 MCP 处理，最终在阻塞线程中通过统一 `Rpc::parse` 与业务事务再次核验会话与委托权限。
 - **工具名与返回形状**：与 STDIO MCP 的业务工具完全一致，复用 14 项 `taskrail_<action>` 工具与 `structuredContent.data` / `structuredContent.error`（`isError: true`）。
 
-### 3. 命令行（`taskrail-agent`，含 `register` 与原有 CLI）
+### 3. 命令行（`taskrail-agent`，含 `register`、`unregister` 与原有 CLI）
 
-除上文介绍的本机自主注册子命令 `taskrail-agent register --name "<名称>" [--json]`（经本机当前用户专用 IPC 与运行中的桌面端交互，无需服务地址、证书、人类令牌或配对码，CLI 不代写宿主配置）外，原有 `taskrail-agent` CLI 提供两种互斥的连接配置方式，继续保持不变：
+除上文介绍的本机自主注册子命令 `taskrail-agent register --name "<名称>" [--json]`（经本机当前用户专用 IPC 与运行中的桌面端交互，无需服务地址、证书、人类令牌或配对码，CLI 不代写宿主配置）以及已配对 STDIO 自主注销子命令 `taskrail-agent unregister --binding <UUID> [--json]`（使用绑定自身短会话永久删除本人，不能指定目标 Agent 或通过环境变量、工作区、URL 选择，返回指引由 Bot 仅移除当前宿主匹配该 `binding` 的 MCP 项，CLI 不替改宿主）外，原有 `taskrail-agent` CLI 提供两种互斥的连接配置方式，继续保持不变：
 
 - **环境变量注入模式**：由宿主成对注入 `TASKRAIL_AGENT_URL` 与 `TASKRAIL_AGENT_TOKEN`；连接局域网自签名 HTTPS 服务时同时注入 `TASKRAIL_AGENT_CERTIFICATE`（base64 DER）。启用 `TASKRAIL_AGENT_TOKEN` 时禁止同时传 `--url` 或调用 `connect` / `disconnect`（返回 `AGENT_CONFIG_ERROR`），防止环境变量令牌误发到其他服务地址。
 - **工作区绑定模式**：通过标准输入管道传入令牌并绑定工作区与服务（拒绝交互式终端输入，最大 255 字节，自动去除末尾换行）：
@@ -155,7 +180,7 @@ taskrail-agent mcp --binding <UUID>
   - 绑定按 `SHA-256(规范化工作区路径 + 0x00 + 服务源)` 隔离。切换服务或切换工作区须分别绑定。
   - 凭证文件默认保存在当前用户的本地应用数据目录 `app.taskrail.desktop/agent-connections/`，也可通过绝对路径 `TASKRAIL_AGENT_CONFIG_DIR` 指定目录；配置目录禁止包含 `..` 且必须位于任何 Git 工作树以外。落盘前即收紧权限（Windows 设置受保护 DACL 仅允许文件所有者与 `SYSTEM` 访问并拒绝重解析点；Unix 限制仅所有者可读写并拒绝符号链接）。
   - 后续命令通过 `--workspace <DIR> --url <URL>` 或环境变量 `TASKRAIL_AGENT_WORKSPACE`、`TASKRAIL_AGENT_URL` 选取绑定，每次调用均校验服务端返回的 Agent ID 与已绑定身份一致（不一致返回 `AGENT_IDENTITY_MISMATCH`）。
-  - `disconnect` 仅删除本机绑定文件并返回 `null`，不撤销服务端会话。
+  - `disconnect` 仅删除本机工作区绑定文件并返回 `null`，不撤销服务端会话，也不删除 Agent 账号（切勿与永久删除自身的 `unregister` 或桌面端“撤销接入”混淆）。
 
 #### 调用形状与示例
 
@@ -181,7 +206,7 @@ taskrail-agent profile
 
 ## 14 项 Agent 操作与调用契约
 
-STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建或管理其他 Agent 账号的能力）；手动 STDIO `--binding <UUID>` 模式配对前同时列出本地 `taskrail_pair`，业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 14 项：
+STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建、管理或注销 Agent 的能力，也不新增注销 MCP 工具）；手动 STDIO `--binding <UUID>` 模式配对前同时列出本地 `taskrail_pair`，业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 14 项：
 
 | CLI / RPC `action` | MCP 工具名 | 参数（`integer ≥ 0` / `string` / `string[]`） | 返回与权限说明 |
 | --- | --- | --- | --- |
