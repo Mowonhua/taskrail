@@ -20,7 +20,7 @@ use std::{
 struct Ticket {
     binding_id: String,
     agent_id: String,
-    desktop_local: bool,
+    service_id: String,
     code: String,
     url: String,
     certificate: Option<String>,
@@ -40,11 +40,7 @@ async fn desktop(request: Value) -> ToolResult {
     Ok(response)
 }
 
-pub(super) async fn owns_binding(origin: &str, binding: &str, agent: &str) -> bool {
-    // 独立服务也可以监听回环地址，只有桌面数据库确认归属后才能切换端口。
-    if !origin.starts_with("http://127.0.0.1:") {
-        return false;
-    }
+pub(super) async fn owns_binding(binding: &str, agent: &str) -> bool {
     matches!(
         desktop(json!({"action":"owns_binding","binding":binding,"agent":agent})).await,
         Ok(Value::Bool(true))
@@ -116,7 +112,7 @@ pub(crate) async fn finish(response: Value, command: &str, directory: &Path) -> 
     let agent = BoundAgent::new(&ticket.binding_id, directory)?;
     let params = json!({"url":ticket.url,"certificate":ticket.certificate,"code":ticket.code});
     let (_, profile) = agent
-        .pair(&params, Some(&ticket.agent_id), ticket.desktop_local)
+        .pair(&params, Some((&ticket.agent_id, &ticket.service_id)))
         .await?;
     let mcp = json!({"command":command,"args":["mcp","--binding",ticket.binding_id]});
     let config =

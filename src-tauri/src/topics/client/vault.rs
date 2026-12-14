@@ -29,6 +29,8 @@ use unix::Vault;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
+    #[serde(default)]
+    agent_services: HashMap<String, String>,
     connections: Vec<ServiceConnection>,
     selected: String,
     enabled: HashSet<String>,
@@ -37,6 +39,7 @@ struct Snapshot {
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
+            agent_services: HashMap::new(),
             connections: Vec::new(),
             selected: crate::topics::LOCAL_ACTOR.to_owned(),
             enabled: HashSet::new(),
@@ -48,6 +51,7 @@ impl Snapshot {
     fn replace_connections(&mut self, connections: Vec<ServiceConnection>) {
         let exists =
             |id: &str| id == crate::topics::LOCAL_ACTOR || connections.iter().any(|c| c.id == id);
+        self.agent_services.retain(|_, scope| exists(scope));
         self.enabled.retain(|id| exists(id));
         if !exists(&self.selected) {
             self.selected = crate::topics::LOCAL_ACTOR.to_owned();
@@ -128,22 +132,40 @@ fn validate(connections: &[ServiceConnection]) -> Result<()> {
     Ok(())
 }
 
+struct PendingSession {
+    fingerprint: [u8; 32],
+    service_id: String,
+}
+
 #[derive(Default)]
-pub(crate) struct PendingSessions(Mutex<HashMap<String, [u8; 32]>>);
+pub(crate) struct PendingSessions(Mutex<HashMap<String, PendingSession>>);
 
 impl PendingSessions {
     // 只为本次远端认证结果保留摘要，避免将任意 IPC 传入的令牌绑定到另一服务。
     pub(super) fn remember(&self, remote: Remote, signed: &Value) -> Result<()> {
-        let SignedIn { profile, session } = decode(signed.clone())?;
+        let SignedIn {
+            service_key,
+            profile,
+            session,
+        } = decode(signed.clone())?;
         if session.info.purpose != "session" || profile.kind != AccountKind::User {
             return Err(invalid());
         }
         let scope = remote.scope(&profile.id)?;
+        let key = service_key.ok_or_else(invalid)?;
+        let uuid = uuid::Uuid::parse_str(&key).map_err(|_| invalid())?;
+        if uuid.is_nil() {
+            return Err(invalid());
+        }
+        let service_id = format!("{:x}", Sha256::digest(uuid.as_bytes()));
         let fingerprint = fingerprint(&session.token, &session.info.id, session.info.expires)?;
-        self.0
-            .lock()
-            .map_err(|_| unavailable())?
-            .insert(scope, fingerprint);
+        self.0.lock().map_err(|_| unavailable())?.insert(
+            scope,
+            PendingSession {
+                fingerprint,
+                service_id,
+            },
+        );
         Ok(())
     }
 }
@@ -167,7 +189,10 @@ impl Vault {
     }
 
     fn persist(&self, snapshot: &Snapshot) -> Result<()> {
-        if snapshot.selected == crate::topics::LOCAL_ACTOR && snapshot.enabled.is_empty() {
+        if snapshot.agent_services.is_empty()
+            && snapshot.selected == crate::topics::LOCAL_ACTOR
+            && snapshot.enabled.is_empty()
+        {
             if snapshot.connections.is_empty() {
                 return self.clear();
             }
@@ -211,13 +236,18 @@ impl Vault {
                 continue;
             }
             let digest = fingerprint(item.token()?, &item.session_id, item.session_expires)?;
-            if issued.get(&item.id) != Some(&digest)
+            let verified = issued.get(&item.id).ok_or_else(invalid)?;
+            if verified.fingerprint != digest
                 || current
                     .iter()
                     .any(|old| old.remote.token == item.remote.token)
             {
                 return Err(invalid());
             }
+            snapshot.agent_services.retain(|_, scope| scope != &item.id);
+            snapshot
+                .agent_services
+                .insert(verified.service_id.clone(), item.id.clone());
             accepted.push(item.id.clone());
         }
         snapshot.replace_connections(next);
@@ -227,6 +257,34 @@ impl Vault {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+tokio::task_local! {
+    pub(crate) static TEST_DATA_ROOT: std::path::PathBuf;
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn agent_services() -> Result<HashMap<String, String>> {
+    let root = dirs::data_local_dir()
+        .ok_or_else(unavailable)?
+        .join("app.taskrail.desktop");
+    #[cfg(test)]
+    let root = TEST_DATA_ROOT.try_with(Clone::clone).unwrap_or(root);
+    let Some(bytes) = Vault::at(root).load()? else {
+        return Ok(HashMap::new());
+    };
+    if bytes.first() == Some(&b'[') {
+        return Ok(HashMap::new());
+    }
+    // 仅反序列化服务索引，不向 Agent 暴露用户会话。
+    #[derive(Deserialize)]
+    struct Index {
+        #[serde(default)]
+        agent_services: HashMap<String, String>,
+    }
+    let index: Index = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    Ok(index.agent_services)
 }
 
 fn check_window(label: &str) -> Result<()> {

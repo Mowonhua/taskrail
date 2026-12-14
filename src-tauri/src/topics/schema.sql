@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(service_owner) WHERE service_owner = 1;
 
+CREATE TABLE IF NOT EXISTS account_service_keys (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    service_key TEXT NOT NULL UNIQUE
+);
+
 CREATE TABLE IF NOT EXISTS account_passwords (
     account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id),
     password_hash TEXT NOT NULL,

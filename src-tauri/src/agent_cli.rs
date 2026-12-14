@@ -1,6 +1,7 @@
 pub(crate) mod binding;
 mod client;
 pub(crate) mod register;
+mod service;
 mod workspace;
 
 use crate::{
@@ -208,8 +209,11 @@ async fn run_command() -> Result<(), ToolError> {
                 let client = RpcClient::new(&url, certificate.as_deref(), token.clone())?;
                 let profile = client.verified_profile(None).await?;
                 connection.save(Binding {
-                    origin: url.origin().ascii_serialization(),
-                    certificate,
+                    service_id: service::Address {
+                        url: url.origin().ascii_serialization(),
+                        certificate,
+                    }
+                    .save_direct()?,
                     agent: profile["id"].as_str().expect("Agent 标识已校验").to_owned(),
                     token,
                 })?;
@@ -221,7 +225,11 @@ async fn run_command() -> Result<(), ToolError> {
             }
             _ => {
                 let binding = connection.load()?;
-                let client = RpcClient::new(&url, binding.certificate.as_deref(), binding.token)?;
+                let address = service::Address::read_direct(&binding.service_id)?;
+                if address.url != url.origin().ascii_serialization() {
+                    return Err(config_error("工作区绑定与指定服务不匹配。"));
+                }
+                let client = RpcClient::new(&url, address.certificate.as_deref(), binding.token)?;
                 let profile = client.verified_profile(Some(&binding.agent)).await?;
                 (client, profile)
             }

@@ -287,8 +287,11 @@ async fn dispatch(
             Some("register" | "login" | "pair")
         ) {
             let endpoint = decode::<Remote>(remote.clone())?;
-            let signed = remote_rpc(remote, request).await?;
+            let mut signed = remote_rpc(remote, request).await?;
             pending.remember(endpoint, &signed)?;
+            if let Some(fields) = signed.as_object_mut() {
+                fields.remove("serviceKey");
+            }
             return Ok(signed);
         }
         return remote_rpc(remote, request).await;

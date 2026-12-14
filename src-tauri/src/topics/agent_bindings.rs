@@ -190,6 +190,7 @@ impl TopicRepository {
             )?;
             Ok(PairedAgent {
                 signed_in: SignedIn {
+                    service_key: None,
                     profile: profile(tx, &agent)?,
                     session: Credential {
                         token,

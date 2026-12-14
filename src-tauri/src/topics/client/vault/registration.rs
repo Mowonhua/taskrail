@@ -31,7 +31,7 @@ impl Snapshot {
         }
     }
 
-    fn target(self) -> Result<Option<Remote>> {
+    fn target(self) -> Result<Option<(String, Remote)>> {
         if !self.enabled.contains(&self.selected) {
             return Err(TopicError::new(
                 "REGISTRATION_DISABLED",
@@ -41,10 +41,18 @@ impl Snapshot {
         if self.selected == LOCAL_ACTOR {
             return Ok(None);
         }
+        let id = self
+            .agent_services
+            .into_iter()
+            .find(|(_, scope)| *scope == self.selected)
+            .map(|(id, _)| id)
+            .ok_or_else(|| {
+                TopicError::new("SERVICE_UNAVAILABLE", "请在当前服务重新登录后注册 Agent。")
+            })?;
         self.connections
             .into_iter()
             .find(|item| item.id == self.selected)
-            .map(|item| Some(item.remote))
+            .map(|item| Some((id, item.remote)))
             .ok_or_else(invalid)
     }
 }
@@ -102,7 +110,7 @@ enum Request {
 
 enum Target {
     Local { store: Arc<LocalStore>, url: String },
-    Remote(Remote),
+    Remote(String, Remote),
 }
 
 impl Target {
@@ -116,7 +124,7 @@ impl Target {
                         .map_err(|_| unavailable())??,
                 )
             }
-            Self::Remote(remote) => {
+            Self::Remote(_, remote) => {
                 remote_rpc(json!(remote), json!(rpc))
                     .await
                     .map_err(|error| {
@@ -164,14 +172,14 @@ impl Target {
                     "已创建 Agent，但未能签发配对码。请在「设置 → Agent」中接入。",
                 )
             })?;
-        let (url, certificate) = match self {
-            Self::Local { url, .. } => (url, None),
-            Self::Remote(remote) => (&remote.url, remote.certificate.as_ref()),
+        let (service_id, url, certificate) = match self {
+            Self::Local { url, .. } => (LOCAL_ACTOR, url, None),
+            Self::Remote(id, remote) => (id.as_str(), &remote.url, remote.certificate.as_ref()),
         };
         Ok(json!({
             "agentId":profile.id, "name":profile.name, "bindingId":ticket["bindingId"],
             "code":ticket["code"], "url":url, "certificate":certificate,
-            "desktopLocal":matches!(self, Self::Local { .. }),
+            "serviceId":service_id,
         }))
     }
 }
@@ -210,7 +218,7 @@ async fn handle(app: AppHandle, input: Value) -> ToolResult {
     .await
     .map_err(|_| unavailable())??;
     let target = match remote {
-        Some(remote) => Target::Remote(remote),
+        Some((id, remote)) => Target::Remote(id, remote),
         None => Target::Local {
             store: app.state::<Result<Arc<LocalStore>>>().inner().clone()?,
             url: local_endpoint(&app).await?,

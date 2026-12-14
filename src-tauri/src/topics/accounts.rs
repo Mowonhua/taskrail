@@ -32,6 +32,8 @@ pub struct Profile {
 
 #[derive(Serialize, Deserialize)]
 pub struct SignedIn {
+    #[serde(rename = "serviceKey", skip_serializing_if = "Option::is_none")]
+    pub(super) service_key: Option<String>,
     pub profile: Profile,
     pub session: Credential,
 }
@@ -316,9 +318,29 @@ fn credential_row(row: &Row<'_>) -> rusqlite::Result<CredentialInfo> {
     })
 }
 
+// 同一数据库中的同一用户迁移地址后沿用此标识。不能用公开的账户 ID 或地址替代。
+fn service_key(tx: &Transaction<'_>, actor: &str) -> Result<String> {
+    tx.execute(
+        "INSERT OR IGNORE INTO account_service_keys(account_id,service_key) VALUES (?1,?2)",
+        params![actor, Uuid::new_v4().to_string()],
+    )?;
+    Ok(tx.query_row(
+        "SELECT service_key FROM account_service_keys WHERE account_id=?1",
+        [actor],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn sign_in(tx: &Transaction<'_>, actor: &str) -> Result<SignedIn> {
+    let profile = profile(tx, actor)?;
+    let service_key = if profile.kind == AccountKind::User {
+        Some(service_key(tx, actor)?)
+    } else {
+        None
+    };
     Ok(SignedIn {
-        profile: profile(tx, actor)?,
+        service_key,
+        profile,
         session: issue(
             tx,
             actor,
@@ -412,6 +434,7 @@ impl TopicRepository {
             let (id, actor) = consume(tx, "pair", code)?;
             // 保留配对记录的标识，签发端可用同一标识撤销已兑换的设备会话。
             Ok(SignedIn {
+                service_key: Some(service_key(tx, &actor)?),
                 profile: profile(tx, &actor)?,
                 session: issue(tx, &actor, "session", SESSION_SECONDS, id)?,
             })

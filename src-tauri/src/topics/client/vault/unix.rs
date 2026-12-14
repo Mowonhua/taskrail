@@ -3,7 +3,7 @@ use crate::{storage, topics::LOCAL_ACTOR};
 use std::{fs, io::ErrorKind, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager};
 
-// 没有原生加密凭据库的桌面平台只在进程内保留远端会话，磁盘上仅记录本机授权。
+// 远端用户会话仅保存在进程内。磁盘仅保留本机授权和 Agent 寻址所需的服务配置。
 static SESSION: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 pub(super) struct Vault(PathBuf);
@@ -11,7 +11,11 @@ pub(super) struct Vault(PathBuf);
 impl Vault {
     pub(super) fn open(app: &AppHandle) -> Result<Self> {
         let root = app.path().app_local_data_dir().map_err(|_| unavailable())?;
-        Ok(Self(root.join("agent-registration.local")))
+        Ok(Self::at(root))
+    }
+
+    pub(super) fn at(root: PathBuf) -> Self {
+        Self(root.join("agent-registration.local"))
     }
 
     pub(super) fn load(&self) -> Result<Option<Vec<u8>>> {
@@ -27,22 +31,34 @@ impl Vault {
                     serde_json::to_vec(&snapshot).map_err(|_| unavailable())?,
                 ))
             }
-            _ => Err(unavailable()),
+            Some(bytes) => {
+                let disk: Snapshot = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+                if !disk.connections.is_empty()
+                    || disk.selected != LOCAL_ACTOR
+                    || disk.enabled.iter().any(|id| id != LOCAL_ACTOR)
+                {
+                    return Err(unavailable());
+                }
+                Ok(Some(bytes))
+            }
         }
     }
 
     pub(super) fn save(&self, bytes: &[u8]) -> Result<()> {
         let mut session = SESSION.lock().map_err(|_| unavailable())?;
-        let local = if bytes.first() == Some(&b'[') {
-            false
-        } else {
+        let mut disk = Snapshot::default();
+        if bytes.first() != Some(&b'[') {
             let snapshot: Snapshot = serde_json::from_slice(bytes).map_err(|_| unavailable())?;
-            snapshot.selected == LOCAL_ACTOR && snapshot.enabled.contains(LOCAL_ACTOR)
-        };
-        if local {
+            if snapshot.selected == LOCAL_ACTOR && snapshot.enabled.contains(LOCAL_ACTOR) {
+                disk.enabled.insert(LOCAL_ACTOR.to_string());
+            }
+            disk.agent_services = snapshot.agent_services;
+        }
+        if !disk.enabled.is_empty() || !disk.agent_services.is_empty() {
             fs::create_dir_all(self.0.parent().ok_or_else(unavailable)?)
                 .map_err(|_| unavailable())?;
-            storage::staged_file(&self.0, b"enabled")
+            let data = serde_json::to_vec(&disk).map_err(|_| unavailable())?;
+            storage::staged_file(&self.0, &data)
                 .map_err(|_| unavailable())?
                 .persist(&self.0)
                 .map_err(|_| unavailable())?;

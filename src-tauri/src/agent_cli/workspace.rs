@@ -10,17 +10,15 @@ use std::{
 use url::Url;
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Binding {
-    pub(super) origin: String,
-    pub(super) certificate: Option<String>,
+    pub(super) service_id: String,
     pub(super) agent: String,
     pub(super) token: String,
 }
 
 pub(super) struct WorkspaceConnection {
     file: PathBuf,
-    origin: String,
 }
 
 impl WorkspaceConnection {
@@ -38,7 +36,7 @@ impl WorkspaceConnection {
         scope.update([0]);
         scope.update(origin.as_bytes());
         let file = store.join(format!("{:x}.json", scope.finalize()));
-        Ok(Self { file, origin })
+        Ok(Self { file })
     }
 
     pub(super) fn load(&self) -> Result<Binding, ToolError> {
@@ -56,7 +54,7 @@ impl WorkspaceConnection {
         let file = fs::File::open(&self.file).map_err(|_| invalid())?;
         let binding: Binding =
             serde_json::from_reader(file.take(64 * 1024)).map_err(|_| invalid())?;
-        if binding.origin != self.origin || binding.agent.is_empty() {
+        if binding.agent.is_empty() {
             return Err(invalid());
         }
         Ok(binding)

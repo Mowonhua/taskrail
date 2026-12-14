@@ -6,6 +6,18 @@ use crate::{
 use std::{path::PathBuf, sync::Mutex};
 use tempfile::tempdir;
 
+fn verify_record(root: &std::path::Path, ticket: &Value) {
+    let id = ticket["bindingId"].as_str().unwrap();
+    let bytes = std::fs::read(root.join(format!("{id}.dpapi"))).unwrap();
+    let bytes = crate::dpapi::dpapi(&bytes, id.as_bytes(), false).unwrap();
+    let record: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record.as_object().unwrap().len(), 4);
+    assert_eq!(record["serviceId"], ticket["serviceId"]);
+    assert_eq!(record["bindingId"], id);
+    assert_eq!(record["agentId"], ticket["agentId"]);
+    assert!(record["refreshToken"].is_string());
+}
+
 #[tokio::test]
 async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
     let dir = tempdir().unwrap();
@@ -48,9 +60,10 @@ async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
     assert_eq!(captured.setting().service_id, alice);
     assert!(!vault.set_registration(bob.clone(), None).unwrap().enabled);
     assert!(vault.set_registration(alice.clone(), Some(true)).is_err());
-    let target = Target::Remote(captured.target().unwrap().unwrap());
+    let (id, remote) = captured.target().unwrap().unwrap();
+    let target = Target::Remote(id, remote);
     let ticket = target.register("Scout".into()).await.unwrap();
-    assert_eq!(ticket["desktopLocal"], false);
+    assert_eq!(ticket["serviceId"].as_str().unwrap().len(), 64);
     assert_eq!(
         target.register("Scout".into()).await.unwrap_err().code,
         "NAME_TAKEN"
@@ -105,6 +118,72 @@ async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
 }
 
 #[tokio::test]
+async fn remote_binding_tracks_authenticated_service_without_desktop() {
+    use crate::{agent_cli::binding::BoundAgent, topics::client::vault::TEST_DATA_ROOT};
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let store = backup::open(root.into(), Arc::new(Mutex::new(()))).unwrap();
+    let vault = Vault::at(root.to_owned());
+    let pending = PendingSessions::default();
+    let invitation = store.repo.local().invite().unwrap();
+    store
+        .repo
+        .register(&invitation.token, "Alice", "test password", None)
+        .unwrap();
+    let connect = |service: &Service| {
+        let url = service.loopback_url().unwrap();
+        let signed = store.repo.login("Alice", "test password").unwrap();
+        let id = json!([url, null, signed.profile.id]).to_string();
+        pending
+            .remember(
+                serde_json::from_value(json!({"url":url})).unwrap(),
+                &json!(signed),
+            )
+            .unwrap();
+        vault.write(&pending, json!([{
+            "id":id, "kind":"remote", "label":"Alice", "profile":signed.profile,
+            "remote":{"url":url,"token":signed.session.token},
+            "sessionId":signed.session.info.id, "sessionExpires":signed.session.info.expires,
+        }])).unwrap();
+        id
+    };
+    let mut first = Service::default();
+    first.start(store.clone(), false).await.unwrap();
+    let scope = connect(&first);
+    vault.set_registration(scope.clone(), None).unwrap();
+    vault.set_registration(scope, Some(true)).unwrap();
+    let (service_id, remote) = vault.snapshot().unwrap().target().unwrap().unwrap();
+    let ticket = Target::Remote(service_id, remote)
+        .register("Scout".into())
+        .await
+        .unwrap();
+    let id = ticket["bindingId"].as_str().unwrap();
+    finish(ticket.clone(), "taskrail-agent", root)
+        .await
+        .unwrap();
+    verify_record(root, &ticket);
+    vault.set_registration("local".into(), None).unwrap();
+
+    TEST_DATA_ROOT.scope(root.to_owned(), async {
+        let agent = BoundAgent::open_at(id, root).await.unwrap();
+        let mut second = Service::default();
+        second.start(store.clone(), false).await.unwrap();
+        drop(first);
+        connect(&second);
+        let profile = json!({"action":"profile","params":{}});
+        assert_eq!(agent.call(profile.clone()).await.unwrap()["id"], ticket["agentId"]);
+        verify_record(root, &ticket);
+        vault.write(&pending, json!([])).unwrap();
+        assert_eq!(agent.call(profile).await.unwrap_err().code, "SERVICE_UNAVAILABLE");
+        assert!(matches!(BoundAgent::open_at(id, root).await, Err(e) if e.code == "SERVICE_UNAVAILABLE"));
+        connect(&second);
+        let resumed = BoundAgent::open_at(id, root).await.unwrap();
+        assert!(resumed.unregister().await.unwrap().1);
+    }).await;
+}
+
+#[tokio::test]
 async fn paired_binding_follows_desktop_restart_and_releases_name() {
     use crate::agent_cli::binding::BoundAgent;
 
@@ -116,18 +195,11 @@ async fn paired_binding_follows_desktop_restart_and_releases_name() {
         store: store.clone(),
         url: first.loopback_url().unwrap(),
     };
-    let mut ticket = original.register("小岚".into()).await.unwrap();
-    ticket["desktopLocal"] = json!(false);
+    let ticket = original.register("小岚".into()).await.unwrap();
     let id = ticket["bindingId"].as_str().unwrap();
-    finish(ticket.clone(), "taskrail-agent", dir.path())
-        .await
-        .unwrap();
-    assert!(!store.repo.owns_agent_binding(id, "other").unwrap());
-
     let mut second = Service::default();
     second.start(store.clone(), false).await.unwrap();
     let current = Arc::new(Mutex::new(second.loopback_url().unwrap()));
-    drop(first);
     let path = PathBuf::from(format!(r"\\.\pipe\taskrail-test-{}", uuid::Uuid::new_v4()));
     let endpoint = path.clone();
     let address = current.clone();
@@ -151,6 +223,17 @@ async fn paired_binding_follows_desktop_restart_and_releases_name() {
     tokio::task::yield_now().await;
     registration_ipc::TEST_ENDPOINT
         .scope(path, async {
+            let pairing = BoundAgent::open_at(id, dir.path()).await.unwrap();
+            pairing
+                .call(json!({
+                    "action":"pair",
+                    "params":{"url":ticket["url"], "code":ticket["code"]}
+                }))
+                .await
+                .unwrap();
+            verify_record(dir.path(), &ticket);
+            assert!(!store.repo.owns_agent_binding(id, "other").unwrap());
+            drop(first);
             let agent = BoundAgent::open_at(id, dir.path()).await.unwrap();
             let mut third = Service::default();
             third.start(store.clone(), false).await.unwrap();
@@ -204,7 +287,7 @@ async fn local_registration_exchanges_a_private_ticket_over_the_user_pipe() {
     tokio::task::yield_now().await;
     let request = json!({"action":"register","name":"小岚"});
     let ticket = registration_ipc::request_at(&path, request).await.unwrap();
-    assert_eq!(ticket["desktopLocal"], true);
+    assert_eq!(ticket["serviceId"], LOCAL_ACTOR);
     let output = finish(
         ticket.clone(),
         "C:\\Taskrail\\taskrail-agent.exe",

@@ -10,9 +10,11 @@ pub(super) struct Vault(pub(super) PathBuf);
 impl Vault {
     pub(super) fn open(app: &AppHandle) -> Result<Self> {
         let root = app.path().app_local_data_dir().map_err(|_| unavailable())?;
-        Ok(Self(
-            root.join("credentials").join("topic-connections.dpapi"),
-        ))
+        Ok(Self::at(root))
+    }
+
+    pub(super) fn at(root: PathBuf) -> Self {
+        Self(root.join("credentials").join("topic-connections.dpapi"))
     }
 
     pub(super) fn load(&self) -> Result<Option<Vec<u8>>> {
