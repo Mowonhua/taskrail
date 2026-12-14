@@ -3170,6 +3170,30 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     expect(docs.find(doc => doc.text.includes('包中任务'))?.anchors).toHaveLength(1);
   });
 
+  it('删除旧版项目和灵感来源后保留原文件并同步选择与启动提示', async () => {
+    await files.create('旧项目.md', '项目原文');
+    await files.create('灵感.md', '灵感原文');
+    await files.saveConfig({
+      projects: [{ id: 'old', name: '旧项目', path: '旧项目.md' }],
+      inspiration: { path: '灵感.md' },
+      activeProjectId: 'old', excludedProjectIds: ['old'], preferences: { ...defaultPreferences }, projectViews: {},
+    });
+    await remount();
+    button('导入旧版文档').click(); await tick();
+    button('删除旧版来源 旧项目').click(); await tick();
+    expect(button('导入所选（1）').disabled).toBe(false);
+    expect(button('取消全选')).toBeDefined();
+    button('删除旧版来源 灵感').click(); await tick();
+    expect(button('导入所选（0）').disabled).toBe(true);
+    expect(document.querySelector('.modal')?.textContent).not.toContain('旧版来源');
+    await vi.waitFor(async () => expect((await files.loadConfig())?.inspiration).toBeUndefined());
+    expect(await files.loadConfig()).toMatchObject({ projects: [], activeProjectId: null, excludedProjectIds: [] });
+    await remount();
+    expect(document.querySelector('.legacy-banner')).toBeNull();
+    expect((await files.read('旧项目.md')).text).toBe('项目原文');
+    expect((await files.read('灵感.md')).text).toBe('灵感原文');
+  });
+
   it('旧版横幅和默认勾选跳过缺失文件，恢复后重新提示', async () => {
     const archivedPath = '旧目录/已归档.md';
     const inspirationPath = '旧目录/灵感.md';
@@ -3193,7 +3217,7 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     expect(document.querySelector('.legacy-banner')).toBeNull();
     button('更多操作').click(); await tick();
     button('导入文档').click(); await tick();
-    expect(selections()).toEqual([false, false]);
+    expect(selections()).toEqual([false]);
 
     await files.create(archivedPath, '已恢复');
     let finishCheck!: (missing: boolean) => void;
@@ -3203,15 +3227,21 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     expect(document.querySelector('.legacy-banner')).toBeNull();
     button('更多操作').click(); await tick();
     button('导入文档').click(); await tick();
-    expect(selections()).toEqual([false, false]);
-    document.querySelectorAll<HTMLInputElement>('.import-item input')[1].click(); await tick();
+    expect(selections()).toEqual([false]);
+    button('全选').click(); await tick();
     finishCheck(false);
     await vi.waitFor(() => expect(document.querySelector('.legacy-banner')).not.toBeNull());
-    expect(selections()).toEqual([false, true]);
+    expect(selections()).toEqual([true]);
 
     await remount();
     button('导入旧版文档').click(); await tick();
-    expect(selections()).toEqual([true, false]);
+    expect(selections()).toEqual([true]);
+    button('导入所选（1）').click();
+    await vi.waitFor(() => expect(document.querySelector('.import-section')).toBeNull());
+    button('更多操作').click(); await tick();
+    button('导入文档').click(); await tick();
+    expect(document.querySelector('.modal')?.textContent).not.toContain('旧版来源');
+    expect(button('选择 Markdown 或 ZIP 文件')).toBeDefined();
   });
 
   it('升级首次打开保留旧版配置与用户主题偏好，支持新旧来源批量导入并托管画布附件且不改写原文件', async () => {

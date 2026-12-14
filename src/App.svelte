@@ -47,6 +47,7 @@
   import { recoveryDraftDiffers, SaveCoordinator, type PersistedSnapshot } from './lib/session/save-coordinator';
   import {
     collectLegacySources,
+    type LegacyImportSource,
     createStandaloneTopicState,
     exportTopicZip,
     importMarkdownTopic,
@@ -270,15 +271,14 @@
   const excludedProjectIds = $derived(new Set(config.excludedProjectIds ?? []));
   const aggregatedTopics = $derived(availableTopics.filter(topic => !excludedProjectIds.has(topic.id)));
   const visibleTopics = $derived(availableTopics.filter(topic => topic.name.toLocaleLowerCase().includes(projectFilter.toLocaleLowerCase())));
-  const legacySources = $derived(collectLegacySources(config, $t('灵感')));
-  const unimportedLegacySources = $derived(legacySources.filter(source => !source.imported));
+  const unimportedLegacySources = $derived(collectLegacySources(config, $t('灵感')).filter(source => !source.imported));
   const availableLegacySources = $derived.by(() => {
     const missing = missingLegacyKeys;
     return missing ? unimportedLegacySources.filter(source => !missing.has(source.key)) : [];
   });
   const showLegacyBanner = $derived(booted && !fatal && !config.legacyMigrationDismissed && availableLegacySources.length > 0);
   const selectedImportCount = $derived(
-    selectedLegacyKeys.filter(key => legacySources.some(source => source.key === key)).length
+    selectedLegacyKeys.filter(key => unimportedLegacySources.some(source => source.key === key)).length
     + pendingImportFiles.filter(file => file.checked).length,
   );
   const activeTopic = $derived.by(() => { void version; return active?.topic ?? null; });
@@ -2162,9 +2162,25 @@
     else selectedLegacyKeys = [...selectedLegacyKeys, key];
   }
 
+  function removeLegacySource(source: LegacyImportSource): void {
+    if (source.kind === 'inspiration') {
+      delete config.inspiration;
+    } else {
+      const id = source.legacyId;
+      config.projects = config.projects.filter(project => project.id !== id);
+      if (config.activeProjectId === id) config.activeProjectId = null;
+      if (!topicSummaries.some(topic => topic.id === id)) {
+        delete config.projectViews[id];
+        config.excludedProjectIds = config.excludedProjectIds?.filter(item => item !== id);
+      }
+    }
+    selectedLegacyKeys = selectedLegacyKeys.filter(key => key !== source.key);
+    void persistConfig();
+  }
+
   function toggleAllLegacy(): void {
-    if (selectedLegacyKeys.length === legacySources.length) selectedLegacyKeys = [];
-    else selectedLegacyKeys = legacySources.map(source => source.key);
+    if (selectedLegacyKeys.length === unimportedLegacySources.length) selectedLegacyKeys = [];
+    else selectedLegacyKeys = unimportedLegacySources.map(source => source.key);
   }
 
   async function pickImportFiles(): Promise<void> {
@@ -2229,7 +2245,7 @@
     const destination = { topics, canvasAssets, topicsDir, assetsFor: native ? assetsFor : undefined };
 
     try {
-      for (const source of legacySources) {
+      for (const source of unimportedLegacySources) {
         if (!selectedLegacyKeys.includes(source.key)) continue;
         try {
           const doc = await importMarkdownTopic({
@@ -2956,25 +2972,25 @@
       <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || topicActionBusy || importBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'import'}
         <h2 id="dialog-title">{$t("导入文档")}</h2>
-        {#if legacySources.length > 0}
+        {#if unimportedLegacySources.length > 0}
           <section class="import-section">
             <div class="import-section-head">
               <h3>{$t("旧版来源")}</h3>
-              <button type="button" disabled={importBusy} onclick={toggleAllLegacy}>{$t(selectedLegacyKeys.length === legacySources.length ? "取消全选" : "全选")}</button>
+              <button type="button" disabled={importBusy} onclick={toggleAllLegacy}>{$t(selectedLegacyKeys.length === unimportedLegacySources.length ? "取消全选" : "全选")}</button>
             </div>
             <div class="import-list">
-              {#each legacySources as source (source.key)}
-                <label class="import-item">
-                  <input type="checkbox" disabled={importBusy} checked={selectedLegacyKeys.includes(source.key)} onchange={() => toggleLegacySelection(source.key)}/>
-                  <span class="import-item-body">
+              {#each unimportedLegacySources as source, index (source.key)}
+                <div class="import-item">
+                  <input id="legacy-source-{index}" type="checkbox" disabled={importBusy} checked={selectedLegacyKeys.includes(source.key)} onchange={() => toggleLegacySelection(source.key)}/>
+                  <label class="import-item-body" for="legacy-source-{index}">
                     <span class="import-item-head">
                       <strong>{source.name}</strong>
                       {#if source.archived}<span class="import-item-tag">{$t("已归档")}</span>{/if}
-                      {#if source.imported}<span class="import-item-tag">{$t("已导入")}</span>{/if}
                     </span>
                     <span class="import-item-path" title={source.path}>{source.path}</span>
-                  </span>
-                </label>
+                  </label>
+                  <button type="button" class="import-item-remove" disabled={importBusy} aria-label={$t("删除旧版来源 {name}", { name: source.name })} title={$t("仅删除来源记录，保留原文件")} onclick={() => removeLegacySource(source)}>{$t("删除")}</button>
+                </div>
               {/each}
             </div>
           </section>
