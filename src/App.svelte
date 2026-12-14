@@ -318,26 +318,13 @@
   let forceEnd = $state.raw<(() => void) | null>(null);
   const panelAccount = $derived(selectedConnection && accountFor(selectedConnection));
   const configuredServices = $derived(services.filter(connection => !!accountFor(connection)));
-  const servicesWithoutAgents = new SvelteSet<string>();
-  const assignmentServices = $derived(configuredServices.filter(item => !servicesWithoutAgents.has(item.id)));
   let assignmentService = $state(LOCAL_CONNECTION_ID);
-  const assignmentConnection = $derived(assignmentServices.find(item => item.id === assignmentService) ?? assignmentServices[0]);
+  const assignmentConnection = $derived(configuredServices.find(item => item.id === assignmentService) ?? configuredServices[0]);
   const assignmentAccount = $derived(assignmentConnection && accountFor(assignmentConnection));
   const offline = $derived(!!activeTopic && (activeTopic.revision < 0 ||
     offlineServices.has(libraryFor(activeTopic.id)?.prefix ?? '')));
   const canConfigure = $derived(writable && !!rows?.discussion.version && rows.discussion.agents.length > 0
     && !activeTopic?.archived && !offline && !conflict);
-
-  function updateAgentAvailability(serviceId: string, available: boolean) {
-    if (available) servicesWithoutAgents.delete(serviceId);
-    else servicesWithoutAgents.add(serviceId);
-  }
-
-  $effect(() => {
-    const discussion = rows?.discussion;
-    if (!activeConnection || !discussion?.version || !writable) return;
-    updateAgentAvailability(activeConnection.id, discussion.agents.length > 0);
-  });
 
   function accountFor(connection: ServiceConnection): AssignmentSession | undefined {
     const library = connection.remote ? [...libraries.values()].find(item => item.connectionId === connection.id) : null;
@@ -732,7 +719,6 @@
     for (const old of connections) {
       if (next.some(item => item.id === old.id && item.remote?.token === old.remote?.token)) continue;
       refreshes.delete(old.id);
-      servicesWithoutAgents.delete(old.id);
       const account = accounts.get(old.id);
       if (account) {
         clearDiscussionDrafts(account);
@@ -2706,12 +2692,10 @@
         {/key}
       {:else}
       <button class:nav-active={screen === 'all'} class="nav-item all-nav" aria-current={screen === 'all' ? 'page' : undefined} onclick={() => showList('all')}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h5"/></svg> {$t("全部待办")}</button>
-      {#if assignmentServices.length}
-        <button class="nav-item assignment-nav" class:nav-active={screen === 'assignments'}
-          aria-current={screen === 'assignments' ? 'page' : undefined} onclick={() => showList('assignments')}>
-          <ProjectIcon icon="lucide:list-checks" />{$t('委托列表')}
-        </button>
-      {/if}
+      <button class="nav-item assignment-nav" class:nav-active={screen === 'assignments'}
+        aria-current={screen === 'assignments' ? 'page' : undefined} onclick={() => showList('assignments')}>
+        <ProjectIcon icon="lucide:list-checks" />{$t('委托列表')}
+      </button>
       <div class="sidebar-section"><span>{$locale === 'en' ? 'Topics' : '主题'}</span><div class="project-actions">
         <div class="project-search" data-project-search>
           <button class="icon-button" aria-label={$t("查找主题")} title={$t("查找主题 (Ctrl P)")} aria-expanded={projectSearchOpen} aria-controls="project-search-panel" onclick={() => projectSearchOpen ? closeProjectSearch() : openProjectSearch()}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg></button>
@@ -2846,10 +2830,10 @@
       <section class="workspace-list assignments" aria-labelledby="assignment-heading">
         <header class="assignment-heading">
           <h1 id="assignment-heading">{$t('委托列表')}</h1>
-          {#if assignmentServices.length > 1}
+          {#if configuredServices.length > 1}
             <ThemeSelect id="assignment-service" label={$t('服务与连接')}
               bind:value={() => assignmentConnection.id, value => assignmentService = value}
-              options={assignmentServices.map(item => ({ value: item.id, label: serviceLabel(item) }))} />
+              options={configuredServices.map(item => ({ value: item.id, label: serviceLabel(item) }))} />
           {/if}
         </header>
         {#if assignmentAccount}
@@ -3103,8 +3087,7 @@
             {#if selectedConnection}
               {#key selectedConnection}
                 <AgentPanel remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id}
-                  onAgentsChange={agents => {
-                    updateAgentAvailability(selectedService, agents.some(agent => agent.rights.canUse));
+                  onAgentsChange={() => {
                     if (selectedService === activeConnection?.id) void rows?.refresh();
                   }} />
               {/key}

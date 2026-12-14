@@ -2189,6 +2189,13 @@ describe('App 真实编辑与主题库闭环', () => {
 
 
 describe('主题操作失败与聚合视图边界', () => {
+  it('无可用服务时委托列表仍常驻并显示服务空状态', async () => {
+    await start(['一条本机记录']);
+    button('委托列表').click(); await tick();
+    expect(document.querySelector('.main-pane .assignments')?.textContent).toContain('暂无可用服务');
+    expect(button('委托列表').getAttribute('aria-current')).toBe('page');
+  });
+
   it.each([false, true])('Android 原生端口删除主题，失败时保留主题和正文，成功时清理主题与恢复草稿（失败=%s）', async fail => {
     desktopBoundary.enabled = true;
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android');
@@ -2497,7 +2504,7 @@ describe('主界面任务讨论与委托', () => {
     document.querySelector('.fm-task-checkbox')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     await tick();
     expect(document.querySelector('.fm-context-menu')?.textContent).not.toContain('委托给 Agent');
-    expect(document.querySelector('.assignment-nav')).toBeNull();
+    expect(document.querySelector('.all-nav + .assignment-nav')).toBe(button('委托列表'));
     button('评论').click();
     await vi.waitFor(() => expect(document.querySelector('.fm-task-comments textarea')).not.toBeNull());
     const input = document.querySelector<HTMLTextAreaElement>('.fm-task-comments textarea')!;
@@ -2510,6 +2517,22 @@ describe('主界面任务讨论与委托', () => {
     expect((await topicStore.read(firstTopic.id)).text).toBe('- [ ] 讨论任务');
     expect(actions.filter(item => ['delegate', 'accept', 'cancel', 'restore_todo', 'post_comment'].includes(item.action)))
       .toEqual([{ action: 'post_comment', params: { body: '谢谢', mentions: [], topic: firstTopic.id, task: (await topicStore.read(firstTopic.id)).anchors[0].id } }]);
+    button('委托列表').click();
+    await vi.waitFor(() => expect(document.querySelector('.assignments .assignment-empty')?.textContent).toBe('暂无委托'));
+  });
+
+  it('无可用 Agent 时仍能从常驻入口查看已结束的委托', async () => {
+    available = false;
+    await start(['- [ ] 已取消的任务']);
+    const doc = await topicStore.read(firstTopic.id);
+    assignment = {
+      id: 'past', topic: doc.id, task: doc.anchors[0].id, agent, delegator: profile,
+      state: 'cancelled', updatedAt: Date.now(),
+    };
+    await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
+    button('委托列表').click();
+    await vi.waitFor(() => expect(document.querySelector('.assignments .assignment-link')?.textContent).toContain('已取消的任务'));
+    expect(document.querySelector('.assignments h2')?.textContent).toContain('已结束');
   });
 
   it('默认 Agent 快捷键先保存正文，再按稳定待办身份与已保存版本委托', async () => {
