@@ -13,6 +13,8 @@
 | 角色 | 代码符号 |
 |---|---|
 | 主入口 | src/lib/updater/tauri.ts::TauriUpdatePort |
+| 主入口 | src/lib/SettingsPanel.svelte::<module> |
+| 关键实现 | src/lib/UpdatePanel.svelte::<module> |
 | 关键实现 | src/lib/updater/update-coordinator.ts::UpdateCoordinator |
 | 关键实现 | src/lib/errors.ts::errorMessage |
 | 关键实现 | scripts/release-policy.mjs::releaseArtifacts |
@@ -36,3 +38,4 @@
 | S-05 | 正常 | 安装前保存全部文档；Windows 安装器接管后退出，其他平台安装后重启；重启失败重试不重复消费安装包 | src/lib/updater/tauri.test.ts::Tauri 更新端口 > Windows 安装器负责退出和重启\，不再额外重启旧进程, src/lib/updater/tauri.test.ts::Tauri 更新端口 > 其他平台安装成功后重启\，重启失败重试不会重复消费安装包 |
 | S-06 | 正常 | 关闭候选删除未交接的缓存；完整下载但未安装的文件在下次启动检查后可复用，无需重新下载 | - |
 | S-07 | 约束 | 检查到新候选时清理其他版本的缓存；部分文件与 ETag 记录在重启后继续使用，续传记录中的地址、签名或 ETag 变化时丢弃旧字节，缺少 ETag 时从零开始 | - |
+| S-08 | 正常 | 更多菜单中的“检查更新”直达设置的更新分组，启动检查和自动下载偏好即时持久化；关闭启动检查后重启不请求更新 | src/lib/session/app-integration.test.ts::应用更新 > 更新偏好可以持久化\，关闭启动检查后重启不会请求更新 |

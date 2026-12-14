@@ -50,14 +50,14 @@
       {$t('启动时检查更新')}
       <span class="update-control">
         <input type="checkbox" role="switch" aria-label={$t('启动时检查更新')} checked={autoCheck} disabled={status.kind === 'installing'} onchange={event => onPreferences(event.currentTarget.checked, autoDownload)}/>
-        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+        <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
       </span>
     </label>
     <label class="check-label update-option">
       {$t('自动下载更新')}
       <span class="update-control">
         <input type="checkbox" role="switch" aria-label={$t('自动下载更新')} checked={autoDownload} disabled={status.kind === 'installing'} onchange={event => onPreferences(autoCheck, event.currentTarget.checked)}/>
-        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+        <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
       </span>
     </label>
   </div>
@@ -93,7 +93,7 @@
     {#if status.kind === 'error'}<button class="primary" onclick={onRetry}>{$t('重试')}</button>{/if}
   </div>
 {:else}
-  <p>{$t('检测与自动更新仅在应用中可用。')}</p>
+  <p class="update-status">{$t('检测与自动更新仅在应用中可用。')}</p>
 {/if}
 
 <style>
@@ -106,13 +106,7 @@
   .update-control {position:relative;display:inline-flex;flex-shrink:0}
   /* 原生复选框保留焦点与 Space/整行点击语义；轨道只负责视觉，不另建交互状态。 */
   .update-control input {position:absolute;width:1px;height:1px;margin:0;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
-  .switch-track {display:block;width:36px;height:22px;position:relative;border:1px solid var(--field-border,var(--line));border-radius:var(--control-radius,12px);background:var(--control-background,var(--surface));box-shadow:var(--field-shadow,none);transition:background .15s,border-color .15s}
-  .switch-thumb {position:absolute;left:3px;top:50%;width:14px;height:14px;border-radius:max(0px,calc(var(--control-radius,12px) - 3px));background:var(--muted);transform:translateY(-50%);transition:transform .15s,background .15s}
-  input:checked + .switch-track {background:var(--accent-soft)}
-  input:checked + .switch-track .switch-thumb {transform:translate(14px,-50%);background:var(--accent)}
-  .update-option:hover input:not(:disabled) + .switch-track {border-color:var(--accent)}
-  input:focus-visible + .switch-track {outline:2px solid var(--accent);outline-offset:3px}
-  input:disabled + .switch-track {border-style:dashed}
+  .update-option:hover input:not(:disabled) + :global(.settings-switch-track) {border-color:var(--accent)}
   .update-status {color:var(--muted);font-size:12px;line-height:1.65}
   .update-status p {margin:0}
   .update-status:empty {display:none}

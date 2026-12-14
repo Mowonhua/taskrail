@@ -43,5 +43,6 @@
   .canvas-heading{gap:7px}
   .canvas-heading input{font-size:13px}
   .canvas-header-actions{gap:3px}
+  .canvas-header-actions .icon-button{width:44px;height:44px}
   .canvas-page .excalidraw .App-menu_top{top:10px}
 }

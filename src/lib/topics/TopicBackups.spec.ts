@@ -24,8 +24,12 @@ function mountSettings(options: {
   const instance = mount(SettingsPanel, {
     target,
     props: {
+      startPage: 'updates',
+      showServices: false,
+      showAgents: false,
       preferences: { ...defaultPreferences },
       themes: [...builtInThemes],
+      selectedTheme: builtInThemes[0],
       material: 'opaque',
       desktop: options.desktop ?? false,
       configReady: options.configReady ?? true,

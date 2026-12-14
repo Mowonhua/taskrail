@@ -121,7 +121,7 @@
 
 ## F-ASN-004 委托设置、分组列表与跨主题通知面板
 
-提供按主题隔离的委托偏好设置（默认 Agent、快捷键、验收 Agent、自动完成互斥及按执行设备隔离的工作目录）、按四态分组并跳回原文的独立委托列表，以及跨主题可定位到目标待办与评论的收件箱通知面板。
+提供按主题隔离的委托偏好设置（默认 Agent、快捷键、验收 Agent、自动完成互斥及按执行设备隔离的工作目录）、在工作区右侧按四态分组并跳回原文的委托列表，以及跨主题可定位到目标待办与评论的收件箱通知面板。
 
 创建提交：995b4f2
 
@@ -138,6 +138,7 @@
 | 主入口 | src/lib/assignments/AssignmentSettings.svelte::<module> |
 | 主入口 | src/lib/assignments/AssignmentList.svelte::<module> |
 | 主入口 | src/lib/assignments/AssignmentInbox.svelte::<module> |
+| 主入口 | src/App.svelte::showList |
 | 主入口 | src/App.svelte::navigateTask |
 | 关键实现 | src/lib/assignments/preferences.ts::readPreferences |
 | 关键实现 | src/lib/assignments/preferences.ts::preferenceKey |
@@ -151,5 +152,5 @@
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
 | S-01 | 正常 | 仅对 `editor` 或 `owner` 展示委托设置，支持配置主题默认 Agent、快捷委托键（默认 `Mod-Alt-d`）、指定验收 Agent、交付后自动完成（默认关闭且与验收 Agent 互斥）及按执行设备与执行 Agent 隔离的工作目录，偏好按服务、账户、主题与设备区分且工作目录仅发送给选中的执行 Agent | src/lib/assignments/assignment.test.ts::偏好按服务、账户、主题和设备区分\，目录只发给选中的执行 Agent, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托 |
-| S-02 | 正常 | 独立委托列表覆盖当前服务全部可见主题，按“需要我处理”“执行中”“等待接取”“已结束”四个分组展示，点击条目直接跳回原文定位而不打开独立详情弹窗；当前无可用 Agent 时隐藏委托列表与委托入口 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无 Agent 时仍能在原任务行评论\，普通回复不会触发任何委托状态变化 |
+| S-02 | 正常 | 点击侧栏“委托列表”后在右侧主页面展示列表，侧栏高亮并同步面包屑，手机收起导航。列表覆盖所选服务全部可见主题，服务选择独立于通知收件箱，按“需要我处理”“执行中”“等待接取”“已结束”四个分组展示，点击条目直接跳回原文定位而不打开独立详情弹窗；当前无可用 Agent 时隐藏委托列表与委托入口 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无 Agent 时仍能在原任务行评论\，普通回复不会触发任何委托状态变化 |
 | S-03 | 正常 | 跨主题通知收件箱按事件 ID 升序展示提及、直接回复、交付与超时通知；点击通知按真实主题与待办 UUID 切换主题并精确定位同名待办，原位展开评论并定位目标评论，导航成功后按连续前缀提交已读确认 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 从通知切换到另一主题的同名待办\，原位展开评论并确认已读, src/lib/assignments/panels.test.ts::收件箱累计确认不越过未读项\，允许服务端 ID 有间隔 |

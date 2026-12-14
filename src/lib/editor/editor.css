@@ -2,7 +2,7 @@
 .cm-editor.cm-focused { outline: none; }
 /* 始终预留滚动条槽位：文档长短变化时正文宽度与居中位置保持不动，避免出现滚动条时整页横向跳动。 */
 .cm-editor .cm-scroller { overflow: auto; scrollbar-gutter: stable; font-family: var(--editor-font, 'Segoe UI', 'Microsoft YaHei', sans-serif); line-height: 1.8; }
-.cm-editor .cm-scroller .cm-content { width: min(100%, var(--editor-width, 820px)); max-width: var(--editor-width, 820px); margin: 0 auto; padding: 36px 38px 160px; box-sizing: border-box; flex-shrink: 1; caret-color: var(--accent); }
+.cm-editor .cm-scroller .cm-content { width: min(100%, var(--editor-width, 820px)); max-width: var(--editor-width, 820px); margin: 0 auto; padding: 22px 38px 160px; box-sizing: border-box; flex-shrink: 1; caret-color: var(--accent); }
 .cm-line { padding: 0 2px; }
 /* 段首缩进只作用于正文段落的首行；缩进量以正文字号为单位，段内续行和自动换行后的视觉行保持左端对齐。 */
 .cm-editor .cm-line.fm-paragraph { text-indent: var(--paragraph-indent, 0em); }
@@ -13,6 +13,7 @@
 .cm-placeholder { color: var(--muted); }
 /* CodeMirror 按行边框盒计算鼠标命中高度；标题间距必须计入盒内，外边距会使后续行的左键定位偏移。 */
 .cm-editor .fm-heading { color: var(--text); font-weight: 650; letter-spacing: -.025em; padding-top: 1.3em; padding-bottom: .55em; line-height: 1.45; }
+.cm-editor .cm-content > .fm-heading:first-child { padding-top: .3em; }
 .cm-editor .fm-heading span { text-decoration: none; }
 .fm-h1 { font-size: 1.8em; }.fm-h2 { font-size: 1.45em; }.fm-h3 { font-size: 1.18em; }
 /* 行末入口共用淡入和横移动画；按钮绝对定位，显示与隐藏不改变文字换行和行高。

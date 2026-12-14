@@ -1,5 +1,6 @@
 <script lang="ts">
   import { errorMessage } from '../errors';
+  import ProjectIcon from '../ProjectIcon.svelte';
   import Avatar from './Avatar.svelte';
   import { language as t, states, timestamp } from './messages';
   import { groupedAssignments } from './panels';
@@ -10,11 +11,13 @@
   let groups = $state.raw<Assignment[][]>([]);
   let error = $state('');
   let retry = $state(0);
+  let loading = $state(true);
   const titles = $derived([$t('需要我处理', 'Needs my attention'), $states.running, $states.pending, $t('已结束', 'Ended')]);
 
   $effect(() => {
     version;
     retry;
+    loading = true;
     let cancelled = false;
     groupedAssignments(session).then(result => {
       if (cancelled) return;
@@ -24,6 +27,8 @@
       if (cancelled) return;
       groups = [];
       error = errorMessage(cause);
+    }).finally(() => {
+      if (!cancelled) loading = false;
     });
     return () => { cancelled = true; };
   });
@@ -38,19 +43,21 @@
   }
 </script>
 
-<div class="assignment-panel">
+<div class="assignment-panel" aria-busy={loading}>
   {#if error}
     <div role="alert">{error} <button type="button" onclick={() => retry++}>{$t('重试', 'Retry')}</button></div>
   {/if}
-  {#if groups.length && groups.every(group => !group.length)}
+  {#if !groups.length && loading}
+    <div class="assignment-empty" role="status">{$t('正在加载…', 'Loading…')}</div>
+  {:else if groups.length && groups.every(group => !group.length)}
     <div class="assignment-empty">{$t('暂无委托', 'No assignments')}</div>
   {/if}
   {#each groups as group, index}
     {#if group.length}
-      <h3>{titles[index]}</h3>
+      <h2>{titles[index]} <span>{group.length}</span></h2>
       {#each group as item (item.id)}
         <button type="button" class="assignment-link" onclick={() => jump(item)}>
-          <Avatar profile={item.agent} small />
+          <Avatar profile={item.agent} />
           <span class="assignment-text">
             <span class="assignment-title">{label?.(item.topic, item.task) || item.task}</span>
             <span class="assignment-meta">
@@ -58,6 +65,7 @@
               <time datetime={new Date(item.updatedAt).toISOString()}>{$timestamp.format(item.updatedAt)}</time>
             </span>
           </span>
+          <ProjectIcon icon="lucide:arrow-up-right" />
         </button>
       {/each}
     {/if}

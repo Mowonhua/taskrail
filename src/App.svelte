@@ -27,6 +27,7 @@
   import appIcon from '../src-tauri/icons/icon.png';
   import WindowControls from './lib/WindowControls.svelte';
   import UpdatePanel from './lib/UpdatePanel.svelte';
+  import ThemeSelect from './lib/ThemeSelect.svelte';
   import SettingsPanel from './lib/SettingsPanel.svelte';
   import ProjectIcon from './lib/ProjectIcon.svelte';
   import ProjectIconPicker from './lib/ProjectIconPicker.svelte';
@@ -81,6 +82,8 @@
   let { onready }: { onready?: () => void } = $props();
   const { native, android, desktop } = platformCapabilities();
   const mobile = android || import.meta.env.DEV && new URLSearchParams(location.search).has('mobile-preview');
+  const narrowWindow = window.matchMedia('(max-width: 600px)');
+  let compact = $state(mobile || (!native && narrowWindow.matches));
   const canvasAssets = createCanvasAssetPort(native);
   let canvasSession = $state.raw<CanvasSession | null>(null);
   let canvasClosing = $state(false);
@@ -134,7 +137,7 @@
   let switching = false;
   let openGeneration = 0;
   let version = $state(0);
-  let screen = $state<'project' | 'all'>('project');
+  let screen = $state<'project' | 'all' | 'assignments'>('project');
   let sidebar = $state(true);
   // 大纲目录是侧栏的另一种内容形态；展开意愿持久化在偏好中，视图切换不改变它。
   let sidebarView = $state<'nav' | 'outline'>('nav');
@@ -233,8 +236,9 @@
   /** 图标对话框的目标独立于当前主题，从右键菜单编辑其他主题时不切换正文。 */
   let iconTarget = $state<TopicSummary | null>(null);
   let topicActionBusy = $state(false);
-  let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | 'services' | 'profile' | 'agents' | 'share' | 'migrate' | 'assignment-settings' | 'assignments' | 'inbox' | 'force-end' | null>(null);
+  let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | 'profile' | 'share' | 'migrate' | 'assignment-settings' | 'inbox' | 'force-end' | null>(null);
   let topicNameInput = $state('');
+  const settingsDialog = $derived(dialog === 'settings' || dialog === 'profile' || dialog === 'updates');
   let dialogError = $state('');
   let systemDark = $state(false);
   let themeImportBusy = $state(false);
@@ -314,10 +318,26 @@
   let forceEnd = $state.raw<(() => void) | null>(null);
   const panelAccount = $derived(selectedConnection && accountFor(selectedConnection));
   const configuredServices = $derived(services.filter(connection => !!accountFor(connection)));
+  const servicesWithoutAgents = new SvelteSet<string>();
+  const assignmentServices = $derived(configuredServices.filter(item => !servicesWithoutAgents.has(item.id)));
+  let assignmentService = $state(LOCAL_CONNECTION_ID);
+  const assignmentConnection = $derived(assignmentServices.find(item => item.id === assignmentService) ?? assignmentServices[0]);
+  const assignmentAccount = $derived(assignmentConnection && accountFor(assignmentConnection));
   const offline = $derived(!!activeTopic && (activeTopic.revision < 0 ||
     offlineServices.has(libraryFor(activeTopic.id)?.prefix ?? '')));
   const canConfigure = $derived(writable && !!rows?.discussion.version && rows.discussion.agents.length > 0
     && !activeTopic?.archived && !offline && !conflict);
+
+  function updateAgentAvailability(serviceId: string, available: boolean) {
+    if (available) servicesWithoutAgents.delete(serviceId);
+    else servicesWithoutAgents.add(serviceId);
+  }
+
+  $effect(() => {
+    const discussion = rows?.discussion;
+    if (!activeConnection || !discussion?.version || !writable) return;
+    updateAgentAvailability(activeConnection.id, discussion.agents.length > 0);
+  });
 
   function accountFor(connection: ServiceConnection): AssignmentSession | undefined {
     const library = connection.remote ? [...libraries.values()].find(item => item.connectionId === connection.id) : null;
@@ -428,7 +448,9 @@
     const library = libraries.get(account.serviceId);
     if (account.serviceId !== LOCAL_CONNECTION_ID && !library) return false;
     const id = library?.virtualId(target.topic) ?? target.topic;
-    const current = () => !disposed && panelAccount === account && dialog === panel;
+    let generation = openGeneration;
+    const current = () => !disposed && generation === openGeneration && dialog === panel &&
+      (panel === 'inbox' ? panelAccount : assignmentAccount) === account;
     let topic = topicSummaries.find(item => item.id === id);
     if (!topic) {
       const doc = await (library ?? topics).read(id);
@@ -437,7 +459,9 @@
       upsertTopicSummary(topic);
     }
     if (!current()) return false;
-    await openTopic(topic, undefined, undefined, { allowArchived: true });
+    const opening = openTopic(topic, undefined, undefined, { allowArchived: true });
+    generation = openGeneration;
+    await opening;
     await tick();
     if (!current() || active?.topic.id !== id || !editor || !rows || rows.session !== active) return false;
     const binding = rows;
@@ -445,7 +469,10 @@
     if (!current() || rows !== binding || !binding.ready || !editor) return false;
     const anchor = editor.taskAnchors.find(item => item.id === target.task);
     const item = editor.model.tasks.find(candidate => candidate.from === anchor?.from);
-    if (!anchor || !item) return false;
+    if (!anchor || !item) {
+      if (!panel) notify($t('无法定位原待办。'));
+      return false;
+    }
     setMode(taskIsArchived(editor.model, item) ? 'archive' : 'todo');
     const position = editor.taskAnchors.find(item => item.id === target.task);
     if (!position) return false;
@@ -705,6 +732,7 @@
     for (const old of connections) {
       if (next.some(item => item.id === old.id && item.remote?.token === old.remote?.token)) continue;
       refreshes.delete(old.id);
+      servicesWithoutAgents.delete(old.id);
       const account = accounts.get(old.id);
       if (account) {
         clearDiscussionDrafts(account);
@@ -865,6 +893,13 @@
     if (!active || !editor) return [];
     const model = editor.model;
     return outlineEntries(model, previewMode, getHiddenRanges(model, mode));
+  });
+
+  $effect(() => {
+    if (screen !== 'project' || !active || reducedMotion || selectedTheme.monochrome) return;
+    void mode;
+    const enter = editorHost.animate?.([{ opacity: 0.58 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+    return () => enter?.cancel();
   });
 
   // 语言只改变界面文案；复用配置队列持久化，不重建编辑器或修改正文。
@@ -1242,7 +1277,7 @@
    * 函数职责：直接进入空白可写草稿（无弹窗），仅在首个输入后才自动创建“未命名主题”。
    */
   async function openBlankDraft(): Promise<void> {
-    if (mobile) sidebar = false;
+    if (compact) sidebar = false;
     if (topicActionBusy && active) return;
     ++openGeneration;
     menuOpen = false; topicMenu = null; crumbMenu = null; searchOpen = false; toast = ''; fatal = ''; screen = 'project';
@@ -1357,7 +1392,7 @@
    * 函数职责：打开已持久化主题并恢复待办锚点与阅读位置；快速切换时较早读取失效。
    */
   async function openTopic(topic: TopicSummary, position?: number, targetMode?: ViewMode, options?: { allowArchived?: boolean; resume?: boolean }): Promise<void> {
-    if (mobile) sidebar = false;
+    if (compact) sidebar = false;
     if ((topic.archived && !options?.allowArchived) || topicActionBusy) return;
     if (backupBusy || backupController?.writebackBlocked) return;
     const generation = ++openGeneration;
@@ -1489,13 +1524,17 @@
     editor.toggleSource(writable && !active.saver.hasProtectedRecovery);
     captureUI(); version += 1; scheduleConfig();
   }
-  async function showAll(): Promise<void> {
+  function showList(next: 'all' | 'assignments'): void {
+    if (next === 'assignments' && screen !== next) {
+      assignmentService = activeConnection?.id ?? LOCAL_CONNECTION_ID;
+    }
     ++openGeneration;
-    if (mobile) sidebar = false;
+    if (compact) sidebar = false;
     captureUI();
     discardUntouchedDraft();
-    screen = 'all'; query = ''; searchOpen = false; toast = ''; aggregateGroupPrompt = null;
-    await updateIndex();
+    screen = next;
+    query = ''; searchOpen = false; toast = ''; aggregateGroupPrompt = null;
+    if (next === 'all') void updateIndex();
   }
 
   /** Svelte 只管理挂载点；内容由正文共享渲染器生成，更新时整体替换只读 DOM。 */
@@ -1866,8 +1905,8 @@
   function openDialog(next: typeof dialog, target?: TopicSummary | null): void {
     if (mobile && next === 'help') return;
     menuOpen = false; topicMenu = null; dialogError = ''; dialog = next;
-    if (next === 'assignments' || next === 'inbox') {
-      const notified = next === 'inbox' && configuredServices.find(item => unread.has(accountFor(item)!.serviceId));
+    if (next === 'inbox') {
+      const notified = configuredServices.find(item => unread.has(accountFor(item)!.serviceId));
       selectedService = (notified || activeConnection || configuredServices[0])?.id ?? LOCAL_CONNECTION_ID;
     }
     if (next === 'share' || next === 'migrate') {
@@ -1894,7 +1933,7 @@
     const previous = document.activeElement as HTMLElement | null;
     const focusable = () => [...node.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not([type="hidden"]):not([type="file"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]')]
       .filter(element => {
-        if (element.closest('[hidden]') || getComputedStyle(element).display === 'none') return false;
+        if (element.closest('[hidden], [inert]') || getComputedStyle(element).display === 'none') return false;
         const closed = element.closest('details:not([open])');
         return !closed || element === closed.querySelector(':scope > summary');
       });
@@ -2386,7 +2425,7 @@
   function toggleOutlineView(): void {
     if (outlineVisible) {
       setSidebarView('nav');
-      sidebar = mobile ? false : config.preferences.sidebarOpen ?? true;
+      sidebar = compact ? false : config.preferences.sidebarOpen ?? true;
     } else {
       setSidebarView('outline');
       if (!sidebar) sidebar = true;
@@ -2409,11 +2448,11 @@
     return activeOutlineFrom(positions, scroller.scrollTop, listed, scroller.scrollHeight - scroller.clientHeight);
   }
 
-  let suppressFocusPress = 0;
+  let suppressFocusPress: number | null = null;
 
   function suppressDismissFocus(event: MouseEvent): void {
-    if (performance.now() - suppressFocusPress > 500) return;
-    suppressFocusPress = 0;
+    if (suppressFocusPress === null || performance.now() - suppressFocusPress > 500) return;
+    suppressFocusPress = null;
     event.preventDefault();
     event.stopPropagation();
   }
@@ -2460,6 +2499,12 @@
 
   onMount(() => {
     document.documentElement.classList.toggle('mobile-platform', mobile);
+    const resizeNavigation = () => {
+      if (native || mobile) return;
+      compact = narrowWindow.matches;
+      sidebar = compact ? false : config.preferences.sidebarOpen ?? true;
+    };
+    narrowWindow.addEventListener('change', resizeNavigation);
     const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
     const updateMotionPreference = () => { reducedMotion = motionPreference.matches; };
     updateMotionPreference(); motionPreference.addEventListener('change', updateMotionPreference);
@@ -2499,7 +2544,7 @@
           setLocalePreference('system');
         }
         void probeMissingLegacySources();
-        sidebar = mobile ? false : config.preferences.sidebarOpen ?? true;
+        sidebar = compact ? false : config.preferences.sidebarOpen ?? true;
         sidebarView = config.preferences.sidebarView ?? 'nav';
         const listed = await topics.list();
         if (disposed) return;
@@ -2619,6 +2664,7 @@
     viewport(); window.visualViewport?.addEventListener('resize', viewport);
     window.addEventListener('beforeunload', beforeUnload); window.addEventListener('focus', focus);
     return () => {
+      narrowWindow.removeEventListener('change', resizeNavigation);
       motionPreference.removeEventListener('change', updateMotionPreference);
       colorPreference.removeEventListener('change', updateSystemTheme);
       window.removeEventListener('online', online);
@@ -2637,12 +2683,12 @@
   });
 </script>
 
-<svelte:window onkeydown={keydown} onpointerdowncapture={event => { dismissDialog(event); dismissPopovers(event); }} onmousedowncapture={suppressDismissFocus} onclick={dismissPopovers} />
+<svelte:window onkeydown={keydown} onpointerdowncapture={event => { suppressFocusPress = null; dismissDialog(event); dismissPopovers(event); }} onmousedowncapture={suppressDismissFocus} onclick={dismissPopovers} />
 
 <input class="canvas-bundle-input" type="file" multiple accept=".md,.markdown,.txt,.zip,application/zip" bind:this={importFileInput} onchange={onImportFileInputChange} tabindex="-1" aria-hidden="true"/>
-<div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={mobile} inert={updateInstalling || canvasClosing || cardTransitioning || topicActionBusy || backupBusy || !!canvasSession}>
+<div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={compact} inert={updateInstalling || canvasClosing || cardTransitioning || topicActionBusy || backupBusy || !!canvasSession}>
 
-  {#if mobile && sidebar}<button class="drawer-scrim" aria-label={$t("关闭主题导航")} onclick={() => sidebar = false}></button>{/if}
+  {#if compact && sidebar}<button class="drawer-scrim" aria-label={$t("关闭主题导航")} onclick={() => sidebar = false}></button>{/if}
   {#if sidebar && !cardMode}
     <!-- 固定侧栏内容宽度，由外层裁切随网格收放，避免动画期间文字和按钮反复换行。 -->
     <div class="sidebar-slot">
@@ -2659,9 +2705,10 @@
           </nav>
         {/key}
       {:else}
-      <button class:nav-active={screen === 'all'} class="nav-item all-nav" onclick={showAll}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h5"/></svg> {$t("全部待办")} <svg class="shortcut" width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7H5a2 2 0 1 1 2-2v10a2 2 0 1 1-2-2h10a2 2 0 1 1-2 2V5a2 2 0 1 1 2 2H7Z"/></svg></button>
-      {#if configuredServices.length}
-        <button class="nav-item assignment-nav" onclick={() => openDialog('assignments')}>
+      <button class:nav-active={screen === 'all'} class="nav-item all-nav" aria-current={screen === 'all' ? 'page' : undefined} onclick={() => showList('all')}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h5"/></svg> {$t("全部待办")}</button>
+      {#if assignmentServices.length}
+        <button class="nav-item assignment-nav" class:nav-active={screen === 'assignments'}
+          aria-current={screen === 'assignments' ? 'page' : undefined} onclick={() => showList('assignments')}>
           <ProjectIcon icon="lucide:list-checks" />{$t('委托列表')}
         </button>
       {/if}
@@ -2709,7 +2756,7 @@
     {/if}
     {#if !cardMode}
     <header class="topbar" data-tauri-drag-region={desktop ? true : undefined}>
-      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider">/</span>{#if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t("全部待办") : $t("欢迎")}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
+      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider" aria-hidden="true">›</span>{#if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t('全部待办') : screen === 'assignments' ? $t('委托列表') : $t('欢迎')}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
       <div class="top-actions"><button class="search-button" data-global-search aria-expanded={searchOpen} onclick={() => { searchOpen = !searchOpen; scheduleIndex(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
       {#if menuOpen}<div class="dropdown" data-more-menu role="menu">
         {#if screen === 'project' && active}
@@ -2763,7 +2810,7 @@
 
     <div class="editor-region" class:offscreen={screen !== 'project' || !active || !!fatal} bind:this={editorHost}></div>
     {#if screen === 'all'}
-      <section class="aggregate"><p class="eyebrow">{$t("工作空间")}</p><h1>{$t("全部待办")}<span>{aggregateResults.length}</span></h1>
+      <section class="workspace-list aggregate"><h1>{$t("全部待办")}<span>{aggregateResults.length}</span></h1>
         {#each aggregatedTopics as topic}
           {@const topicResults = aggregateResults.filter(result => result.projectId === topic.id)}
           {@const limit = aggregateLimits[topic.id] ?? 100}
@@ -2795,6 +2842,27 @@
         {/each}
         {#if !aggregateResults.length}<p class="all-clear">{indexing ? $t("正在读取主题…") : $t("暂时没有待办。给自己留一点空闲。")}</p>{/if}
       </section>
+    {:else if screen === 'assignments'}
+      <section class="workspace-list assignments" aria-labelledby="assignment-heading">
+        <header class="assignment-heading">
+          <h1 id="assignment-heading">{$t('委托列表')}</h1>
+          {#if assignmentServices.length > 1}
+            <ThemeSelect id="assignment-service" label={$t('服务与连接')}
+              bind:value={() => assignmentConnection.id, value => assignmentService = value}
+              options={assignmentServices.map(item => ({ value: item.id, label: serviceLabel(item) }))} />
+          {/if}
+        </header>
+        {#if assignmentAccount}
+          {#key assignmentAccount}
+            {@const account = assignmentAccount}
+            <AssignmentList session={account} version={activityVersion}
+              navigate={target => navigateTask(account, target)}
+              label={(topic, task) => assignmentLabel(account, topic, task)} />
+          {/key}
+        {:else}
+          <p class="all-clear">{$t('暂无可用服务')}</p>
+        {/if}
+      </section>
     {/if}
     {#if mobile && active && writable && screen === 'project'}
       <div class="mobile-edit-tools" role="toolbar" aria-label="编辑操作">
@@ -2813,19 +2881,28 @@
         {/each}
       </div>
     {/if}
-    <div class="statusbar-dock">
-      <footer class="statusbar" data-tauri-drag-region={desktop && cardMode ? true : undefined}>
-        <div class="statusbar-actions">
-          <button class="source-button" class:source-active={screen === 'project' && mode === 'source'} aria-label={mode === 'source' ? $t("返回预览") : $t("查看源码")} title={mode === 'source' ? $t("返回预览") : $t("查看源码")} aria-pressed={screen === 'project' && mode === 'source'} disabled={screen !== 'project' || !active} onclick={toggleSource}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 5-4 5 4 5m8-10 4 5-4 5M12 3 8 17"/></svg></button>
-          <button class="outline-button" class:outline-active={outlineVisible} aria-label={outlineVisible ? $t("返回导航") : $t("大纲目录")} title={outlineVisible ? $t("返回导航") : $t("大纲目录")} aria-pressed={outlineVisible} disabled={screen !== 'project' || !active} onclick={toggleOutlineView}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5h.01M3.5 10h.01M3.5 14.5h.01M8 5.5h8.5M8 10h8.5M8 14.5h8.5"/></svg></button>
-          {#if !mobile}<button class="card-button" aria-label={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} title={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} aria-pressed={cardMode} disabled={cardTransitioning} onclick={toggleCardMode}><svg width="17" height="19" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="13" height="19" rx="2"/><path d="M7 7h6M7 11h6M7 15h3"/></svg></button>{/if}
-        </div>
-        {#if activeTopic && offline}
-          <span role="status">{$t(activeTopic.revision < 0 ? '已保存到本机，等待同步' : '离线')}</span>
-        {/if}
-        {#if desktop && ['available', 'ready', 'downloading'].includes(updateStatus.kind)}<button onclick={() => openDialog('updates')}>{updateStatus.kind === 'ready' ? $t("更新已就绪") : updateStatus.kind === 'downloading' ? `${$t("正在下载更新…")}${updateDownloadSize}` : $t("发现新版本")}</button>{/if}<button aria-label={$t("快捷键")} onclick={() => openDialog('help')}>{#if screen === 'project' && active}{$t('{count} 字', { count: characterCount })}{:else}{$t("快捷键")}{/if}</button>
-      </footer>
-    </div>
+    {#if !mobile || screen === 'project'}
+      <div class="statusbar-dock">
+        <footer class="statusbar" data-tauri-drag-region={desktop && cardMode ? true : undefined}>
+          <div class="statusbar-actions">
+            {#if screen === 'project'}
+              <button class="source-button" class:source-active={mode === 'source'} aria-label={mode === 'source' ? $t("返回预览") : $t("查看源码")} title={mode === 'source' ? $t("返回预览") : $t("查看源码")} aria-pressed={mode === 'source'} disabled={!active} onclick={toggleSource}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 5-4 5 4 5m8-10 4 5-4 5M12 3 8 17"/></svg></button>
+              <button class="outline-button" class:outline-active={outlineVisible} aria-label={outlineVisible ? $t("返回导航") : $t("大纲目录")} title={outlineVisible ? $t("返回导航") : $t("大纲目录")} aria-pressed={outlineVisible} disabled={!active} onclick={toggleOutlineView}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5h.01M3.5 10h.01M3.5 14.5h.01M8 5.5h8.5M8 10h8.5M8 14.5h8.5"/></svg></button>
+            {/if}
+            {#if !mobile}<button class="card-button" aria-label={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} title={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} aria-pressed={cardMode} disabled={cardTransitioning} onclick={toggleCardMode}><svg width="17" height="19" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="13" height="19" rx="2"/><path d="M7 7h6M7 11h6M7 15h3"/></svg></button>{/if}
+          </div>
+          {#if screen === 'project' && activeTopic && offline}
+            <span role="status">{$t(activeTopic.revision < 0 ? '已保存到本机，等待同步' : '离线')}</span>
+          {/if}
+          {#if desktop && ['available', 'ready', 'downloading'].includes(updateStatus.kind)}<button onclick={() => openDialog('updates')}>{updateStatus.kind === 'ready' ? $t("更新已就绪") : updateStatus.kind === 'downloading' ? `${$t("正在下载更新…")}${updateDownloadSize}` : $t("发现新版本")}</button>{/if}
+          {#if mobile}
+            <span>{$t('{count} 字', { count: characterCount })}</span>
+          {:else}
+            <button aria-label={$t("快捷键")} onclick={() => openDialog('help')}>{#if screen === 'project' && active}{$t('{count} 字', { count: characterCount })}{:else}{$t("快捷键")}{/if}</button>
+          {/if}
+        </footer>
+      </div>
+    {/if}
   </main>
 </div>
 
@@ -2887,7 +2964,7 @@
 
 {#if dialog}
   <div class="modal-backdrop" role="presentation">
-    <div class="modal" class:settings-modal={['settings', 'agents', 'services', 'profile', 'share'].includes(dialog)} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby={dialog === 'share' ? 'tr-share-heading' : dialog === 'agents' ? 'tr-agent-heading' : dialog === 'services' || dialog === 'profile' ? 'tr-collab-service-heading' : 'dialog-title'} tabindex="-1" use:modalFocus>
+    <div class="modal" class:settings-modal={settingsDialog || dialog === 'share'} class:preferences-modal={settingsDialog} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby={dialog === 'share' ? 'tr-share-heading' : 'dialog-title'} tabindex="-1" use:modalFocus>
       <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || topicActionBusy || importBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'import'}
         <h2 id="dialog-title">{$t("导入文档")}</h2>
@@ -2961,14 +3038,8 @@
             </div>
           {:else}<p class="muted">{$t("暂无归档主题")}</p>{/each}
         </div>
-      {:else if (dialog === 'services' || dialog === 'profile') && native}
-        <ServicePanel {desktop} {connections} {localProfile} bind:activeConnectionId={selectedService}
-          profileOpen={dialog === 'profile'} {beforeLeave} onRefresh={refreshService}
-          onConnectionsChange={changeConnections}
-          onSignedIn={({ connection }) => void refreshService(connection).catch(error => notify(errorMessage(error)))}
-          onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
-      {:else if dialog === 'assignments' || dialog === 'inbox'}
-        <h2 id="dialog-title">{$t(dialog === 'assignments' ? '委托列表' : '通知')}</h2>
+      {:else if dialog === 'inbox'}
+        <h2 id="dialog-title">{$t('通知')}</h2>
         {#if configuredServices.length > 1}
           <select aria-label={$t('服务与连接')} bind:value={selectedService}>
             {#each configuredServices as item (item.id)}<option value={item.id}>{serviceLabel(item)}</option>{/each}
@@ -2979,11 +3050,7 @@
             {@const account = panelAccount}
             {@const navigate = (target: Destination) => navigateTask(account, target)}
             {@const label = (topic: string, task: string) => assignmentLabel(account, topic, task)}
-            {#if dialog === 'assignments'}
-              <AssignmentList session={account} version={activityVersion} {navigate} {label} />
-            {:else}
-              <AssignmentInbox session={account} version={activityVersion} {navigate} {label} />
-            {/if}
+            <AssignmentInbox session={account} version={activityVersion} {navigate} {label} />
           {/key}
         {/if}
       {:else if dialog === 'assignment-settings' && rows && canConfigure}
@@ -2996,17 +3063,6 @@
           <button onclick={() => dialog = null}>{$t('取消')}</button>
           <button class="primary" onclick={() => { dialog = null; forceEnd?.(); forceEnd = null; }}>{$t('强制结束')}</button>
         </div>
-      {:else if dialog === 'agents' && native}
-        {#if services.length > 1}
-          <select aria-label={$t('服务与连接')} bind:value={selectedService}>
-            {#each services as item (item.id)}<option value={item.id}>{serviceLabel(item)}</option>{/each}
-          </select>
-        {/if}
-        {#if selectedConnection}
-          {#key selectedConnection}
-            <AgentPanel remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id} onAgentsChange={() => { if (selectedService === activeConnection?.id) void rows?.refresh(); }} />
-          {/key}
-        {/if}
       {:else if dialog === 'share' && serviceTarget && shareConnection && owner(serviceTarget.id)}
         <SharePanel topicId={shareId} topicName={serviceTarget.name} remote={shareConnection.remote}
           topicServiceKey={serviceScopeKey(shareConnection.remote, shareConnection.profile.id)}
@@ -3025,19 +3081,43 @@
           <button disabled={topicActionBusy} onclick={() => dialog = null}>{$t('取消')}</button>
           <button class="primary" disabled={topicActionBusy || !destination} onclick={migrateTopic}>{$t('迁移主题')}</button>
         </div>
-      {:else if dialog === 'settings'}
-        <SettingsPanel onServices={native && vaultLoaded ? () => openDialog('services') : undefined}
-          onAgents={native && selectedConnection ? () => openDialog('agents') : undefined} bind:preferences={config.preferences} {themes} material={selectedWindowMaterial} {desktop} {configReady}
+      {:else if settingsDialog}
+        <SettingsPanel startPage={dialog === 'profile' ? 'services' : dialog === 'updates' ? 'updates' : 'appearance'}
+          showServices={native && vaultLoaded} showAgents={native && !!selectedConnection}
+          bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
-          backups={backupController} {backupBusy}/>
-      {:else if dialog === 'updates'}
-        <h2 id="dialog-title">{$t("应用更新")}</h2>
-        <UpdatePanel supported={native} {mobile} currentVersion={packageInfo.version} status={updateStatus}
-          autoCheck={config.preferences.autoCheckUpdates ?? true} autoDownload={config.preferences.autoDownloadUpdates ?? true}
-          onCheck={() => { void updater?.check(); }} onDownload={() => { void updater?.download(); }}
-          onInstall={() => { void updater?.install(); }} onRetry={() => { void updater?.retry(); }} onPreferences={updatePreferences}
-          onOpenLink={url => void openDocumentLink(url)}/>
+          backups={backupController} {backupBusy} themeError={dialogError}>
+          {#snippet servicePanel()}
+            <ServicePanel {desktop} {connections} {localProfile} bind:activeConnectionId={selectedService}
+              profileOpen={dialog === 'profile'} {beforeLeave} onRefresh={refreshService}
+              onConnectionsChange={changeConnections}
+              onSignedIn={({ connection }) => void refreshService(connection).catch(error => notify(errorMessage(error)))}
+              onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
+          {/snippet}
+          {#snippet agentPanel()}
+            {#if services.length > 1}
+              <ThemeSelect id="agent-service" label={$t('服务与连接')} bind:value={selectedService}
+                options={services.map(item => ({ value: item.id, label: serviceLabel(item) }))} />
+            {/if}
+            {#if selectedConnection}
+              {#key selectedConnection}
+                <AgentPanel remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id}
+                  onAgentsChange={agents => {
+                    updateAgentAvailability(selectedService, agents.some(agent => agent.rights.canUse));
+                    if (selectedService === activeConnection?.id) void rows?.refresh();
+                  }} />
+              {/key}
+            {/if}
+          {/snippet}
+          {#snippet updatePanel()}
+            <UpdatePanel supported={native} {mobile} currentVersion={packageInfo.version} status={updateStatus}
+              autoCheck={config.preferences.autoCheckUpdates ?? true} autoDownload={config.preferences.autoDownloadUpdates ?? true}
+              onCheck={() => { void updater?.check(); }} onDownload={() => { void updater?.download(); }}
+              onInstall={() => { void updater?.install(); }} onRetry={() => { void updater?.retry(); }} onPreferences={updatePreferences}
+              onOpenLink={url => void openDocumentLink(url)}/>
+          {/snippet}
+        </SettingsPanel>
       {:else if dialog === 'help'}
         <h2 id="dialog-title">{$t("快捷键")}</h2>
         <dl class="shortcuts"><dt>Ctrl N</dt><dd>{$t("新增任务")}</dd><dt>Enter</dt><dd>{$t("继续任务；空任务退出列表")}</dd><dt>Shift Enter</dt><dd>{$t("在任务正文中换行")}</dd><dt>Tab / Shift Tab</dt><dd>{$t("整项缩进 / 反缩进")}</dd><dt>Ctrl Z / Ctrl Shift Z</dt><dd>{$t("撤销 / 重做当前主题的编辑")}</dd><dt>Ctrl S</dt><dd>{$t("立即保存")}</dd><dt>Ctrl P</dt><dd>{$t("快速查找主题")}</dd><dt>Ctrl Shift F</dt><dd>{$t("跨主题搜索")}</dd></dl>
@@ -3050,7 +3130,7 @@
         <div class="compare"><label>{$t("恢复草稿")}<textarea readonly value={recovery?.text}></textarea></label><label>{$t("主题库内容")}<textarea readonly value={recovery?.disk.text}></textarea></label></div>
         <div class="modal-actions"><button onclick={() => exportMarkdown(recovery?.text)}>{$t("另存草稿副本")}</button><button onclick={() => { dialog = null; }}>{$t("暂不恢复")}</button><button class="primary" disabled={!writable} onclick={recoverDraft}>{$t("恢复草稿继续编辑")}</button></div>
       {/if}
-      {#if dialogError}<p class="dialog-error" role="alert">{dialogError}</p>{/if}
+      {#if dialogError && !settingsDialog}<p class="dialog-error" role="alert">{dialogError}</p>{/if}
     </div>
   </div>
 {/if}

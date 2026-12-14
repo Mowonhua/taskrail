@@ -31,3 +31,4 @@
 | S-04 | 兼容 | 系统早于 Windows 11 22H2 时，Acrylic 请求使用同等透明的系统 Blur，窗口仍透明且失焦策略保留；支持系统背景属性的版本继续使用 Acrylic | src-tauri/src/window_material.rs::tests::acrylic_effect_degrades_to_blur_before_system_backdrop |
 | S-05 | 正常 | 桌面端以透明主题启动时不先触发 `opaque` 材质调用，待首帧材质与内容就绪后触发 `onready` 显示窗口，且不叠加 CSS 启动透明度淡入 | src/lib/session/app-integration.test.ts::App 主题导入与持久化 > 桌面端以透明主题启动时不先切到实色\，原生材质完成后才触发窗口显示就绪回调 |
 | S-06 | 边界 | 已处于透明状态时切换明暗模式或失焦偏好，在等待原生调用期间保持网页透明不闪回实色；后续失败或不支持时回落为实色 | src/lib/window-material.test.ts::窗口材质协调 > 已透明时调整明暗或失焦偏好\，在等待原生完成期间不闪回实色, src/lib/window-material.test.ts::窗口材质协调 > 已透明后后续切换失败或不支持时回落为实色 |
+| S-07 | 正常 | “外观”中的三个明暗模式预览采用所选主题的浅色与深色配色，点击或用方向键选择后立即应用并持久化。切换界面语言不改变当前选择 | src/lib/session/app-integration.test.ts::App 主题导入与持久化 > 设置中选择双色深色并保存\，重新挂载恢复同一主题与完整配色, src/lib/session/app-integration.test.ts::主题下拉菜单 > 方向键只浏览\，Escape 取消并保留设置弹窗\，Enter 确认 |

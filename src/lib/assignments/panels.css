@@ -1,6 +1,4 @@
 .assignment-panel { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
-.assignment-panel h3 { font-size: 13px; font-weight: 600; margin: 14px 8px 5px; color: var(--muted); }
-.assignment-panel h3:first-child { margin-top: 0; }
 .assignment-panel .assignment-link {
   display: flex;
   flex: 1;
@@ -24,3 +22,17 @@
 .assignment-panel .assignment-empty { margin: 6px 8px; color: var(--muted); }
 .assignment-panel [role=alert] { color: var(--danger); }
 .assignment-panel time { font-variant-numeric: tabular-nums; }
+
+.assignments .assignment-panel h2:not(:first-child) { margin-top: 28px; }
+.assignments .assignment-panel .assignment-link { align-items: center; gap: 14px; padding: 12px 10px; }
+.assignments .assignment-text { flex: 1; }
+.assignments .assignment-title { font-size: 14px; font-weight: 500; }
+.assignments .assignment-meta { justify-content: space-between; }
+.assignments .assignment-link > .project-icon { opacity: 0; transition: opacity 120ms, transform 140ms; }
+.assignments .assignment-link:is(:hover, :focus-visible) > .project-icon { opacity: 1; transform: translate(2px, -2px); color: var(--accent); }
+.assignments .assignment-empty { margin: 32px 0; font-size: 14px; }
+@media (max-width: 560px) {
+  .assignments .assignment-panel .assignment-link { padding-inline: 0; gap: 10px; }
+  .assignments .assignment-link > .project-icon { display: none; }
+  .assignments .assignment-title { white-space: normal; }
+}

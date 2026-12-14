@@ -700,6 +700,12 @@ function themeControl(name: string): HTMLButtonElement {
   return select;
 }
 
+async function chooseMode(value: string): Promise<void> {
+  document.querySelector<HTMLInputElement>(`#settings-mode input[value="${value}"]`)!.click();
+  await tick();
+  expect(document.querySelector<HTMLInputElement>('#settings-mode input:checked')?.value).toBe(value);
+}
+
 async function chooseThemeSetting(name: string, value: string): Promise<void> {
   const select = themeControl(name); select.click(); await tick();
   const popup = document.getElementById(select.getAttribute('aria-controls')!)!;
@@ -822,7 +828,7 @@ describe('主题下拉菜单', () => {
     await start(['- [ ] 原始任务\n']);
     button('设置').click(); await tick();
     expect(document.activeElement).toBe(themeControl('语言'));
-    const control = themeControl('明暗模式');
+    const control = themeControl('主题');
     const original = control.value;
     control.focus();
     const press = async (key: string) => {
@@ -831,13 +837,14 @@ describe('主题下拉菜单', () => {
     };
     await press('ArrowDown'); await press('End');
     expect(control.value).toBe(original);
-    expect(document.getElementById(control.getAttribute('aria-activedescendant')!)?.textContent).toContain('深色');
+    expect(document.getElementById(control.getAttribute('aria-activedescendant')!)?.textContent).toContain(builtInThemes.at(-1)!.name);
     await press('Escape');
     expect(control.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(document.activeElement).toBe(control);
     await press('End'); await press('Enter');
-    expect(control.value).toBe('dark');
+    expect(control.value).toBe(builtInThemes.at(-1)!.id);
+    await chooseMode('dark');
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(control.getAttribute('aria-expanded')).toBe('false');
   });
@@ -893,6 +900,11 @@ describe('正文段首缩进', () => {
     expect(document.documentElement.style.getPropertyValue('--paragraph-indent')).toBe('2em');
     expect([...document.querySelectorAll('.cm-line.fm-paragraph')].map(line => line.textContent)).toEqual(['段落正文']);
     button('设置').click(); await tick();
+    const appearance = button('外观');
+    appearance.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await tick();
+    expect(document.activeElement).toBe(button('阅读与编辑'));
+    expect(button('阅读与编辑').getAttribute('aria-current')).toBe('page');
     const slider = document.querySelector<HTMLInputElement>('#settings-paragraph-indent')!;
     expect(slider.value).toBe('2');
     slider.value = '0'; slider.dispatchEvent(new Event('input', { bubbles: true })); await tick();
@@ -931,6 +943,7 @@ describe('App 更多操作菜单', () => {
     button('收起画布').click(); await vi.waitFor(() => expect(document.querySelector('.canvas-page')).toBeNull());
     const original = (await topicStore.read(firstTopic.id)).text;
     button('设置').click(); await tick();
+    button('阅读与编辑').click(); await tick();
     expect(themeControl('画布预览').value).toBe('compact');
     for (const value of ['medium', 'spacious', 'compact', 'spacious']) {
       await chooseThemeSetting('画布预览', value);
@@ -1138,7 +1151,7 @@ describe('App 主题导入与持久化', () => {
     await remount(); button('设置').click(); await tick();
     const restored = document.querySelector<HTMLInputElement>('#settings-keep-transparent-on-blur')!;
     expect(restored.checked).toBe(true);
-    await chooseThemeSetting('明暗模式', 'dark');
+    await chooseMode('dark');
     await vi.waitFor(() => expect(desktopBoundary.invoke).toHaveBeenLastCalledWith('set_window_material', { material: 'acrylic', theme: 'dark', keepTransparentOnBlur: true }));
     await chooseThemeSetting('主题', 'paper');
     await vi.waitFor(() => expect(desktopBoundary.invoke).toHaveBeenLastCalledWith('set_window_material', { material: 'opaque', theme: 'dark', keepTransparentOnBlur: true }));
@@ -1200,10 +1213,10 @@ describe('App 主题导入与持久化', () => {
 
   it('设置中选择双色深色并保存，重新挂载恢复同一主题与完整配色', async () => {
     await start(['# 主题验收\n']); button('设置').click(); await tick();
-    await chooseThemeSetting('主题', 'mono'); await chooseThemeSetting('明暗模式', 'dark');
+    await chooseThemeSetting('主题', 'mono'); await chooseMode('dark');
     await vi.waitFor(async () => expect((await files.loadConfig())?.preferences).toMatchObject({ themeId: 'mono', theme: 'dark' }));
     await remount(); button('设置').click(); await tick();
-    expect(themeControl('主题').value).toBe('mono'); expect(themeControl('明暗模式').value).toBe('dark');
+    expect(themeControl('主题').value).toBe('mono'); expect(document.querySelector<HTMLInputElement>('#settings-mode input:checked')?.value).toBe('dark');
     expect(document.documentElement.dataset.monochrome).toBe('true');
     expect(document.documentElement.dataset.corners).toBe('square');
     for (const key of paletteKeys) expect(document.documentElement.style.getPropertyValue(`--${key}`)).toBe(builtInThemes[1].dark[key]);
@@ -1211,7 +1224,7 @@ describe('App 主题导入与持久化', () => {
 
   it('文件输入导入双模式主题后自动选择，保存并重启恢复自制配色', async () => {
     await start(['# 导入主题\n']); button('设置').click(); await tick();
-    await chooseThemeSetting('明暗模式', 'light'); await importThemeFile(JSON.stringify(customTheme));
+    await chooseMode('light'); await importThemeFile(JSON.stringify(customTheme));
     expect(themeControl('主题').value).toBe(customTheme.id);
     expect(document.documentElement.style.getPropertyValue('--canvas')).toBe('#ABCDEF');
     expect(document.documentElement.dataset.corners).toBe('square');
@@ -1225,7 +1238,7 @@ describe('App 主题导入与持久化', () => {
     expect(themeControl('主题').value).toBe(customTheme.id);
     expect(document.documentElement.style.getPropertyValue('--control-shadow')).toBe(customTheme.appearance!.light['control-shadow']);
     expect(document.documentElement.style.getPropertyValue('--control-radius')).toBe('9px');
-    await chooseThemeSetting('明暗模式', 'dark');
+    await chooseMode('dark');
     expect(document.documentElement.dataset.corners).toBe('square');
     expect(document.documentElement.style.getPropertyValue('--canvas')).toBe('#123456');
     expect(document.documentElement.style.getPropertyValue('--control-shadow')).toBe(customTheme.appearance!.dark['control-shadow']);
@@ -1242,7 +1255,7 @@ describe('App 主题导入与持久化', () => {
 
   it('非法文件显示错误，保留已选择的主题及持久化配置', async () => {
     await start(['# 非法导入\n']); button('设置').click(); await tick();
-    await chooseThemeSetting('主题', 'mono'); await chooseThemeSetting('明暗模式', 'dark');
+    await chooseThemeSetting('主题', 'mono'); await chooseMode('dark');
     await vi.waitFor(async () => expect((await files.loadConfig())?.preferences.themeId).toBe('mono'));
     await importThemeFile(JSON.stringify({ ...customTheme, dark: { canvas: 'url(https://example.com)' } }));
     expect(document.querySelector('.dialog-error')?.textContent).toContain('THEME_INVALID');
@@ -1278,12 +1291,12 @@ describe('App 主题导入与持久化', () => {
     const preference = { get matches() { return systemDark; }, media: '(prefers-color-scheme: dark)', onchange: null, addListener() {}, removeListener() {}, addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events) } as MediaQueryList;
     vi.spyOn(window, 'matchMedia').mockReturnValue(preference);
     await start(['# 系统主题\n']); button('设置').click(); await tick();
-    await chooseThemeSetting('主题', 'mono'); await chooseThemeSetting('明暗模式', 'system');
+    await chooseThemeSetting('主题', 'mono'); await chooseMode('system');
     expect(document.documentElement.style.getPropertyValue('--canvas')).toBe('#F8FAFC');
     systemDark = true; events.dispatchEvent(new Event('change')); await tick();
     expect(document.documentElement.style.getPropertyValue('--canvas')).toBe('#0A0A0A');
-    expect(themeControl('明暗模式').value).toBe('system');
-    await chooseThemeSetting('明暗模式', 'light');
+    expect(document.querySelector<HTMLInputElement>('#settings-mode input:checked')?.value).toBe('system');
+    await chooseMode('light');
     systemDark = false; events.dispatchEvent(new Event('change')); await tick();
     systemDark = true; events.dispatchEvent(new Event('change')); await tick();
     expect(document.documentElement.style.getPropertyValue('--canvas')).toBe('#F8FAFC');
@@ -2484,6 +2497,7 @@ describe('主界面任务讨论与委托', () => {
     document.querySelector('.fm-task-checkbox')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     await tick();
     expect(document.querySelector('.fm-context-menu')?.textContent).not.toContain('委托给 Agent');
+    expect(document.querySelector('.assignment-nav')).toBeNull();
     button('评论').click();
     await vi.waitFor(() => expect(document.querySelector('.fm-task-comments textarea')).not.toBeNull());
     const input = document.querySelector<HTMLTextAreaElement>('.fm-task-comments textarea')!;
@@ -2521,7 +2535,14 @@ describe('主界面任务讨论与委托', () => {
       includeHistory: true, context: [], autoComplete: false,
     });
     button('委托列表').click(); await tick();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(button('委托列表').getAttribute('aria-current')).toBe('page');
+    expect(document.querySelector('.main-pane .assignment-panel')).not.toBeNull();
     await vi.waitFor(() => expect(document.querySelector('.assignment-panel')?.textContent).toContain('小墨'));
+    document.querySelector<HTMLButtonElement>('.assignments .assignment-link')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.editor-region.offscreen')).toBeNull());
+    await vi.waitFor(() => expect(document.activeElement).toBe(documentInput()));
+    expect(documentInput().textContent).toContain('补充');
     expect(actions.filter(item => item.action === 'delegate')).toHaveLength(1);
   });
 
@@ -2871,6 +2892,7 @@ it('原生设置取消恢复不触发写入，备份等待正文与配置保存�
   await start(['原文']);
   await paste('本地编辑');
   button('设置').click(); await tick();
+  button('备份与更新').click(); await tick();
   document.querySelector<HTMLElement>('.settings-backups summary')!.click();
   await vi.waitFor(() => expect(button(/^恢复 .* 的备份/)).toBeDefined());
   button(/^恢复 .* 的备份/).click(); await tick();
