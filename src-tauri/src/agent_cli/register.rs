@@ -1,7 +1,7 @@
 use super::{
-    binding::BoundAgent,
+    binding::{stdio_store, BoundAgent},
     client::config_error,
-    workspace::{connection_store, private_temp_file, resolve_store},
+    workspace::private_temp_file,
 };
 use crate::{
     agent_tools::{ToolError, ToolResult},
@@ -54,7 +54,7 @@ pub(super) async fn register(name: &str, as_json: bool) -> Result<(), ToolError>
     let command = executable
         .to_str()
         .ok_or_else(|| config_error("程序路径必须为有效的 Unicode 文本。"))?;
-    let directory = resolve_store(&connection_store()?.join("stdio"))?;
+    let directory = stdio_store()?;
     // 先确认能创建私有文件，避免在无法保存凭证时创建账户。
     fs::create_dir_all(&directory)
         .and_then(|_| private_temp_file(&directory))
@@ -63,6 +63,28 @@ pub(super) async fn register(name: &str, as_json: bool) -> Result<(), ToolError>
     let result = finish(response, command, &directory).await.map_err(|error| {
         ToolError::new(&error.code, "已创建 Agent，但未完成绑定。请在原服务的「设置 → Agent」中检查接入状态并重新配对。")
     })?;
+    print_guide(result, as_json)
+}
+
+pub(super) async fn unregister(id: &str, as_json: bool) -> Result<(), ToolError> {
+    let agent = BoundAgent::open(id).await?;
+    let (agent_id, removed) = agent.unregister().await?;
+    let mut guide = format!(
+        "已注销 Taskrail Agent（{agent_id}）。请停止当前 Bot 对应的 MCP 服务，并仅移除启动参数为 mcp --binding {id} 的 taskrail-agent 配置。保留其他绑定。"
+    );
+    if !removed {
+        guide.push_str(" 本机凭证清理未完成，请检查绑定目录权限。");
+    }
+    print_guide(
+        json!({
+            "agentId":agent_id, "bindingId":id, "unregistered":true,
+            "credentialsRemoved":removed, "guide":guide,
+        }),
+        as_json,
+    )
+}
+
+fn print_guide(result: Value, as_json: bool) -> Result<(), ToolError> {
     let mut output = io::stdout().lock();
     if as_json {
         writeln!(output, "{result}")
@@ -72,7 +94,7 @@ pub(super) async fn register(name: &str, as_json: bool) -> Result<(), ToolError>
     .map_err(|_| {
         ToolError::new(
             "OUTPUT_FAILED",
-            "已注册，无法写入标准输出。请在 Agent 设置中查看启动配置。",
+            "操作已完成，但无法写入标准输出。请在 Agent 设置中确认结果。",
         )
     })
 }

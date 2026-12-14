@@ -73,6 +73,24 @@ async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
     assert!(agents[0].rights.can_manage && agents[0].rights.can_use);
     assert_eq!(agents[0].has_valid_credential, Some(true));
     assert!(store.repo.local().agents().unwrap().is_empty());
+    let file = dir
+        .path()
+        .join(format!("{}.dpapi", output["bindingId"].as_str().unwrap()));
+    let request = json!({"action":"delete_agent","params":{"agent":output["agentId"]}});
+    let state = Ok(store.clone());
+    for (index, authorized) in [(1, false), (0, true)] {
+        let result = crate::topics::client::delete_and_cleanup(
+            &state,
+            &pending,
+            request.clone(),
+            Some(connections[index]["remote"].clone()),
+            dir.path(),
+        )
+        .await;
+        assert_eq!(result.is_ok(), authorized);
+        assert_eq!(file.exists(), !authorized);
+        assert_eq!(file.with_extension("lock").exists(), !authorized);
+    }
     user.logout().unwrap();
     assert_eq!(
         target.register("Forbidden".into()).await.unwrap_err().code,
@@ -144,5 +162,27 @@ async fn local_registration_exchanges_a_private_ticket_over_the_user_pipe() {
     assert!(
         serde_json::from_value::<Request>(json!({"action":"delete_agent","agent":"a"})).is_err()
     );
+    let file = dir
+        .path()
+        .join(format!("{}.dpapi", output["bindingId"].as_str().unwrap()));
+    assert!(crate::agent_cli::binding::cleanup_deleted(
+        dir.path(),
+        output["bindingId"].as_str().unwrap(),
+        "other"
+    )
+    .await
+    .is_err());
+    assert!(file.exists());
+    crate::topics::client::delete_and_cleanup(
+        &Ok(store.clone()),
+        &PendingSessions::default(),
+        json!({"action":"delete_agent","params":{"agent":output["agentId"]}}),
+        None,
+        dir.path(),
+    )
+    .await
+    .unwrap();
+    assert!(!file.exists());
+    assert!(!file.with_extension("lock").exists());
     listener.abort();
 }

@@ -229,6 +229,58 @@ pub(crate) async fn topic_rpc(
     request: Value,
     remote: Option<Value>,
 ) -> std::result::Result<Value, RpcError> {
+    #[cfg(not(target_os = "android"))]
+    if request["action"] == "delete_agent" {
+        if let Ok(root) = crate::agent_cli::binding::stdio_store() {
+            if root.is_dir() {
+                return delete_and_cleanup(state.inner(), &pending, request, remote, &root).await;
+            }
+        }
+    }
+    dispatch(state.inner(), &pending, request, remote).await
+}
+
+#[cfg(not(target_os = "android"))]
+async fn delete_and_cleanup(
+    state: &Result<Arc<LocalStore>>,
+    pending: &vault::PendingSessions,
+    request: Value,
+    remote: Option<Value>,
+    root: &std::path::Path,
+) -> std::result::Result<Value, RpcError> {
+    let agent = request["params"]["agent"]
+        .as_str()
+        .ok_or_else(|| TopicError::invalid("请指定 Agent。"))?
+        .to_owned();
+    // 删除后服务端不再保留绑定 ID。预读失败不能阻止管理者注销。
+    let binding = dispatch(
+        state,
+        pending,
+        serde_json::json!({
+            "action":"agent_binding", "params":{"agent":agent}
+        }),
+        remote.clone(),
+    )
+    .await
+    .ok();
+    let result = dispatch(state, pending, request, remote).await?;
+    if let Some(id) = binding
+        .as_ref()
+        .and_then(|value| value["bindingId"].as_str())
+    {
+        if let Err(error) = crate::agent_cli::binding::cleanup_deleted(root, id, &agent).await {
+            eprintln!("已注销 Agent，本机绑定清理未完成：{}", error.code);
+        }
+    }
+    Ok(result)
+}
+
+async fn dispatch(
+    state: &Result<Arc<LocalStore>>,
+    pending: &vault::PendingSessions,
+    request: Value,
+    remote: Option<Value>,
+) -> std::result::Result<Value, RpcError> {
     if let Some(remote) = remote {
         if matches!(
             request["action"].as_str(),
@@ -241,7 +293,7 @@ pub(crate) async fn topic_rpc(
         }
         return remote_rpc(remote, request).await;
     }
-    let store = state.inner().clone()?;
+    let store = state.clone()?;
     Ok(tauri::async_runtime::spawn_blocking(move || {
         Rpc::parse(request)?.embedded(&store, Identity::Local)
     })

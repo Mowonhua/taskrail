@@ -69,6 +69,38 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
+pub(crate) fn stdio_store() -> Result<PathBuf, ToolError> {
+    resolve_store(&connection_store()?.join("stdio"))
+}
+
+pub(crate) async fn cleanup_deleted(root: &Path, id: &str, agent: &str) -> Result<(), ToolError> {
+    let binding = BoundAgent::new(id, root)?;
+    if binding.file.try_exists().map_err(|_| invalid())?
+        || binding
+            .file
+            .with_extension("lock")
+            .try_exists()
+            .map_err(|_| invalid())?
+    {
+        binding.remove_if_owned(agent).await?;
+    }
+    Ok(())
+}
+
+struct BindingLock<'a> {
+    agent: &'a BoundAgent,
+    _file: File,
+}
+
+impl Drop for BindingLock<'_> {
+    fn drop(&mut self) {
+        // 仍持有排他锁。等待者获取旧文件的锁后必须确认它仍是有效的路径。
+        if matches!(self.agent.file.try_exists(), Ok(false)) {
+            let _ = fs::remove_file(self.agent.file.with_extension("lock"));
+        }
+    }
+}
+
 impl BoundAgent {
     pub(super) fn new(id: &str, root: &Path) -> Result<Self, ToolError> {
         let uuid = Uuid::parse_str(id).map_err(|_| config_error("绑定 ID 须为完整 UUID。"))?;
@@ -84,13 +116,43 @@ impl BoundAgent {
     }
 
     pub(super) async fn open(id: &str) -> Result<Self, ToolError> {
-        let root = resolve_store(&connection_store()?.join("stdio"))?;
-        let mut agent = Self::new(id, &root)?;
+        let mut agent = Self::new(id, &stdio_store()?)?;
         if agent.file.try_exists().map_err(|_| invalid())? {
             let session = agent.refresh(None).await?;
             *agent.session.get_mut() = Some(session);
         }
         Ok(agent)
+    }
+
+    pub(super) async fn unregister(&self) -> Result<(String, bool), ToolError> {
+        let guard = self.session.lock().await;
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| config_error("找不到已配对的本机绑定，无法注销。"))?;
+        let result = session
+            .client
+            .call(json!({
+                "action":"unregister_agent","params":{"bindingId":self.id}
+            }))
+            .await?;
+        if !result.is_null() {
+            return Err(config_error(
+                "未收到有效的注销结果，请在 Agent 设置中核对。",
+            ));
+        }
+        let removed = self.remove_if_owned(&session.agent_id).await.is_ok();
+        Ok((session.agent_id.clone(), removed))
+    }
+
+    async fn remove_if_owned(&self, agent_id: &str) -> Result<(), ToolError> {
+        let _lock = self.lock().await?;
+        if !self.file.try_exists().map_err(|_| invalid())? {
+            return Ok(());
+        }
+        if self.load()?.agent_id != agent_id {
+            return Err(mismatch());
+        }
+        fs::remove_file(&self.file).map_err(|_| write_error())
     }
 
     pub(crate) async fn pending(&self) -> bool {
@@ -235,21 +297,39 @@ impl BoundAgent {
         ))
     }
 
-    async fn lock(&self) -> Result<File, ToolError> {
+    async fn lock(&self) -> Result<BindingLock<'_>, ToolError> {
         fs::create_dir_all(self.file.parent().ok_or_else(write_error)?)
             .map_err(|_| write_error())?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.file.with_extension("lock"))
-            .map_err(|_| write_error())?;
+        let path = self.file.with_extension("lock");
         let start = std::time::Instant::now();
         loop {
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .map_err(|_| write_error())?;
             match file.try_lock() {
-                Ok(()) => return Ok(file),
+                Ok(()) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if file.metadata().map_err(|_| write_error())?.nlink() == 0 {
+                            continue;
+                        }
+                    }
+                    #[cfg(windows)]
+                    if !path.try_exists().map_err(|_| write_error())? {
+                        continue;
+                    }
+                    return Ok(BindingLock {
+                        agent: self,
+                        _file: file,
+                    });
+                }
                 Err(TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(30) => {
+                    drop(file);
                     tokio::time::sleep(Duration::from_millis(50)).await
                 }
                 Err(TryLockError::WouldBlock) => {

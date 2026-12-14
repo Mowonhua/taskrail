@@ -419,6 +419,38 @@ fn idle_binding_allows_delegation_and_review_until_refresh_expiration() {
     )
     .unwrap();
     let worker_token = Some(session(&worker_refreshed));
+    let unregister = |binding: &Value| json!({"bindingId":binding["bindingId"]});
+    for token in [None, worker_token] {
+        assert_eq!(
+            rpc(
+                &repo,
+                token,
+                "unregister_agent",
+                unregister(&reviewer_binding)
+            )
+            .unwrap_err()
+            .code,
+            "TOPIC_FORBIDDEN"
+        );
+    }
+    assert!(rpc(
+        &repo,
+        worker_token,
+        "unregister_agent",
+        json!({"bindingId":worker_binding["bindingId"],"agent":reviewer.id})
+    )
+    .is_err());
+    assert_eq!(
+        rpc(
+            &repo,
+            worker_token,
+            "unregister_agent",
+            unregister(&worker_binding)
+        )
+        .unwrap_err()
+        .code,
+        "TOPIC_INVALID"
+    );
     let claimed = rpc(&repo, worker_token, "claim", json!({"id":assignment["id"]})).unwrap();
     rpc(
         &repo,
@@ -434,6 +466,17 @@ fn idle_binding_allows_delegation_and_review_until_refresh_expiration() {
         refresh_params(&reviewer_binding, &reviewer_signed),
     )
     .unwrap();
+    assert_eq!(
+        rpc(
+            &repo,
+            Some(session(&reviewer_refreshed)),
+            "unregister_agent",
+            unregister(&reviewer_binding)
+        )
+        .unwrap_err()
+        .code,
+        "TOPIC_INVALID"
+    );
     let accepted = rpc(
         &repo,
         Some(session(&reviewer_refreshed)),

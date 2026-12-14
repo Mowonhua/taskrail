@@ -42,6 +42,10 @@ fn command() -> Command {
             .after_help("注册目标取自「设置 → 服务」，不接受 --url、--workspace 或环境变量指定的服务。")
             .arg(Arg::new("name").long("name").required(true).value_name("NAME").help("Agent 名称"))
             .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("输出带 MCP 启动配置和接入指引的 JSON")))
+        .subcommand(Command::new("unregister")
+            .about("永久注销当前 STDIO 绑定的 Agent 并返回 MCP 移除指引")
+            .arg(Arg::new("binding").long("binding").required(true).value_name("UUID").help("当前 Bot 的独立绑定 ID"))
+            .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("输出 JSON 注销结果和移除指引")))
         .subcommand(Command::new("connect")
             .about("从标准输入读取 Agent 会话令牌并绑定工作区与服务")
             .arg(Arg::new("certificate")
@@ -138,6 +142,13 @@ async fn run_command() -> Result<(), ToolError> {
         }
         let name = params.get_one::<String>("name").expect("必填名称");
         return register::register(name, params.get_flag("json")).await;
+    }
+    if name == "unregister" {
+        if args.contains_id("workspace") || args.contains_id("url") {
+            return Err(config_error("独立绑定不能与 --workspace 或 --url 混用。"));
+        }
+        let id = params.get_one::<String>("binding").expect("必填绑定 ID");
+        return register::unregister(id, params.get_flag("json")).await;
     }
     let request = ACTIONS
         .iter()

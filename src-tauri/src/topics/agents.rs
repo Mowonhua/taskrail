@@ -169,25 +169,53 @@ impl TopicAccess<'_> {
     pub fn delete_agent(&self, agent: &str) -> Result<()> {
         self.write_user(|tx, actor| {
             require_manager(tx, actor, agent)?;
-            if tx
-                .prepare(
-                    "SELECT 1 FROM topic_delegations WHERE (agent=?1 OR reviewer=?1)
-                 AND state IN ('pending','running','delivered','cancelling')",
-                )?
-                .exists([agent])?
-            {
-                return Err(TopicError::invalid(
-                    "请先结束该 Agent 参与执行或验收的委托。",
-                ));
-            }
-            tx.execute("DELETE FROM topic_inbox WHERE recipient=?1", [agent])?;
-            tx.execute("DELETE FROM topic_comment_likes WHERE actor=?1", [agent])?;
-            tx.execute("DELETE FROM agent_grants WHERE agent_id=?1", [agent])?;
-            revoke_credentials(tx, agent)?;
-            if tx.execute("DELETE FROM accounts WHERE id=?1 AND kind='agent'", [agent])? != 1 {
-                return Err(forbidden());
-            }
-            Ok(())
+            delete_account(tx, agent)
         })
     }
+
+    pub(super) fn unregister_agent(&self, binding_id: &str) -> Result<()> {
+        self.repo.write(|tx| {
+            let (actor, kind) = self.identity(tx)?;
+            if kind != AccountKind::Agent {
+                return Err(forbidden());
+            }
+            let bound: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_binding_sessions s
+                 JOIN agent_bindings b ON b.id=s.binding_id
+                 WHERE b.id=?1 AND b.agent_id=?2 AND s.token_hash=?3)",
+                params![
+                    binding_id,
+                    actor,
+                    self.session_hash().ok_or_else(forbidden)?
+                ],
+                |row| row.get(0),
+            )?;
+            if !bound {
+                return Err(forbidden());
+            }
+            delete_account(tx, &actor)
+        })
+    }
+}
+
+fn delete_account(tx: &Transaction<'_>, agent: &str) -> Result<()> {
+    if tx
+        .prepare(
+            "SELECT 1 FROM topic_delegations WHERE (agent=?1 OR reviewer=?1)
+         AND state IN ('pending','running','delivered','cancelling')",
+        )?
+        .exists([agent])?
+    {
+        return Err(TopicError::invalid(
+            "请先结束该 Agent 参与执行或验收的委托。",
+        ));
+    }
+    tx.execute("DELETE FROM topic_inbox WHERE recipient=?1", [agent])?;
+    tx.execute("DELETE FROM topic_comment_likes WHERE actor=?1", [agent])?;
+    tx.execute("DELETE FROM agent_grants WHERE agent_id=?1", [agent])?;
+    revoke_credentials(tx, agent)?;
+    if tx.execute("DELETE FROM accounts WHERE id=?1 AND kind='agent'", [agent])? != 1 {
+        return Err(forbidden());
+    }
+    Ok(())
 }

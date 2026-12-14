@@ -656,7 +656,7 @@ async fn stdio_pairing_is_private_to_each_binding() {
         assert_ne!(std::fs::read(&file).unwrap(), bytes);
         agents.push((agent, id.to_owned(), file, restarted));
     }
-    let [(first, first_id, file, mut a), (second, _, other_file, mut b)] =
+    let [(first, first_id, file, mut a), (second, second_id, other_file, mut b)] =
         agents.try_into().ok().unwrap();
     let mut concurrent = start(&first_id);
     assert_eq!(profile(&mut concurrent)["data"], first);
@@ -673,7 +673,30 @@ async fn stdio_pairing_is_private_to_each_binding() {
     data(rpc("revoke_agent_session", json!({"agent":first["id"]})).await).await;
     assert_eq!(profile(&mut a)["error"]["code"], "UNAUTHORIZED");
     assert!(!file.exists());
+    assert!(!file.with_extension("lock").exists());
     assert_eq!(profile(&mut b)["data"], second);
+
+    let unregister = |id: &str| {
+        env_cli(&url, token)
+            .env("TASKRAIL_AGENT_CONFIG_DIR", &store)
+            .args(["unregister", "--binding", id, "--json"])
+            .output()
+            .unwrap()
+    };
+    assert_error(unregister(&first_id), "AGENT_CONFIG_ERROR", token);
+    assert_eq!(profile(&mut b)["data"], second);
+    let deleted = result(unregister(&second_id));
+    assert_eq!(deleted["agentId"], second["id"]);
+    assert_eq!(deleted["credentialsRemoved"], true);
+    assert!(deleted["guide"].as_str().unwrap().contains(&second_id));
+    assert!(!deleted.to_string().contains(token));
+    assert!(!other_file.exists());
+    assert!(!other_file.with_extension("lock").exists());
+    assert_eq!(profile(&mut b)["error"]["code"], "UNAUTHORIZED");
+    assert!(!other_file.with_extension("lock").exists());
+    let remaining = data(rpc("agents", json!({})).await).await;
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["profile"]["id"], first["id"]);
 }
 
 impl Drop for StdioMcp {
