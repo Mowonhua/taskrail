@@ -21,6 +21,8 @@ import { createTaskAnchors, getTaskAnchors } from '../editor/task-anchors';
 import { BrowserTopicPort, type CreateTopicInput, type SaveTopicInput, type TopicSummary, type UpdateTopicInput } from '../topics';
 import { exportTopicZip } from './topic-transfer';
 import { SaveCoordinator } from './save-coordinator';
+import { serviceScopeKey, type ServiceConnection } from '../collaboration/connections';
+import type { AgentGrant } from '../collaboration/client';
 
 const canvasBoundary = vi.hoisted(() => ({
   addImage: null as null | (() => void),
@@ -62,6 +64,7 @@ const desktopBoundary = vi.hoisted(() => ({
   resized: null as null | (() => void),
   focused: null as null | ((event: { payload: boolean }) => void),
   restored: null as null | (() => void),
+  agentRegistered: null as null | ((event: { payload: { serviceId: string; agentId: string; name: string } }) => void),
   maximized: false,
   invoke: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => true),
   minimize: vi.fn(async () => {}),
@@ -77,10 +80,14 @@ const desktopBoundary = vi.hoisted(() => ({
   exitCard: vi.fn<() => Promise<void>>(async () => {}),
   openDialog: vi.fn<() => Promise<string | string[] | null>>(async () => null),
 }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: async (event: string, callback: () => void) => {
+vi.mock('@tauri-apps/api/event', () => ({ listen: async (event: string, callback: NonNullable<typeof desktopBoundary.agentRegistered> | (() => void)) => {
   if (event === 'taskrail:window-restored') {
-    desktopBoundary.restored = callback;
+    desktopBoundary.restored = callback as () => void;
     return () => { desktopBoundary.restored = null; };
+  }
+  if (event === 'agent-registered') {
+    desktopBoundary.agentRegistered = callback;
+    return () => { desktopBoundary.agentRegistered = null; };
   }
   return () => {};
 } }));
@@ -141,6 +148,7 @@ function topicRecoveryPath(id: string): string {
 }
 async function dispatchNativeInvoke(command: string, args?: Record<string, unknown>): Promise<unknown> {
   if (command === 'read_topic_connections') return [];
+  if (command === 'read_agent_registration') return { serviceId: 'local', enabled: false };
   if (command === 'topic_service_info') return { running: false, lan: false, urls: [] };
   if (command === 'topic_rpc') {
     const { action } = args?.request as { action: string };
@@ -2694,12 +2702,21 @@ describe('主界面多服务接线', () => {
   const profile = { id: 'local', name: '远端用户', kind: 'user', avatar: null };
   const url = 'https://service.example';
   const token = 'device-token';
+  const remoteId = serviceScopeKey({ url }, profile.id);
   let remote: BrowserTopicPort;
   let role: string;
   let grantId: string;
   let delayRead: Promise<void> | undefined;
   let offline: boolean;
-  let stored: unknown[];
+  let stored: ServiceConnection[];
+  let registrationService: string;
+  let registrationSettings: Set<string>;
+  let finishPairing: Promise<void> | undefined;
+  let saveVault: () => Promise<void>;
+  let rejectRegistration: boolean;
+  let rejectRegistrationRead: boolean;
+  let agents: AgentGrant[];
+  let localAgentReads: number;
   let loadingList: Promise<void> | undefined;
   let pull: ((value: unknown) => void) | undefined;
   const requests: string[] = [];
@@ -2712,6 +2729,14 @@ describe('主界面多服务接线', () => {
     delayRead = undefined;
     offline = false;
     stored = [];
+    registrationService = 'local';
+    registrationSettings = new Set();
+    finishPairing = undefined;
+    saveVault = async () => {};
+    rejectRegistration = false;
+    rejectRegistrationRead = false;
+    agents = [];
+    localAgentReads = 0;
     loadingList = undefined;
     pull = undefined;
     remote = new BrowserTopicPort({ dbName: crypto.randomUUID() });
@@ -2720,13 +2745,46 @@ describe('主界面多服务接线', () => {
     desktopBoundary.invoke.mockImplementation(async (command, payload) => {
       const args = payload as Record<string, unknown>;
       if (command === 'read_topic_connections') return stored;
-      if (command === 'write_topic_connections') { stored = args.connections as unknown[]; return; }
+      if (command === 'write_topic_connections') {
+        await saveVault();
+        stored = args.connections as ServiceConnection[];
+        const retained = (serviceId: string) => serviceId === 'local' || stored.some(item => item.id === serviceId);
+        for (const serviceId of registrationSettings) if (!retained(serviceId)) registrationSettings.delete(serviceId);
+        if (!retained(registrationService)) {
+          registrationService = 'local';
+          registrationSettings.delete('local');
+        }
+        return;
+      }
+      if (command === 'read_agent_registration' || command === 'set_agent_registration') {
+        if (command === 'read_agent_registration' && rejectRegistrationRead) throw new Error('read failed');
+        if (command === 'set_agent_registration') {
+          if (rejectRegistration) throw new Error('write failed');
+          const { serviceId, enabled } = args as { serviceId: string; enabled?: boolean };
+          expect(serviceId === 'local' || stored.some(item => item.id === serviceId)).toBe(true);
+          if (enabled === undefined) registrationService = serviceId;
+          else {
+            expect(serviceId).toBe(registrationService);
+            if (enabled) registrationSettings.add(serviceId);
+            else registrationSettings.delete(serviceId);
+          }
+        }
+        return { serviceId: registrationService, enabled: registrationSettings.has(registrationService) };
+      }
+      if (command === 'topic_rpc' && !args.remote && (args.request as { action: string }).action === 'agents') {
+        localAgentReads++;
+        return agents;
+      }
       if (command !== 'topic_rpc' || !args.remote) return dispatchNativeInvoke(String(command), args);
       const { action, params } = args.request as { action: string; params: Record<string, unknown> };
       requests.push(action);
-      if (action === 'pair') return { profile, session: { token, id: 'device', purpose: 'session', expires: Date.now() / 1000 + 3600 } };
+      if (action === 'pair') {
+        await finishPairing;
+        return { profile, session: { token, id: 'device', purpose: 'session', expires: Date.now() / 1000 + 3600 } };
+      }
       expect(args.remote).toEqual({ url, token });
       if (offline) throw { code: 'TOPIC_NETWORK', message: '断网' };
+      if (action === 'logout') return null;
       if (action === 'collab_pull') return new Promise(resolve => { pull = resolve; });
       if (action === 'collab_leave') return null;
       if (action === 'task_activity' || action === 'agents' || action === 'inbox') return [];
@@ -2750,15 +2808,24 @@ describe('主界面多服务接线', () => {
 
   afterEach(async () => { await remote.close(); });
 
-  async function connect() {
+  async function openServices() {
     button('设置').click(); await tick();
+    await vi.waitFor(() => expect(button('服务')).toBeDefined());
     button('服务').click(); await tick();
+  }
+
+  async function submitPairing() {
     button('配对设备').click(); await tick();
     const pair = document.querySelector<HTMLTextAreaElement>('.tr-subpage textarea')!;
     pair.value = JSON.stringify({ url, code: 'once' });
     pair.dispatchEvent(new Event('input', { bubbles: true }));
     await tick();
     button('连接').click();
+  }
+
+  async function connect() {
+    await openServices();
+    await submitPairing();
     await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(2));
     button('关闭对话框').click(); await tick();
     const row = document.querySelectorAll<HTMLButtonElement>('.project-list button')[1];
@@ -2766,13 +2833,165 @@ describe('主界面多服务接线', () => {
   }
 
   async function disconnect() {
-    button('设置').click(); await tick();
-    button('服务').click(); await tick();
+    await openServices();
     document.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click(); await tick();
     button('断开').click();
     await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(1));
     button('关闭对话框').click(); await tick();
   }
+
+  function registrationSwitch(): HTMLInputElement {
+    return document.querySelector<HTMLInputElement>('#agent-auto-registration')!;
+  }
+
+  function currentServiceRow(): string | undefined {
+    return document.querySelector('.tr-connections .tr-collab-row-active')?.textContent;
+  }
+
+  it('自动注册按当前服务持久化，凭据落盘后切换，断开后恢复本机关闭', async () => {
+    await openServices();
+    expect(registrationSwitch().checked).toBe(false);
+    registrationSwitch().click();
+    await vi.waitFor(() => expect(registrationSwitch().checked).toBe(true));
+    let finishSaving!: () => void;
+    const saving = new Promise<void>(resolve => { finishSaving = resolve; });
+    saveVault = () => saving;
+    try {
+      await submitPairing();
+      await vi.waitFor(() => expect(desktopBoundary.invoke.mock.calls.some(([command]) => command === 'write_topic_connections')).toBe(true));
+      expect(registrationService).toBe('local');
+      expect(desktopBoundary.invoke.mock.calls).not.toContainEqual(['set_agent_registration', { serviceId: remoteId }]);
+    } finally { finishSaving(); }
+
+    await vi.waitFor(() => expect(currentServiceRow()).toContain('service.example'));
+    expect(registrationSwitch().checked).toBe(false);
+    registrationSwitch().click();
+    await vi.waitFor(() => expect(registrationSwitch().checked).toBe(true));
+    rejectRegistration = true;
+    button('切换').click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('无法切换服务。'));
+    expect(currentServiceRow()).toContain('service.example');
+    expect(registrationSwitch().checked).toBe(true);
+    rejectRegistration = false;
+    button('切换').click();
+    await vi.waitFor(() => expect(currentServiceRow()).toContain('本机内嵌'));
+    expect(registrationSwitch().checked).toBe(true);
+    button('切换').click();
+    await vi.waitFor(() => expect(currentServiceRow()).toContain('service.example'));
+    button('关闭对话框').click(); await tick();
+    button('通知').click(); await tick();
+    const inboxPicker = document.querySelector<HTMLSelectElement>('select[aria-label="服务与连接"]')!;
+    inboxPicker.value = remoteId;
+    inboxPicker.dispatchEvent(new Event('change', { bubbles: true }));
+    await tick();
+    inboxPicker.value = 'local';
+    inboxPicker.dispatchEvent(new Event('change', { bubbles: true }));
+    await tick();
+    expect(registrationService).toBe(remoteId);
+
+    await remount();
+    await openServices();
+    expect(currentServiceRow()).toContain('service.example');
+    expect(registrationSwitch().checked).toBe(true);
+    button('service.example 更多操作').click(); await tick();
+    button('断开').click();
+    await vi.waitFor(() => expect(currentServiceRow()).toContain('本机内嵌'));
+    expect(registrationSwitch().checked).toBe(false);
+    expect(registrationSettings.size).toBe(0);
+  });
+
+  it('自动注册读取失败时不覆盖，连接和开关保存失败时保留原先状态', async () => {
+    rejectRegistrationRead = true;
+    await remount();
+    await openServices();
+    expect(registrationSwitch().disabled).toBe(true);
+    expect(desktopBoundary.invoke.mock.calls.some(([command]) => command === 'set_agent_registration')).toBe(false);
+    rejectRegistrationRead = false;
+    button('关闭对话框').click(); await tick();
+    await remount();
+
+    await openServices();
+    rejectRegistration = true;
+    registrationSwitch().click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('无法保存 Agent 自动注册设置。'));
+    expect(registrationSwitch().checked).toBe(false);
+    rejectRegistration = false;
+    saveVault = async () => { throw new Error('vault write failed'); };
+    await submitPairing();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('连接未能保存到此设备。'));
+    expect(registrationService).toBe('local');
+    expect(desktopBoundary.invoke.mock.calls).not.toContainEqual(['set_agent_registration', { serviceId: remoteId }]);
+  });
+
+  it('取消配对忽略迟到响应，注销保存失败后重连先清除旧授权', async () => {
+    let releasePairing!: () => void;
+    finishPairing = new Promise<void>(resolve => { releasePairing = resolve; });
+    try {
+      await openServices();
+      await submitPairing();
+      await vi.waitFor(() => expect(requests).toContain('pair'));
+      button('关闭对话框').click(); await tick();
+    } finally { releasePairing(); }
+    await tick();
+    expect(desktopBoundary.invoke.mock.calls.some(([command]) => command === 'write_topic_connections')).toBe(false);
+
+    const topic = await connect();
+    await openServices();
+    registrationSwitch().click();
+    await vi.waitFor(() => expect(registrationSwitch().checked).toBe(true));
+    button('关闭对话框').click(); await tick();
+    await switchTopic(topic);
+    button('个人资料').click(); await tick();
+    saveVault = async () => { throw new Error('vault write failed'); };
+    button('退出登录').click(); await tick();
+    button('确认退出').click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('连接未能保存到此设备。'));
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
+    expect(registrationSettings.has(remoteId)).toBe(true);
+    saveVault = async () => {};
+    button('关闭对话框').click(); await tick();
+
+    await connect();
+    await openServices();
+    expect(registrationService).toBe(remoteId);
+    expect(registrationSwitch().checked).toBe(false);
+  });
+
+  it('注册通知只刷新对应服务，保留编辑并重读刚注册的凭证', async () => {
+    const topic = await connect();
+    await switchTopic(topic);
+    button('设置').click(); await tick();
+    button('Agent').click();
+    await vi.waitFor(() => expect(document.querySelector('.tr-agent-empty')).not.toBeNull());
+    const priorRemoteReads = requests.filter(action => action === 'agents').length;
+    const priorLocalReads = localAgentReads;
+    const registered = { serviceId: 'local', agentId: 'auto', name: '自动接入' };
+    desktopBoundary.agentRegistered!({ payload: registered });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('已自动注册 Agent「自动接入」。'));
+    expect(requests.filter(action => action === 'agents')).toHaveLength(priorRemoteReads);
+    expect(localAgentReads).toBe(priorLocalReads);
+
+    document.querySelector<HTMLButtonElement>('#agent-service')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>('#agent-service-listbox [data-value="local"]')!.click();
+    await vi.waitFor(() => expect(localAgentReads).toBe(priorLocalReads + 1));
+    button('新建 Agent').click(); await tick();
+    const draft = document.querySelector<HTMLInputElement>('.tr-subpage input[type="text"]')!;
+    draft.value = '草稿';
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    const newcomer: AgentGrant = { profile: { id: 'new', name: '新 Agent', avatar: null, kind: 'agent' },
+      rights: { canManage: false, canUse: true }, hasValidCredential: false };
+    agents = [newcomer];
+    desktopBoundary.agentRegistered!({ payload: { serviceId: 'local', agentId: 'new', name: '新 Agent' } });
+    await tick();
+    expect(draft.value).toBe('草稿');
+    expect(localAgentReads).toBe(priorLocalReads + 1);
+    button('返回').click();
+    await vi.waitFor(() => expect(localAgentReads).toBe(priorLocalReads + 2));
+    agents = [{ ...newcomer, hasValidCredential: true }];
+    await vi.waitFor(() => expect(localAgentReads).toBe(priorLocalReads + 3), { timeout: 1500 });
+    await vi.waitFor(() => expect(button(/^新 Agent（/)).toBeDefined());
+    expect(registrationService).toBe(remoteId);
+  });
 
   it('头像直达账户，登录和配对分别在账户与服务页', async () => {
     await connect();
@@ -2780,6 +2999,10 @@ describe('主界面多服务接线', () => {
     const labels = [...document.querySelectorAll('.settings-nav button')].map(item => item.getAttribute('aria-label'));
     expect(labels).toEqual(['外观', '编辑器', '账户', '服务', 'Agent', '系统']);
     expect(button('账户').getAttribute('aria-current')).toBe('page');
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
+    button('服务').click(); await tick();
+    expect(currentServiceRow()).toContain('service.example');
+    button('账户').click(); await tick();
     expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
     button('切换').click(); await tick();
     expect(document.querySelector('.tr-current-account')?.textContent).toContain(profile.name);
@@ -2893,6 +3116,7 @@ describe('主界面多服务接线', () => {
     await paste('离线添加\n');
     await shortcut('s');
     await vi.waitFor(() => expect(document.body.textContent).toContain('等待同步'));
+    expect(registrationService).toBe(remoteId);
     const before = await remote.read(firstTopic.id);
     expect(before.text).not.toContain('离线添加');
     await remote.save({ ...before, text: before.text + '\n另一端', expectedRevision: before.revision, operationId: crypto.randomUUID() });

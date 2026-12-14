@@ -22,6 +22,10 @@ export type ServiceConnection = Connection & (
   | { kind: 'remote'; remote: RemoteService; sessionId: string; sessionExpires: number }
 );
 
+export type ConnectionChange =
+  | { type: 'sign-in' | 'disconnect' | 'logout'; connection: ServiceConnection }
+  | { type: 'profile'; connection: ServiceConnection; profile: Profile };
+
 function isLoopback(host: string): boolean {
   return host === 'localhost' || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '[::1]';
 }
@@ -118,11 +122,16 @@ export function upsertConnection(
   return list.map((item, current) => (current === index ? next : item));
 }
 
-export function removeConnection(
-  list: readonly ServiceConnection[],
-  connectionId: string,
+export function applyConnectionChange(
+  list: ServiceConnection[],
+  change: ConnectionChange,
 ): ServiceConnection[] {
-  return list.filter(item => item.id !== connectionId);
+  const { connection } = change;
+  if (change.type === 'sign-in') return upsertConnection(list, connection);
+  const current = list.find(item => item.id === connection.id && item.remote?.token === connection.remote?.token);
+  if (!current) return list;
+  if (change.type === 'profile') return upsertConnection(list, { ...current, profile: change.profile });
+  return list.filter(item => item !== current);
 }
 
 function normalizePairing(payload: PairingPayload): PairingPayload {

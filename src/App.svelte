@@ -9,6 +9,7 @@
     createLocalConnection, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, rpc,
     type Profile, type Role, type ServiceConnection,
   } from './lib/collaboration';
+  import { applyConnectionChange, type ConnectionChange } from './lib/collaboration/connections';
   import { ConnectionVault } from './lib/collaboration/vault';
   import { canWrite, disconnected, ServiceTopics } from './lib/session/service-topics';
   import {
@@ -104,9 +105,20 @@
   let localProfile = $state.raw<Profile | null>(null);
   let connections = $state.raw<ServiceConnection[]>([]);
   let selectedService = $state(LOCAL_CONNECTION_ID);
+  type AgentRegistration = { serviceId: string; enabled: boolean };
+  let agentRegistration = $state.raw<AgentRegistration | null>(null);
+  let serviceOperations = Promise.resolve();
+  let pendingLogoutSave = false;
+  let accountService = $state<string>();
+  let inboxService = $state<string>();
+  let agentService = $state<string>();
+  const registeredAgents = new SvelteMap<string, string>();
   const localConnection = $derived(localProfile ? createLocalConnection(localProfile, $t('本机内嵌')) : null);
   const services = $derived(localConnection ? [localConnection, ...connections] : connections);
-  const selectedConnection = $derived(services.find(item => item.id === selectedService));
+  const currentServiceId = $derived(desktop ? agentRegistration?.serviceId ?? '' : selectedService);
+  const selectedConnection = $derived(services.find(item => item.id === currentServiceId) ?? (desktop ? localConnection : null));
+  const accountConnection = $derived(desktop ? services.find(item => item.id === accountService) ?? selectedConnection : selectedConnection);
+  const agentConnection = $derived(desktop ? services.find(item => item.id === agentService) ?? selectedConnection : selectedConnection);
   const libraries = new SvelteMap<string, ServiceTopics>();
   const roles = new SvelteMap<string, Role>();
   const refreshes = new Map<string, symbol>();
@@ -315,8 +327,11 @@
   let activityVersion = $state(0);
   let rows = $state.raw<ReturnType<typeof bindDiscussion> | null>(null);
   let forceEnd = $state.raw<(() => void) | null>(null);
-  const panelAccount = $derived(selectedConnection && accountFor(selectedConnection));
   const configuredServices = $derived(services.filter(connection => !!accountFor(connection)));
+  const inboxConnection = $derived(desktop
+    ? configuredServices.find(item => item.id === inboxService) ?? configuredServices[0]
+    : selectedConnection);
+  const panelAccount = $derived(inboxConnection && accountFor(inboxConnection));
   let assignmentService = $state(LOCAL_CONNECTION_ID);
   const assignmentConnection = $derived(configuredServices.find(item => item.id === assignmentService) ?? configuredServices[0]);
   const assignmentAccount = $derived(assignmentConnection && accountFor(assignmentConnection));
@@ -484,8 +499,8 @@
         if (!current()) return;
         if (id) removeTopics(new Set([library.virtualId(id)]));
         else {
-          changeConnections(connections.filter(item => item.id !== library.connectionId));
-          if (selectedService === library.connectionId) selectedService = LOCAL_CONNECTION_ID;
+          const connection = connections.find(item => item.id === library.connectionId);
+          if (connection) void changeConnections({ type: 'logout', connection });
         }
       },
       onRole: (id, role) => {
@@ -713,7 +728,7 @@
     }
   }
 
-  function changeConnections(next: ServiceConnection[]): void {
+  function adoptConnections(next: ServiceConnection[]): void {
     const removed = new Set<string>();
     for (const old of connections) {
       if (next.some(item => item.id === old.id && item.remote?.token === old.remote?.token)) continue;
@@ -734,7 +749,120 @@
     }
     connections = next;
     removeTopics(removed);
-    void vault?.write(next).catch(() => notify($t('连接未能保存到此设备。')));
+    if (!desktop && selectedService !== LOCAL_CONNECTION_ID && !next.some(item => item.id === selectedService)) {
+      selectedService = LOCAL_CONNECTION_ID;
+    }
+  }
+
+  function queueServiceOperation(action: () => Promise<void>): Promise<void> {
+    const result = serviceOperations.then(async () => {
+      if (!disposed) await action();
+    });
+    serviceOperations = result.catch(() => {});
+    return result;
+  }
+
+  async function saveConnections(next: ServiceConnection[]): Promise<void> {
+    try {
+      if (!await vault?.write(next)) throw new Error();
+    } catch {
+      throw new Error($t('连接未能保存到此设备。'));
+    }
+    pendingLogoutSave = false;
+  }
+
+  async function readAgentRegistration(): Promise<void> {
+    try {
+      const state = await invoke<AgentRegistration>('read_agent_registration');
+      if (!state?.serviceId || typeof state.enabled !== 'boolean') throw new Error();
+      if (!disposed) agentRegistration = state;
+    } catch {
+      if (disposed) return;
+      agentRegistration = null;
+      notify($t('无法读取 Agent 自动注册设置。'));
+    }
+  }
+
+  async function persistPendingLogout(): Promise<void> {
+    if (!pendingLogoutSave) return;
+    await saveConnections(connections);
+    await readAgentRegistration();
+  }
+
+  async function saveAgentRegistration(serviceId: string, enabled?: boolean): Promise<void> {
+    try {
+      const state = await invoke<AgentRegistration>('set_agent_registration',
+        enabled === undefined ? { serviceId } : { serviceId, enabled });
+      if (state?.serviceId !== serviceId || typeof state.enabled !== 'boolean') throw new Error();
+      if (!disposed) agentRegistration = state;
+    } catch {
+      throw new Error($t(enabled === undefined ? '无法切换服务。' : '无法保存 Agent 自动注册设置。'));
+    }
+  }
+
+  function useConnection(connection: ServiceConnection): Promise<void> {
+    return queueServiceOperation(async () => {
+      await persistPendingLogout();
+      if (agentRegistration?.serviceId === connection.id) return;
+      if (!services.some(item => item.id === connection.id && item.remote?.token === connection.remote?.token)) return;
+      await saveAgentRegistration(connection.id);
+    });
+  }
+
+  function setAgentRegistration(serviceId: string, enabled: boolean): Promise<void> {
+    return queueServiceOperation(async () => {
+      await persistPendingLogout();
+      if (agentRegistration?.serviceId !== serviceId || !services.some(item => item.id === serviceId)) return;
+      await saveAgentRegistration(serviceId, enabled);
+    });
+  }
+
+  function refreshConnectedService(connection: ServiceConnection): void {
+    void refreshService(connection).catch(error => { if (!disposed) notify(errorMessage(error)); });
+  }
+
+  async function changeConnections(change: ConnectionChange): Promise<void> {
+    if (!desktop) {
+      const next = applyConnectionChange(connections, change);
+      if (next === connections) return;
+      adoptConnections(next);
+      void vault?.write(next).catch(() => notify($t('连接未能保存到此设备。')));
+      if (change.type === 'sign-in') refreshConnectedService(change.connection);
+      return;
+    }
+    await queueServiceOperation(async () => {
+      const next = applyConnectionChange(connections, change);
+      if (next === connections) return;
+
+      if (change.type === 'logout') {
+        adoptConnections(next);
+        pendingLogoutSave = true;
+      }
+      if (change.type === 'sign-in') await persistPendingLogout();
+      try { await saveConnections(next); }
+      catch (error) {
+        if (change.type !== 'logout') throw error;
+        if (!disposed) notify(errorMessage(error));
+        return;
+      }
+      if (disposed) return;
+
+      if (change.type === 'sign-in') {
+        try { await saveAgentRegistration(change.connection.id); }
+        catch (error) { if (!disposed) notify(errorMessage(error)); }
+        finally {
+          if (!disposed) {
+            adoptConnections(next);
+            refreshConnectedService(change.connection);
+          }
+        }
+      } else {
+        if (change.type !== 'logout') adoptConnections(next);
+        if (change.type !== 'profile' || (currentServiceId !== LOCAL_CONNECTION_ID && !next.some(item => item.id === currentServiceId))) {
+          await readAgentRegistration();
+        }
+      }
+    });
   }
 
   async function refreshService(connection: ServiceConnection): Promise<void> {
@@ -766,8 +894,7 @@
     } catch (error) {
       if (!current()) return;
       if (topicErrorCode(error) === 'UNAUTHORIZED') {
-        changeConnections(connections.filter(item => item.id !== key));
-        if (selectedService === key) selectedService = LOCAL_CONNECTION_ID;
+        await changeConnections({ type: 'logout', connection });
       }
       throw error;
     } finally {
@@ -777,19 +904,27 @@
 
   async function restoreConnections(resumeId: string | undefined, generation: number): Promise<void> {
     if (!vault) return;
+    let list: ServiceConnection[] = [];
     try {
-      const list = await vault.read();
-      if (disposed) return;
-      connections = list.filter(item => item.kind === 'remote' && item.sessionExpires * 1000 > Date.now());
-      if (connections.length !== list.length) {
-        notify($t('请重新登录。'));
-        void vault.write(connections).catch(() => notify($t('连接未能保存到此设备。')));
-      }
+      list = await vault.read();
     } catch {
-      notify($t('无法读取已保存的连接，本次更改仅在当前窗口有效。'));
-    } finally {
-      vaultLoaded = true;
+      if (!disposed) notify($t('无法读取已保存的连接，本次更改仅在当前窗口有效。'));
     }
+    if (disposed) return;
+    connections = list.filter(item => item.kind === 'remote' && item.sessionExpires * 1000 > Date.now());
+    if (desktop) await readAgentRegistration();
+    if (disposed) return;
+    if (connections.length !== list.length) {
+      notify($t('请重新登录。'));
+      if (!desktop || agentRegistration) {
+        try {
+          await saveConnections(connections);
+          if (desktop) await readAgentRegistration();
+        } catch (error) { if (!disposed) notify(errorMessage(error)); }
+      }
+    }
+    if (disposed) return;
+    vaultLoaded = true;
     // 首帧本机编辑器已可用。每个服务独立恢复，任何用户输入或切换都优先于远端续读。
     for (const connection of connections) {
       void refreshService(connection).then(async () => {
@@ -1895,7 +2030,9 @@
     menuOpen = false; topicMenu = null; dialog = next;
     if (next === 'inbox') {
       const notified = configuredServices.find(item => unread.has(accountFor(item)!.serviceId));
-      selectedService = (notified || activeConnection || configuredServices[0])?.id ?? LOCAL_CONNECTION_ID;
+      const id = (notified || activeConnection || configuredServices[0])?.id ?? LOCAL_CONNECTION_ID;
+      if (desktop) inboxService = id;
+      else selectedService = id;
     }
     if (next === 'share' || next === 'migrate') {
       serviceTarget = target ?? null;
@@ -1904,7 +2041,11 @@
     if (next === 'archived-topics' && native) {
       for (const topic of archivedTopics) void checkRole(topic.id).catch(error => notify(errorMessage(error)));
     }
-    if (next === 'profile' && activeConnection) selectedService = activeConnection.id;
+    if (desktop && (next === 'settings' || next === 'profile' || next === 'updates')) {
+      accountService = next === 'profile' ? activeConnection?.id : undefined;
+      agentService = undefined;
+    }
+    if (!desktop && next === 'profile' && activeConnection) selectedService = activeConnection.id;
     if (next === 'remove') removeTarget = target ?? active?.topic ?? null;
     if (next === 'rename') {
       renameTarget = target ?? active?.topic ?? null;
@@ -2519,6 +2660,7 @@
     let unlistenClose = () => {};
     let unlistenBack = () => {};
     let unlistenRestore = () => {};
+    let unlistenAgentRegistration = () => {};
     const revealDesktopWindow = async () => {
       if (disposed || !onready) return;
       await tick();
@@ -2611,6 +2753,15 @@
           });
           if (disposed) restored();
           else unlistenRestore = restored;
+          void listen<{ serviceId: string; agentId: string; name: string }>('agent-registered', ({ payload }) => {
+            if (disposed) return;
+            const { serviceId, agentId, name } = payload;
+            registeredAgents.set(serviceId, agentId);
+            notify($t('已自动注册 Agent「{name}」。', { name }));
+          }).then(registered => {
+            if (disposed) registered();
+            else unlistenAgentRegistration = registered;
+          }).catch(error => { if (!disposed) notify(errorMessage(error)); });
           unlistenClose = await getCurrentWindow().onCloseRequested(async event => {
             event.preventDefault();
             if (updateInstalling || canvasClosing || backupBusy || backupController?.writebackBlocked) return;
@@ -2623,6 +2774,7 @@
               await captureWindowPlacement();
               const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
               const configured = await persistConfig();
+              await serviceOperations;
               await vault?.settled();
               if (updateInstalling || backupBusy || backupController?.writebackBlocked) return;
               if (saved.every(Boolean) && configured) await getCurrentWindow().destroy();
@@ -2687,7 +2839,7 @@
       live?.stop();
       rows?.destroy();
       ++openGeneration; ++indexGeneration;
-      disposed = true; unlistenClose(); unlistenBack(); unlistenRestore(); windowMaterial.dispose(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('focus', focus);
+      disposed = true; unlistenClose(); unlistenBack(); unlistenRestore(); unlistenAgentRegistration(); windowMaterial.dispose(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('focus', focus);
       clearTimeout(searchTimer); clearTimeout(configTimer);
       updater?.dispose();
       discardUntouchedDraft();
@@ -3068,7 +3220,9 @@
       {:else if dialog === 'inbox'}
         <h2 id="dialog-title">{$t('通知')}</h2>
         {#if configuredServices.length > 1}
-          <select aria-label={$t('服务与连接')} bind:value={selectedService}>
+          <select aria-label={$t('服务与连接')}
+            bind:value={() => desktop ? inboxConnection?.id ?? LOCAL_CONNECTION_ID : selectedService,
+              value => { if (desktop) inboxService = value; else selectedService = value; }}>
             {#each configuredServices as item (item.id)}<option value={item.id}>{serviceLabel(item)}</option>{/each}
           </select>
         {/if}
@@ -3110,28 +3264,34 @@
         </div>
       {:else if settingsDialog}
         <SettingsPanel startPage={dialog === 'profile' ? 'account' : dialog === 'updates' ? 'updates' : 'appearance'}
-          showServices={native && vaultLoaded} showAgents={native && !!selectedConnection}
+          showServices={native && vaultLoaded} showAgents={native && !!agentConnection}
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
           backups={backupController} {backupBusy}>
           {#snippet servicePanel(page: 'account' | 'services')}
-            <ServicePanel {page} {desktop} {connections} {localProfile} bind:activeConnectionId={selectedService}
+            <ServicePanel {page} {desktop} {connections} {localProfile}
+              bind:activeConnectionId={() => page === 'account' ? accountConnection?.id ?? LOCAL_CONNECTION_ID : currentServiceId,
+                value => { if (!desktop) selectedService = value; else if (page === 'account') accountService = value; }}
               {beforeLeave} onRefresh={refreshService}
+              onUseConnection={desktop ? useConnection : undefined}
               onConnectionsChange={changeConnections}
-              onSignedIn={({ connection }) => void refreshService(connection).catch(error => notify(errorMessage(error)))}
+              agentRegistrationEnabled={agentRegistration?.serviceId === selectedConnection?.id ? agentRegistration?.enabled : undefined}
+              onSetAgentRegistration={desktop ? setAgentRegistration : undefined}
               onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
           {/snippet}
           {#snippet agentPanel()}
             {#snippet servicePicker()}
-              <ThemeSelect inline id="agent-service" label={$t('服务')} bind:value={selectedService}
+              <ThemeSelect inline id="agent-service" label={$t('服务')}
+                bind:value={() => agentConnection?.id ?? LOCAL_CONNECTION_ID, value => { if (desktop) agentService = value; else selectedService = value; }}
                 options={services.map(item => ({ value: item.id, label: serviceLabel(item) }))} />
             {/snippet}
-            {#if selectedConnection}
-              {#key selectedConnection}
-                <AgentPanel servicePicker={services.length > 1 ? servicePicker : undefined} remote={selectedConnection.remote} serviceKey={selectedConnection.id}
+            {#if agentConnection}
+              {#key agentConnection}
+                <AgentPanel servicePicker={services.length > 1 ? servicePicker : undefined} remote={agentConnection.remote} serviceKey={agentConnection.id}
+                  registeredAgentId={registeredAgents.get(agentConnection.id)}
                   onAgentsChange={() => {
-                    if (selectedService === activeConnection?.id) void rows?.refresh();
+                    if (agentConnection?.id === activeConnection?.id) void rows?.refresh();
                   }} />
               {/key}
             {/if}
