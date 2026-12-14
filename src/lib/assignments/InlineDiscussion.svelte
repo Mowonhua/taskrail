@@ -2,6 +2,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { errorMessage } from '../errors';
   import { topicErrorCode } from '../topics/errors';
+  import ProjectIcon from '../ProjectIcon.svelte';
   import Avatar from './Avatar.svelte';
   import Composer from './Composer.svelte';
   import Timeline from './Timeline.svelte';
@@ -23,6 +24,7 @@
   let loadError = $state('');
   let actionError = $state('');
   let highlighted = $state('');
+  let highlightTimer: ReturnType<typeof setTimeout>;
   let deleting = $state('');
   let composer = $state<Composer>();
   let container: HTMLElement;
@@ -38,7 +40,10 @@
     return [...roots.values()];
   });
 
-  onDestroy(() => { disposed = true; });
+  onDestroy(() => {
+    disposed = true;
+    clearTimeout(highlightTimer);
+  });
 
   $effect(() => {
     discussion.version;
@@ -55,11 +60,13 @@
     }
     discussion.focus = null;
     highlighted = focus.commentId;
+    clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => highlighted = '', 3500);
     void tick().then(() => {
-      if (disposed) return;
+      if (disposed || highlighted !== focus.commentId) return;
       const target = [...container.querySelectorAll<HTMLElement>('[data-comment-id]')]
         .find(element => element.dataset.commentId === focus.commentId);
-      target?.scrollIntoView({ block: 'center' });
+      target?.querySelector<HTMLElement>('.entry')?.scrollIntoView({ block: 'nearest' });
     });
   });
 
@@ -178,9 +185,11 @@
       <time datetime={new Date(comment.createdAt).toISOString()}>{$timestamp.format(comment.createdAt)}</time>
       {#if comment.updatedAt !== comment.createdAt}<span>{$t('已编辑', 'Edited')}</span>{/if}
       {#if writable}
-        <button type="button" aria-pressed={comment.liked} disabled={drafts.busy}
+        <button type="button" class="reaction" aria-pressed={!!comment.liked} disabled={drafts.busy}
+          aria-label={$t('赞', 'Like') + (comment.likes ? ' ' + comment.likes : '')}
+          title={comment.liked ? $t('取消赞', 'Unlike') : $t('赞', 'Like')}
           onclick={() => mutate(async () => { await rpc('like_comment', { id: comment.id, liked: !comment.liked }); })}>
-          {$t('赞', 'Like')}{comment.likes ? ' ' + comment.likes : ''}
+          <ProjectIcon icon="lucide:thumbs-up" />{#if comment.likes}{comment.likes}{/if}
         </button>
         <button type="button" disabled={drafts.busy} onclick={() => begin(comment, 'reply')}>{$t('回复', 'Reply')}</button>
         {#if comment.author.id === profile.id}
@@ -198,7 +207,9 @@
           {/if}
         {/if}
       {:else if comment.likes}
-        <span>{$t('赞', 'Likes')} {comment.likes}</span>
+        <span class="reaction" role="img" aria-label={$t('赞', 'Likes') + ' ' + comment.likes}>
+          <ProjectIcon icon="lucide:thumbs-up" />{comment.likes}
+        </span>
       {/if}
     </div>
     {#if drafts.target?.id === comment.id && drafts.target.action === 'reply'}{@render inlineForm()}{/if}
@@ -209,8 +220,8 @@
   <div class="layout" class:split={history.length > 0}>
     <section>
       <div class="heading">
-        <strong>{$t('评论', 'Comments')} {loaded ? comments.length : ''}</strong>
-        <button type="button" onclick={close} aria-label={$t('收起评论', 'Close comments')}>×</button>
+        <strong>{$t('评论', 'Comments')}{#if loaded && comments.length}<span>{comments.length}</span>{/if}</strong>
+        <button type="button" onclick={close} aria-label={$t('收起评论', 'Close comments')}><ProjectIcon icon="lucide:x" /></button>
       </div>
       {#if loadError}
         <div role="alert">{loadError} <button type="button" onclick={refresh}>{$t('重试', 'Retry')}</button></div>
@@ -233,13 +244,13 @@
           <li class="detail-comment-item" data-comment-id={root.id}>
             <Avatar profile={root.author} />
             <div class="detail-comment-content">
-              <div class:highlighted={highlighted === root.id}>{@render entry(root)}</div>
+              <div class="entry" class:highlighted={highlighted === root.id}>{@render entry(root)}</div>
               {#if thread.length > 1}
                 <ol class="detail-comment-replies">
                   {#each thread.slice(1) as reply (reply.id)}
                     <li class="detail-subreply-item" data-comment-id={reply.id}>
                       <Avatar profile={reply.author} small />
-                      <div class:highlighted={highlighted === reply.id}>{@render entry(reply)}</div>
+                      <div class="entry" class:highlighted={highlighted === reply.id}>{@render entry(reply)}</div>
                     </li>
                   {/each}
                 </ol>
@@ -264,7 +275,12 @@
     white-space: normal;
     overflow-wrap: anywhere;
     user-select: text;
-    padding: 8px 0;
+    margin: 8px 0 14px;
+    padding: 10px clamp(12px, 2vw, 20px) 14px;
+    background: color-mix(in srgb, var(--sidebar) 68%, var(--canvas));
+    border: 1px solid var(--divider-color, var(--line));
+    border-radius: var(--field-radius, 10px);
+    box-shadow: var(--field-shadow, inset 0 2px 5px var(--shadow-color), inset 0 1px 2px var(--shadow-color));
   }
   .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .heading, .detail-comment-header, .detail-comment-footer, .detail-comment-hover-actions {
@@ -272,31 +288,66 @@
   }
   .heading { justify-content: space-between; margin-bottom: 10px; }
   button { padding: 0 4px; min-height: 24px; border-radius: var(--control-radius, 4px); color: var(--muted); }
-  .heading button { font-size: 19px; width: 28px; }
+  .heading { font-size: 13px; }
+  .heading strong span { margin-inline-start: 8px; color: var(--muted); font-weight: 400; }
+  .heading button { display: grid; place-items: center; width: 30px; height: 30px; }
+  .reaction { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+  .reaction :global(.project-icon) { color: inherit; }
+  .reaction :global(svg) { width: 15px; height: 15px; }
+  .reaction[aria-pressed=true] { background: var(--accent-soft); }
+  .reaction[aria-pressed=true] :global(svg) { fill: color-mix(in srgb, currentColor 24%, transparent); }
+  button:hover:not(:disabled) { color: var(--accent); background: var(--control-hover-background, var(--hover)); }
+  .reaction:active:not(:disabled) { scale: .96; }
+  .detail-comment-composer-row { align-items: start; padding-block: 2px 6px; }
+  .detail-comment-composer-row > :global(span) { margin-top: 5px; }
   ol { list-style: none; margin: 0; padding: 0; }
   .detail-comment-item, .detail-comment-composer-row {
     display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 12px;
   }
   .detail-comment-item { padding: 14px 0; border-bottom: 1px solid var(--divider-color, var(--line)); }
-  .detail-comment-item:last-child { border-bottom: 0; }
+  .detail-comment-item:last-child { padding-bottom: 0; border-bottom: 0; }
   .detail-comment-header { color: var(--muted); font-size: 13px; margin-bottom: 3px; }
   strong { color: var(--ink); font-weight: 600; }
   .detail-comment-body { white-space: pre-wrap; }
-  .detail-comment-footer { margin-top: 2px; color: var(--muted); font-size: 12px; }
-  .detail-comment-hover-actions { margin-left: auto; }
-  .detail-comment-replies { display: grid; gap: 9px; margin-top: 9px; }
-  .detail-subreply-item { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; font-size: 13.5px; }
+  .detail-comment-footer { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .detail-comment-hover-actions { margin-left: auto; transition: opacity 120ms; }
+  .detail-comment-replies {
+    display: grid;
+    gap: 16px;
+    margin: 14px 0 6px;
+  }
+  .detail-subreply-item { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; font-size: 13.5px; }
   .mention, button[aria-pressed=true] { color: var(--accent); font-weight: 600; }
-  .highlighted { background: var(--accent-soft); border-radius: var(--control-radius, 4px); }
+  .entry { position: relative; min-width: 0; isolation: isolate; scroll-margin-block: 20px; }
+  .entry::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: -6px -8px;
+    border-radius: var(--control-radius, 5px);
+    background: var(--accent-soft);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 240ms;
+  }
+  .highlighted::before { opacity: 1; transition-duration: 140ms; }
+  .entry :global(form) { margin-block: 8px; }
+  .detail-comment-footer time { font-variant-numeric: tabular-nums; margin-right: 4px; }
+  @media (pointer: coarse) {
+    button { min-width: 36px; min-height: 36px; }
+  }
   .danger, [role=alert] { color: var(--danger); font-size: 13px; }
   @media (hover: hover) {
-    .detail-comment-footer:not(:hover):not(:focus-within) .detail-comment-hover-actions { opacity: 0; }
+    .entry:not(:hover):not(:focus-within) .detail-comment-hover-actions { opacity: 0; pointer-events: none; }
   }
   @container (min-width: 580px) {
     .split { grid-template-columns: minmax(0, 1fr) minmax(165px, 27%); }
   }
   @container (max-width: 380px) {
     .detail-comment-item, .detail-comment-composer-row { gap: 6px; }
-    .detail-subreply-item { gap: 5px; }
+    .detail-subreply-item { gap: 10px; }
+    .entry::before { inset-inline: -4px; }
+    .detail-comment-footer { gap: 2px; }
+    .detail-comment-hover-actions { margin-left: 0; }
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getAbortSignal } from 'svelte';
+  import ProjectIcon from '../ProjectIcon.svelte';
   import QRCode from 'qrcode';
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { clipboard } from '../clipboard';
@@ -104,6 +105,8 @@
   let pairingZoom = $state(false);
   let copiedPairing = $state(false);
 
+  let connecting = $state(false);
+  let expandedService = $state<string | null>(null);
   let connectMode = $state<'pair' | 'login' | 'register'>('pair');
   let pairInput = $state('');
   let serviceUrl = $state('');
@@ -180,6 +183,7 @@
     issuedInvite = null;
     credentials = [];
     sessionsOpen = false;
+    expandedService = null;
     clearInputs();
     clearFeedback();
   });
@@ -224,6 +228,7 @@
     if (previous && beforeLeave) await beforeLeave(previous);
     if (signal.aborted) return;
     clearInputs();
+    connecting = false;
     const updated = upsertConnection(connections, next);
     connections = updated;
     activeConnectionId = next.id;
@@ -237,6 +242,7 @@
     kind: 'disconnect' | 'logout',
   ): void {
     if (!connection.remote) return;
+    if (expandedService === connection.id) expandedService = null;
     const updated = removeConnection(connections, connection.id);
     connections = updated;
     onConnectionsChange?.(updated);
@@ -299,6 +305,23 @@
       const signedIn = await pairDevice(code, target);
       if (!signal.aborted) await applySignedIn(target, signedIn, signal);
     });
+  }
+
+  function focusConnectionTab(event: KeyboardEvent) {
+    const group = event.currentTarget as HTMLElement;
+    const tabs = [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const index = tabs.indexOf(event.target as HTMLButtonElement);
+    if (index < 0) return;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+      case 'ArrowRight': next = (index + 1) % tabs.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = tabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabs[next].focus();
   }
 
   function switchMode(mode: typeof connectMode): void {
@@ -455,180 +478,30 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<section class="settings-section tr-collab-section" aria-labelledby="tr-collab-service-heading">
-  <h3 id="tr-collab-service-heading" class="tr-collab-section-title">{$t('服务与连接')}</h3>
+<section class="settings-section tr-collab-section tr-service-panel" aria-labelledby="tr-collab-service-heading">
+  <header class="tr-collab-heading tr-settings-heading">
+    <h3 id="tr-collab-service-heading" class="tr-collab-section-title">{$t('服务与连接')}</h3>
+    {#if native}
+      <button type="button" class="tr-collab-btn tr-add-button" aria-expanded={connecting}
+        disabled={working} onclick={() => connecting = !connecting}>
+        <ProjectIcon icon={connecting ? 'lucide:minus' : 'lucide:plus'} />{$t('连接远端服务')}
+      </button>
+    {/if}
+  </header>
 
   {#if !native}
     <p class="tr-collab-note" role="status">{$t('连接与同步服务仅在桌面或移动应用中可用。')}</p>
   {:else}
-    <div class="tr-collab-list" role="list" aria-label={$t('服务与连接')}>
-      {#each allConnections as item (item.id)}
-        {@const active = activeConnection?.id === item.id}
-        <div class="tr-collab-row" class:tr-collab-row-active={active} role="listitem">
-          <div class="tr-collab-row-main">
-            <AccountAvatar name={item.profile.name} avatar={item.profile.avatar} size="sm" />
-            <div class="tr-collab-row-text">
-              <strong>{item.label}</strong>
-              <span>{item.profile.name}{item.kind === 'local' ? ` ${$t('免登录')}` : ''}</span>
-            </div>
-          </div>
-          <div class="tr-collab-actions">
-            {#if active}
-              <span class="tr-collab-note">{$t('当前使用')}</span>
-            {:else}
-              <button type="button" class="tr-collab-btn" disabled={working} onclick={() => selectConnection(item)}>
-                {$t('切换')}
-              </button>
-            {/if}
-            {#if item.kind === 'remote'}
-              {#if onRefresh}
-                <button type="button" class="tr-collab-btn" disabled={working}
-                  onclick={() => void runTask(() => onRefresh!(item))}>{$t('刷新主题')}</button>
-              {/if}
-              <button
-                type="button"
-                class="tr-collab-btn tr-collab-btn-text"
-                disabled={working}
-                onclick={() => handleDisconnect(item)}
-              >
-                {$t('断开')}
-              </button>
-              <button
-                type="button"
-                class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
-                disabled={working}
-                onclick={() => handleLogoutConnection(item)}
-              >
-                {$t('注销')}
-              </button>
-            {/if}
-          </div>
-        </div>
-      {/each}
-    </div>
-
-    {#if desktop}
-      <div class="tr-collab-row">
-        <div class="tr-collab-row-text">
-          <strong>{$t('局域网服务')}</strong>
-          <span>
-            {#if initializing}
-              {$t('正在加载…')}
-            {:else if !serviceInfo}
-              {$t('状态未知')}
-            {:else if serviceInfo.lan}
-              {$t('已开启')}
-            {:else if serviceInfo.running}
-              {$t('仅本机')}
-            {:else}
-              {$t('已停用')}
-            {/if}
-          </span>
-        </div>
-        <div class="tr-collab-actions">
-          {#if serviceInfo}
-            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService(serviceInfo?.lan ? 'local' : 'lan')}>
-              {serviceInfo.lan ? $t('关闭局域网') : $t('开启局域网')}
-            </button>
-          {/if}
-          {#if serviceInfo?.running}
-            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService('stop')}>
-              {$t('停用')}
-            </button>
-          {:else if serviceInfo}
-            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService('local')}>
-              {$t('仅本机')}
-            </button>
-          {/if}
-          <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working || initializing} onclick={() => controlService('refresh')}>
-            {$t('刷新状态')}
-          </button>
-        </div>
-      </div>
-      {#if serviceInfo?.running}
-        <details class="tr-collab-details">
-          <summary>{$t('服务地址')}</summary>
-          <div class="tr-collab-details-body">
-            {#each serviceInfo.urls as url}
-              <code class="tr-collab-secret-code">{url}</code>
-            {/each}
-            {#if serviceInfo.certificate}
-              {@const certificate = serviceInfo.certificate}
-              <button type="button" class="tr-collab-btn" disabled={working} onclick={() => runTask(async signal => {
-                await clipboard.writeText(certificate);
-                if (!signal.aborted) status = $t('已复制');
-              })}>{$t('复制证书')}</button>
-            {/if}
-          </div>
-        </details>
-      {/if}
-    {/if}
-
-    {#if activeConnection && pairingTarget}
-      <div class="tr-collab-row">
-        <div class="tr-collab-row-text">
-          <strong>{$t('设备配对')}</strong>
-          <span>{$t('当前服务：{service}', { service: activeConnection?.label ?? '' })}</span>
-        </div>
-        <div class="tr-collab-actions">
-          <button type="button" class="tr-collab-btn" disabled={working} onclick={() => generatePairingQr()}>
-            {pairing ? $t('刷新二维码') : $t('生成配对二维码')}
-          </button>
-        </div>
-      </div>
-    {/if}
-
-    {#if pairing}
-      <div class="tr-collab-qr-block">
-        <button
-          type="button"
-          class="tr-collab-qr-button"
-          aria-label={$t('放大配对二维码')}
-          title={$t('点击放大')}
-          onclick={() => (pairingZoom = true)}
-        >
-          <img class="tr-collab-qr-img" src={pairing.qr} alt={$t('配对二维码')} />
-        </button>
-        <div class="tr-collab-qr-meta">
-          <p class="tr-collab-note">{$t('有效期至 {time}', { time: formatCredentialExpiry(pairing.credential.expires, $locale) })}</p>
-          {#if activeConnection?.kind === 'local' && lanUrls.length > 1}
-            <label class="tr-collab-field">
-              <span>{$t('配对地址')}</span>
-              <select
-                value={pairing.url}
-                disabled={working}
-                onchange={event => generatePairingQr(event.currentTarget.value)}
-              >
-                {#each lanUrls as endpoint (endpoint)}
-                  <option value={endpoint}>{endpoint}</option>
-                {/each}
-              </select>
-            </label>
-          {:else if pairing.url}
-            <p class="tr-collab-note">{pairing.url}</p>
-          {/if}
-          <div class="tr-collab-actions">
-            <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={() => { pairing = null; pairingZoom = false; }}>{$t('收起')}</button>
-            <button type="button" class="tr-collab-btn" disabled={working} onclick={copyPairingText}>
-              {copiedPairing ? $t('已复制') : $t('复制配对信息')}
-            </button>
-          </div>
-        </div>
-      </div>
-    {/if}
-
-    <details class="tr-collab-details">
-      <summary>
-        <span>{$t('连接远端服务')}</span>
-      </summary>
+    <div class="tr-settings-form" hidden={!connecting}>
       <div class="tr-collab-details-body">
         <p class="tr-collab-note">{$t('连接远端不会自动上传本机主题。')}</p>
-        <div class="tr-collab-tabs" role="tablist" aria-label={$t('连接远端服务')}>
+        <div class="tr-collab-tabs" role="tablist" tabindex="-1" onkeydown={focusConnectionTab} aria-label={$t('连接远端服务')}>
           <button
             type="button"
             role="tab"
             class="tr-collab-tab"
             aria-selected={connectMode === 'pair'}
+            tabindex={connectMode === 'pair' ? 0 : -1}
             disabled={working}
             onclick={() => switchMode('pair')}
           >
@@ -639,6 +512,7 @@
             role="tab"
             class="tr-collab-tab"
             aria-selected={connectMode === 'login'}
+            tabindex={connectMode === 'login' ? 0 : -1}
             disabled={working}
             onclick={() => switchMode('login')}
           >
@@ -649,6 +523,7 @@
             role="tab"
             class="tr-collab-tab"
             aria-selected={connectMode === 'register'}
+            tabindex={connectMode === 'register' ? 0 : -1}
             disabled={working}
             onclick={() => switchMode('register')}
           >
@@ -657,13 +532,6 @@
         </div>
 
         {#if connectMode === 'pair'}
-          {#if canScan}
-            <div class="tr-collab-actions">
-              <button type="button" class="tr-collab-btn tr-collab-btn-primary" disabled={working} onclick={() => handlePair(true)}>
-                {$t('扫描二维码')}
-              </button>
-            </div>
-          {/if}
           <label class="tr-collab-field">
             <span>{$t('配对信息')}</span>
             <textarea
@@ -675,6 +543,11 @@
             ></textarea>
           </label>
           <div class="tr-collab-actions">
+            {#if canScan}
+              <button type="button" class="tr-collab-btn tr-scan" disabled={working} onclick={() => handlePair(true)}>
+                <ProjectIcon icon="lucide:scan-line" />{$t('扫描二维码')}
+              </button>
+            {/if}
             <button
               type="button"
               class="tr-collab-btn tr-collab-btn-primary"
@@ -747,14 +620,183 @@
             </div>
           </form>
         {/if}
+        {#if connecting && error}<p class="tr-collab-error" role="alert">{error}</p>{/if}
       </div>
-    </details>
+    </div>
+
+    <div class="tr-collab-list tr-connections" role="list" aria-label={$t('服务与连接')}>
+      {#each allConnections as item (item.id)}
+        {@const active = activeConnection?.id === item.id}
+        <div class="tr-collab-row" class:tr-collab-row-active={active} role="listitem">
+          <div class="tr-collab-row-main">
+            <AccountAvatar name={item.profile.name} avatar={item.profile.avatar} size="md" />
+            <div class="tr-collab-row-text">
+              <strong title={item.label}>{item.label}</strong>
+              <span>{item.profile.name}{item.kind === 'local' ? ` ${$t('免登录')}` : ''}</span>
+            </div>
+          </div>
+          <div class="tr-collab-actions">
+            {#if active}
+              <span class="tr-current-service"><ProjectIcon icon="lucide:check" />{$t('当前使用')}</span>
+            {:else}
+              <button type="button" class="tr-collab-btn" disabled={working} onclick={() => selectConnection(item)}>
+                {$t('切换')}
+              </button>
+            {/if}
+            {#if item.kind === 'remote'}
+              <button type="button" class="icon-button" disabled={working} aria-expanded={expandedService === item.id}
+                aria-label={item.label + ' ' + $t('更多操作')} title={$t('更多操作')}
+                onclick={() => expandedService = expandedService === item.id ? null : item.id}>
+                <ProjectIcon icon="lucide:ellipsis" />
+              </button>
+            {/if}
+          </div>
+          {#if item.kind === 'remote' && expandedService === item.id}
+            <div class="tr-service-actions">
+              {#if onRefresh}
+                <button type="button" class="tr-collab-btn" disabled={working}
+                  onclick={() => void runTask(() => onRefresh!(item))}>{$t('刷新主题')}</button>
+              {/if}
+              <button
+                type="button"
+                class="tr-collab-btn tr-collab-btn-text"
+                disabled={working}
+                onclick={() => handleDisconnect(item)}
+              >
+                {$t('断开')}
+              </button>
+              <button
+                type="button"
+                class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
+                disabled={working}
+                onclick={() => handleLogoutConnection(item)}
+              >
+                {$t('注销')}
+              </button>
+            </div>
+          {/if}
+        </div>
+      {/each}
+    </div>
+
+    {#if desktop}
+      <div class="tr-collab-row tr-service-setting">
+        <ProjectIcon icon="lucide:network" />
+        <div class="tr-collab-row-text">
+          <strong>{$t('局域网服务')}</strong>
+          <span>
+            {#if initializing}
+              {$t('正在加载…')}
+            {:else if !serviceInfo}
+              {$t('状态未知')}
+            {:else if serviceInfo.lan}
+              {$t('已开启')}
+            {:else if serviceInfo.running}
+              {$t('仅本机')}
+            {:else}
+              {$t('已停用')}
+            {/if}
+          </span>
+        </div>
+        <div class="tr-collab-actions">
+          {#if serviceInfo}
+            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService(serviceInfo?.lan ? 'local' : 'lan')}>
+              {serviceInfo.lan ? $t('关闭局域网') : $t('开启局域网')}
+            </button>
+          {/if}
+          {#if serviceInfo?.running}
+            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService('stop')}>
+              {$t('停用')}
+            </button>
+          {:else if serviceInfo}
+            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService('local')}>
+              {$t('仅本机')}
+            </button>
+          {/if}
+          <button type="button" class="icon-button" disabled={working || initializing} onclick={() => controlService('refresh')}
+            aria-label={$t('刷新状态')} title={$t('刷新状态')}>
+            <ProjectIcon icon="lucide:refresh-cw" />
+          </button>
+        </div>
+      </div>
+      {#if serviceInfo?.running}
+        <details class="tr-collab-details">
+          <summary><ProjectIcon icon="lucide:link" />{$t('服务地址')}</summary>
+          <div class="tr-collab-details-body">
+            {#each serviceInfo.urls as url}
+              <code class="tr-collab-secret-code">{url}</code>
+            {/each}
+            {#if serviceInfo.certificate}
+              {@const certificate = serviceInfo.certificate}
+              <button type="button" class="tr-collab-btn" disabled={working} onclick={() => runTask(async signal => {
+                await clipboard.writeText(certificate);
+                if (!signal.aborted) status = $t('已复制');
+              })}>{$t('复制证书')}</button>
+            {/if}
+          </div>
+        </details>
+      {/if}
+    {/if}
+
+    {#if activeConnection && pairingTarget}
+      <div class="tr-collab-row tr-service-setting">
+        <ProjectIcon icon="lucide:qr-code" />
+        <div class="tr-collab-row-text">
+          <strong>{$t('设备配对')}</strong>
+          <span>{$t('当前服务：{service}', { service: activeConnection?.label ?? '' })}</span>
+        </div>
+        <div class="tr-collab-actions">
+          <button type="button" class="tr-collab-btn" disabled={working} onclick={() => generatePairingQr()}>
+            {pairing ? $t('刷新二维码') : $t('生成配对二维码')}
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if pairing}
+      <div class="tr-collab-qr-block">
+        <button
+          type="button"
+          class="tr-collab-qr-button"
+          aria-label={$t('放大配对二维码')}
+          title={$t('点击放大')}
+          onclick={() => (pairingZoom = true)}
+        >
+          <img class="tr-collab-qr-img" src={pairing.qr} alt={$t('配对二维码')} />
+        </button>
+        <div class="tr-collab-qr-meta">
+          <p class="tr-collab-note">{$t('有效期至 {time}', { time: formatCredentialExpiry(pairing.credential.expires, $locale) })}</p>
+          {#if activeConnection?.kind === 'local' && lanUrls.length > 1}
+            <label class="tr-collab-field">
+              <span>{$t('配对地址')}</span>
+              <select
+                value={pairing.url}
+                disabled={working}
+                onchange={event => generatePairingQr(event.currentTarget.value)}
+              >
+                {#each lanUrls as endpoint (endpoint)}
+                  <option value={endpoint}>{endpoint}</option>
+                {/each}
+              </select>
+            </label>
+          {:else if pairing.url}
+            <p class="tr-collab-note">{pairing.url}</p>
+          {/if}
+          <div class="tr-collab-actions">
+            <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={() => { pairing = null; pairingZoom = false; }}>{$t('收起')}</button>
+            <button type="button" class="tr-collab-btn" disabled={working} onclick={copyPairingText}>
+              {copiedPairing ? $t('已复制') : $t('复制配对信息')}
+            </button>
+          </div>
+        </div>
+      </div>
+    {/if}
 
     {#key scope}
       {#if activeConnection}
         <details class="tr-collab-details" open={profileOpen}>
           <summary>
-            <span>{$t('个人资料')}</span>
+            <ProjectIcon icon="lucide:user-round" />{$t('个人资料')}
           </summary>
           <form class="tr-collab-details-body" onsubmit={handleSaveProfile}>
             <p class="tr-collab-note">{$t('当前服务：{service}', { service: activeConnection.label })}</p>
@@ -774,7 +816,7 @@
 
         <details class="tr-collab-details" ontoggle={handleToggleSessions}>
           <summary>
-            <span>{$t('邀请与设备会话')}</span>
+            <ProjectIcon icon="lucide:monitor-smartphone" />{$t('邀请与设备会话')}
           </summary>
           <div class="tr-collab-details-body">
             <div class="tr-collab-actions">
@@ -848,7 +890,7 @@
     {#if status}
       <p class="tr-collab-status" role="status">{status}</p>
     {/if}
-    {#if error}
+    {#if error && !connecting}
       <p class="tr-collab-error" role="alert">{error}</p>
     {/if}
   {/if}

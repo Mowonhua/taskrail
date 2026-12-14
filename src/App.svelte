@@ -3080,13 +3080,13 @@
               onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
           {/snippet}
           {#snippet agentPanel()}
-            {#if services.length > 1}
-              <ThemeSelect id="agent-service" label={$t('服务与连接')} bind:value={selectedService}
+            {#snippet servicePicker()}
+              <ThemeSelect inline id="agent-service" label={$t('服务与连接')} bind:value={selectedService}
                 options={services.map(item => ({ value: item.id, label: serviceLabel(item) }))} />
-            {/if}
+            {/snippet}
             {#if selectedConnection}
               {#key selectedConnection}
-                <AgentPanel remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id}
+                <AgentPanel servicePicker={services.length > 1 ? servicePicker : undefined} remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id}
                   onAgentsChange={() => {
                     if (selectedService === activeConnection?.id) void rows?.refresh();
                   }} />

@@ -103,10 +103,13 @@ describe('服务与连接', () => {
       desktop: false, localProfile: local, onSignedIn, onLogout, onDisconnect, onSelectConnection,
     } });
     flushSync();
+    click('连接远端服务');
     click('扫描二维码');
     await displayed('one.test');
     expect(invoke).toHaveBeenCalledWith('plugin:taskrail-mobile|prepare');
     expect(onSignedIn.mock.calls[0][0].connection.remote).toEqual(remote);
+    expect(button('连接远端服务').getAttribute('aria-expanded')).toBe('false');
+    click('连接远端服务');
     fill('textarea', JSON.stringify({ url: other.url, code: 'second' }));
     replies.pair = { profile: owner, session: { ...session, token: other.token } };
     click('连接');
@@ -114,8 +117,13 @@ describe('服务与连接', () => {
     expect(target.textContent).toContain('one.test');
     click('切换');
     expect(onSelectConnection.mock.lastCall?.[0].remote).toBeNull();
+    expect(target.querySelector('.tr-service-actions')).toBeNull();
+    target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click();
+    flushSync();
     click('断开');
     expect(onDisconnect.mock.calls[0][0].remote).toEqual(remote);
+    target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click();
+    flushSync();
     click('注销');
     await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
     expect(requests).toEqual([
@@ -156,6 +164,10 @@ describe('服务与连接', () => {
     replies.credentials = [session];
     component = mount(ServicePanel, { target, props: { localProfile: local, desktop: false, onLogout } });
     flushSync();
+    click('连接远端服务');
+    button('配对设备').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(document.activeElement).toBe(button('受邀注册'));
+    expect(button('配对设备').getAttribute('aria-selected')).toBe('true');
     click('受邀注册');
     const invite = 'input[placeholder*="邀请码"]';
     fill('input[type=url]', other.url);
@@ -246,10 +258,14 @@ describe('Agent 管理', () => {
     component = mount(AgentPanel, { target, props: { remote } });
     await displayed('当前服务下暂无 Agent');
     replies.agents = [grant];
+    click('新建 Agent');
     fill('input[placeholder*="小墨"]', '小墨');
     click('创建 Agent');
     await displayed('轮换登录凭证');
     expect(target.textContent).toContain('session');
+    expect(button('新建 Agent').getAttribute('aria-expanded')).toBe('false');
+    expect(target.querySelector('.tr-agent-choice')?.getAttribute('aria-pressed')).toBe('true');
+    button('轮换登录凭证').closest('details')!.querySelector('summary')!.click();
     click('轮换登录凭证');
     await displayed('rotated');
     click('吊销登录凭证');

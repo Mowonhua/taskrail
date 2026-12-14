@@ -2476,6 +2476,11 @@ describe('主界面任务讨论与委托', () => {
       if (action === 'members') return [{ profile, role: 'owner' }];
       if (action === 'assignments') return assignment ? [assignment] : [];
       if (action === 'comments') return [...comments];
+      if (action === 'like_comment') {
+        const index = comments.findIndex(item => item.id === params.id);
+        comments[index] = { ...comments[index], liked: params.liked, likes: params.liked ? 1 : 0 };
+        return null;
+      }
       if (action === 'post_comment') {
         const comment = { ...params, id: 'reply', rootId: 'reply', author: profile, likes: 0, createdAt: Date.now(), updatedAt: Date.now() };
         comments.push(comment);
@@ -2603,6 +2608,15 @@ describe('主界面任务讨论与委托', () => {
     document.querySelector<HTMLButtonElement>('.notification .assignment-link')!.click();
     await vi.waitFor(() => expect(document.querySelector(`.fm-task-comments[data-task-id="${task}"]`)?.textContent).toContain('通知内容'));
     expect(crumbName()).toBe(secondTopic.name);
+    const target = document.querySelector('[data-comment-id="c1"]')!;
+    await vi.waitFor(() => expect(target.querySelector('.highlighted')).not.toBeNull());
+    const like = target.querySelector<HTMLButtonElement>('button[aria-pressed]')!;
+    expect(like.getAttribute('aria-label')).toBe('赞');
+    like.click();
+    await vi.waitFor(() => expect(like.getAttribute('aria-pressed')).toBe('true'));
+    expect(like.textContent?.trim()).toBe('1');
+    like.click();
+    await vi.waitFor(() => expect(like.getAttribute('aria-pressed')).toBe('false'));
     expect(actions.filter(item => item.action === 'ack')).toEqual([{ action: 'ack', params: { through: 7 } }]);
   });
 });
@@ -2670,6 +2684,7 @@ describe('主界面多服务接线', () => {
   async function connect() {
     button('设置').click(); await tick();
     button('服务与连接').click(); await tick();
+    button('连接远端服务').click(); await tick();
     const pair = document.querySelector<HTMLTextAreaElement>('.tr-collab-section textarea')!;
     pair.value = JSON.stringify({ url, code: 'once' });
     pair.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2684,6 +2699,7 @@ describe('主界面多服务接线', () => {
   async function disconnect() {
     button('设置').click(); await tick();
     button('服务与连接').click(); await tick();
+    document.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click(); await tick();
     button('断开').click();
     await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(1));
     button('关闭对话框').click(); await tick();

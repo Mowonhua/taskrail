@@ -317,7 +317,7 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
   scrollbar-gutter: stable;
   padding: 26px 32px 30px;
 }
-.settings-content .settings-section h3, .settings-content .tr-collab-heading h2 {
+.settings-content .settings-section:not(.tr-service-panel) h3 {
   margin: 0 24px 12px 0;
   color: var(--ink);
   font-size: 16px;

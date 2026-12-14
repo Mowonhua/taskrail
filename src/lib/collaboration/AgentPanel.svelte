@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { getAbortSignal } from 'svelte';
+  import { getAbortSignal, tick, type Snippet } from 'svelte';
+  import ProjectIcon from '../ProjectIcon.svelte';
   import { isTauri } from '@tauri-apps/api/core';
   import { clipboard } from '../clipboard';
   import { topicErrorCode } from '../topics/errors';
@@ -27,6 +28,7 @@
     /** 当前管理目标服务（null 表示本机内嵌服务）。 */
     remote: RemoteService | null;
     serviceLabel?: string;
+    servicePicker?: Snippet;
     /** 服务作用域标识；变化时立即清空旧服务的列表、授权与内存凭证。 */
     serviceKey?: string;
     native?: boolean;
@@ -37,6 +39,7 @@
   let {
     remote,
     serviceLabel = '',
+    servicePicker,
     serviceKey = '',
     native: enabled = true,
     onClose,
@@ -54,6 +57,8 @@
   let grants = $state<AgentGrant[]>([]);
   let grantsLoading = $state(false);
 
+  let creating = $state(false);
+  let createInput = $state<HTMLInputElement>();
   let createName = $state('');
   let createAvatar = $state<string | null>(null);
   let creatingAvatar = $state(false);
@@ -118,6 +123,7 @@
     selectedAgentId = null;
     issuedSecret = null;
     copiedSecret = false;
+    creating = false;
     createName = '';
     createAvatar = null;
     creatingAvatar = false;
@@ -170,6 +176,14 @@
     copiedSecret = false;
   }
 
+  async function toggleCreate() {
+    creating = !creating;
+    if (creating) {
+      await tick();
+      createInput?.focus();
+    }
+  }
+
   function handleCreateAgent(event: SubmitEvent): void {
     event.preventDefault();
     const name = createName.trim();
@@ -177,6 +191,7 @@
     void runTask(async signal => {
       const signedIn = await createAgent({ name, avatar: createAvatar }, remote);
       if (signal.aborted) return;
+      creating = false;
       createName = '';
       createAvatar = null;
       showSignedInSecret(signedIn);
@@ -269,14 +284,20 @@
   }
 </script>
 
-<div class="tr-collab-panel" role="region" aria-labelledby="tr-agent-heading">
-  <header class="tr-collab-heading">
+<div class="tr-collab-panel tr-agent-panel" role="region" aria-labelledby="tr-agent-heading">
+  <header class="tr-collab-heading tr-settings-heading">
     <div class="tr-collab-row-text">
       <h2 id="tr-agent-heading">{$t('Agent 管理')}</h2>
-      {#if serviceLabel}
+      {#if serviceLabel && !servicePicker}
         <span>{$t('当前服务：{service}', { service: serviceLabel })}</span>
       {/if}
     </div>
+    {#if native}
+      <button type="button" class="tr-collab-btn tr-add-button" disabled={working}
+        aria-expanded={creating} onclick={toggleCreate}>
+        <ProjectIcon icon={creating ? 'lucide:minus' : 'lucide:plus'} />{$t('新建 Agent')}
+      </button>
+    {/if}
     {#if onClose}
       <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={onClose}>
         {$t('关闭面板')}
@@ -287,15 +308,14 @@
   {#if !native}
     <p class="tr-collab-note" role="status">{$t('Agent 管理仅在原生应用中可用。')}</p>
   {:else}
-    <details class="tr-collab-details">
-      <summary>
-        <span>{$t('新建 Agent')}</span>
-      </summary>
+    {@render servicePicker?.()}
+    <div class="tr-settings-form" hidden={!creating}>
       <form class="tr-collab-details-body" onsubmit={handleCreateAgent}>
         <label class="tr-collab-field">
           <span>{$t('Agent 名称')}</span>
           <input
             type="text"
+            bind:this={createInput}
             bind:value={createName}
             placeholder={$t('例如：小墨、整理助手')}
             maxlength={64}
@@ -311,7 +331,7 @@
           </button>
         </div>
       </form>
-    </details>
+    </div>
 
     {#if issuedSecret}
       <div class="tr-collab-secret-box" role="status">
@@ -343,155 +363,160 @@
     {#if loading}
       <p class="tr-collab-note" role="status">{$t('正在加载…')}</p>
     {:else if agents.length === 0 && !error}
-      <p class="tr-collab-note">{$t('当前服务下暂无 Agent')}</p>
+      {#if !creating}
+        <div class="tr-agent-empty">
+          <ProjectIcon icon="lucide:bot" large />
+          <p class="tr-collab-note">{$t('当前服务下暂无 Agent')}</p>
+        </div>
+      {/if}
     {:else}
       <div class="tr-collab-agent-layout">
-        <div class="tr-collab-list" role="list" aria-label={$t('Agent 管理')}>
+        <div class="tr-agent-list" role="group" aria-labelledby="tr-agent-heading">
           {#each agents as item (item.profile.id)}
             {@const active = selectedAgentId === item.profile.id}
-            <div class="tr-collab-row" class:tr-collab-row-active={active} role="listitem">
-              <div class="tr-collab-row-main">
-                <AccountAvatar name={item.profile.name} avatar={item.profile.avatar} size="sm" />
-                <div class="tr-collab-row-text">
-                  <strong>{item.profile.name}</strong>
-                  <span>{rightsSummary(item.rights)}</span>
-                </div>
-              </div>
-              <div class="tr-collab-actions">
-                {#if !active}
-                  <button type="button" class="tr-collab-btn" disabled={working} onclick={() => { clearFeedback(); issuedSecret = null; selectedAgentId = item.profile.id; }}>
-                    {$t('切换')}
-                  </button>
-                {/if}
-              </div>
-            </div>
+            <button type="button" class="tr-agent-choice" aria-pressed={active} disabled={working}
+              title={item.profile.name}
+              onclick={() => {
+                if (active) return;
+                clearFeedback();
+                issuedSecret = null;
+                selectedAgentId = item.profile.id;
+              }}>
+              <AccountAvatar name={item.profile.name} avatar={item.profile.avatar} size="md" />
+              <span class="tr-collab-row-text">
+                <strong>{item.profile.name}</strong>
+                <span>{rightsSummary(item.rights)}</span>
+              </span>
+            </button>
           {/each}
         </div>
 
         {#if selectedAgent}
-          <div class="tr-collab-agent-detail">
-            {#if !selectedAgent.rights.canManage}
-              <p class="tr-collab-note" role="status">{$t('仅可使用此 Agent，无管理权限。')}</p>
-            {:else}
-              <details class="tr-collab-details">
-                <summary>{$t('更改名称或头像')}</summary>
-                <form class="tr-collab-details-body" onsubmit={handleUpdateAgent}>
-                  {#key selectedAgent.profile.id}
-                    <AvatarEditor name={editName || selectedAgent.profile.name} bind:avatar={editAvatar}
-                      bind:busy={editingAvatar} disabled={working} />
-                  {/key}
-                  <div class="tr-collab-inline-form">
-                    <label class="tr-collab-field">
-                      <span>{$t('Agent 名称')}</span>
-                      <input type="text" bind:value={editName} maxlength={64} disabled={working} />
-                    </label>
-                    <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || !editName.trim()}>
-                      {$t('保存资料')}
-                    </button>
-                  </div>
-                </form>
-              </details>
-
-              <div class="tr-collab-details">
-                <div class="tr-collab-details-body">
-                  <p class="tr-collab-section-title">{$t('登录凭证')}</p>
-                  <div class="tr-collab-actions">
-                    <button type="button" class="tr-collab-btn" disabled={working} onclick={() => handleCredential(true)}>
-                      {$t('轮换登录凭证')}
-                    </button>
-                    <button
-                      type="button"
-                      class="tr-collab-btn tr-collab-btn-danger"
-                      disabled={working}
-                      onclick={() => handleCredential(false)}
-                    >
-                      {$t('吊销登录凭证')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="tr-collab-details">
-                <div class="tr-collab-details-body">
-                  <p class="tr-collab-section-title">{$t('成员授权')}</p>
-
-                  <form class="tr-collab-inline-form" onsubmit={handleAddGrant}>
-                    <label class="tr-collab-field">
-                      <span>{$t('分配给同服务用户')}</span>
-                      <input
-                        type="text"
-                        bind:value={grantUserName}
-                        placeholder={$t('输入用户姓名')}
-                        disabled={working}
-                      />
-                    </label>
-                    <div class="tr-collab-checks">
-                      <label class="tr-collab-check">
-                        <input type="checkbox" bind:checked={grantCanUse} disabled={working} />
-                        <span>{$t('使用权')}</span>
+          {#key selectedAgent.profile.id}
+            <div class="tr-collab-agent-detail" role="group" aria-label={selectedAgent.profile.name}>
+              {#if !selectedAgent.rights.canManage}
+                <p class="tr-collab-note" role="status">{$t('仅可使用此 Agent，无管理权限。')}</p>
+              {:else}
+                <details class="tr-collab-details">
+                  <summary><ProjectIcon icon="lucide:user-round" />{$t('更改名称或头像')}</summary>
+                  <form class="tr-collab-details-body" onsubmit={handleUpdateAgent}>
+                    {#key selectedAgent.profile.id}
+                      <AvatarEditor name={editName || selectedAgent.profile.name} bind:avatar={editAvatar}
+                        bind:busy={editingAvatar} disabled={working} />
+                    {/key}
+                    <div class="tr-collab-inline-form">
+                      <label class="tr-collab-field">
+                        <span>{$t('Agent 名称')}</span>
+                        <input type="text" bind:value={editName} maxlength={64} disabled={working} />
                       </label>
-                      <label class="tr-collab-check">
-                        <input type="checkbox" bind:checked={grantCanManage} disabled={working} />
-                        <span>{$t('管理权')}</span>
-                      </label>
+                      <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || !editName.trim()}>
+                        {$t('保存资料')}
+                      </button>
                     </div>
-                    <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserName.trim()}>
-                      {$t('授予权限')}
-                    </button>
                   </form>
+                </details>
 
-                  {#if grantsLoading}
-                    <p class="tr-collab-note" role="status">{$t('正在加载…')}</p>
-                  {:else if grants.length === 0}
-                    <p class="tr-collab-note">{$t('暂无成员授权记录')}</p>
-                  {:else}
-                    <div class="tr-collab-list" role="list" aria-label={$t('成员授权')}>
-                      {#each grants as grant (grant.profile.id)}
-                        <div class="tr-collab-row" role="listitem">
-                          <div class="tr-collab-row-main">
-                            <AccountAvatar name={grant.profile.name} avatar={grant.profile.avatar} size="sm" />
-                            <div class="tr-collab-row-text">
-                              <strong>{grant.profile.name}</strong>
-                            </div>
-                          </div>
-                          <div class="tr-collab-actions">
-                            <div class="tr-collab-checks">
-                              <label class="tr-collab-check">
-                                <input
-                                  type="checkbox"
-                                  checked={grant.rights.canUse}
-                                  disabled={working}
-                                  onchange={event => toggleRight(grant, 'canUse', event.currentTarget)}
-                                />
-                                <span>{$t('使用权')}</span>
-                              </label>
-                              <label class="tr-collab-check">
-                                <input
-                                  type="checkbox"
-                                  checked={grant.rights.canManage}
-                                  disabled={working}
-                                  onchange={event => toggleRight(grant, 'canManage', event.currentTarget)}
-                                />
-                                <span>{$t('管理权')}</span>
-                              </label>
-                            </div>
-                            <button
-                              type="button"
-                              class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
-                              disabled={working}
-                              onclick={() => applyUserRights(grant.profile.id, { canUse: false, canManage: false })}
-                            >
-                              {$t('移除')}
-                            </button>
-                          </div>
-                        </div>
-                      {/each}
+                <details class="tr-collab-details">
+                  <summary><ProjectIcon icon="lucide:key-round" />{$t('登录凭证')}</summary>
+                  <div class="tr-collab-details-body">
+                    <div class="tr-collab-actions">
+                      <button type="button" class="tr-collab-btn" disabled={working} onclick={() => handleCredential(true)}>
+                        {$t('轮换登录凭证')}
+                      </button>
+                      <button
+                        type="button"
+                        class="tr-collab-btn tr-collab-btn-danger"
+                        disabled={working}
+                        onclick={() => handleCredential(false)}
+                      >
+                        {$t('吊销登录凭证')}
+                      </button>
                     </div>
-                  {/if}
+                  </div>
+                </details>
+
+                <div class="tr-collab-details">
+                  <div class="tr-collab-details-body tr-agent-grants">
+                    <p class="tr-grants-heading"><ProjectIcon icon="lucide:users" />{$t('成员授权')}</p>
+
+                    <form class="tr-collab-inline-form" onsubmit={handleAddGrant}>
+                      <label class="tr-collab-field">
+                        <input
+                          type="text"
+                          aria-label={$t('分配给同服务用户')}
+                          bind:value={grantUserName}
+                          placeholder={$t('输入用户姓名')}
+                          disabled={working}
+                        />
+                      </label>
+                      <div class="tr-collab-checks">
+                        <label class="tr-collab-check">
+                          <input type="checkbox" bind:checked={grantCanUse} disabled={working} />
+                          <span>{$t('使用权')}</span>
+                        </label>
+                        <label class="tr-collab-check">
+                          <input type="checkbox" bind:checked={grantCanManage} disabled={working} />
+                          <span>{$t('管理权')}</span>
+                        </label>
+                      </div>
+                      <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserName.trim()}>
+                        {$t('授予权限')}
+                      </button>
+                    </form>
+
+                    {#if grantsLoading}
+                      <p class="tr-collab-note" role="status">{$t('正在加载…')}</p>
+                    {:else if grants.length === 0}
+                      <p class="tr-collab-note">{$t('暂无成员授权记录')}</p>
+                    {:else}
+                      <div class="tr-collab-list" role="list" aria-label={$t('成员授权')}>
+                        {#each grants as grant (grant.profile.id)}
+                          <div class="tr-collab-row" role="listitem">
+                            <div class="tr-collab-row-main">
+                              <AccountAvatar name={grant.profile.name} avatar={grant.profile.avatar} size="sm" />
+                              <div class="tr-collab-row-text">
+                                <strong>{grant.profile.name}</strong>
+                              </div>
+                            </div>
+                            <div class="tr-collab-actions">
+                              <div class="tr-collab-checks">
+                                <label class="tr-collab-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={grant.rights.canUse}
+                                    disabled={working}
+                                    onchange={event => toggleRight(grant, 'canUse', event.currentTarget)}
+                                  />
+                                  <span>{$t('使用权')}</span>
+                                </label>
+                                <label class="tr-collab-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={grant.rights.canManage}
+                                    disabled={working}
+                                    onchange={event => toggleRight(grant, 'canManage', event.currentTarget)}
+                                  />
+                                  <span>{$t('管理权')}</span>
+                                </label>
+                              </div>
+                              <button
+                                type="button"
+                                class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
+                                disabled={working}
+                                onclick={() => applyUserRights(grant.profile.id, { canUse: false, canManage: false })}
+                              >
+                                {$t('移除')}
+                              </button>
+                            </div>
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
                 </div>
-              </div>
-            {/if}
-          </div>
+              {/if}
+            </div>
+          {/key}
         {/if}
       </div>
     {/if}

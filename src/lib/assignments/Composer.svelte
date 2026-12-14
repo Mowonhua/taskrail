@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProjectIcon from '../ProjectIcon.svelte';
   import { tick } from 'svelte';
   import { language as t } from './messages';
   import { editDraft, selectMention, type Draft } from './mentions';
@@ -86,8 +87,10 @@
     {#if cancel}
       <button type="button" disabled={busy} onclick={cancel}>{$t('取消', 'Cancel')}</button>
     {/if}
-    <button type="submit" disabled={busy || composing || !draft.body.trim()}>
-      {editing ? $t('保存', 'Save') : $t('发送', 'Send')}
+    <button type="submit" disabled={busy || composing || !draft.body.trim()}
+      aria-label={editing ? $t('保存', 'Save') : $t('发送', 'Send')}
+      title={editing ? $t('保存', 'Save') : $t('发送', 'Send')}>
+      <ProjectIcon icon={editing ? 'lucide:check' : 'lucide:arrow-up'} />
     </button>
   </div>
 </form>
@@ -97,36 +100,51 @@
     background: var(--field-background, var(--surface));
     border: 1px solid var(--field-border, var(--line));
     border-radius: var(--field-radius, 5px);
-    padding: 7px 10px;
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 6px 7px 6px 12px;
+    box-shadow: var(--field-shadow, none);
+    transition: border-color 140ms, outline-color 140ms;
+    outline: 2px solid transparent;
     min-width: 0;
   }
-  form:focus-within { border-color: var(--accent); }
+  form:focus-within { border-color: var(--accent); outline-color: var(--accent-soft); }
   form textarea {
     display: block;
-    width: 100%;
-    padding: 0;
+    flex: 1 1 128px;
+    min-width: 0;
+    padding: 4px 0;
     border: 0;
-    resize: vertical;
+    resize: none;
     field-sizing: content;
-    min-height: 1.6em;
+    min-height: calc(1.6em + 8px);
     max-height: 12em;
     background: transparent;
     font-size: 14px;
     line-height: 1.6;
     box-shadow: none;
   }
-  .actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+  form textarea::placeholder { color: var(--muted); }
+  .actions { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
   label, button {
     position: relative;
     display: inline-grid;
     place-items: center;
-    min-height: 26px;
+    min-height: 30px;
     padding: 2px 7px;
     border-radius: var(--control-radius, 4px);
     color: var(--muted);
     font-size: 13px;
   }
-  button[type=submit] { color: var(--accent); font-weight: 600; }
+  button[type=submit] { width: 30px; padding: 0; background: var(--accent); color: var(--canvas); border-radius: 50%; }
+  button[type=submit] :global(.project-icon) { color: inherit; }
+  button[type=submit]:disabled { background: var(--hover); color: var(--muted); opacity: .7; }
+  button[type=submit]:active:not(:disabled) { scale: .94; }
+  @media (pointer: coarse) {
+    label, button, button[type=submit] { min-height: 36px; min-width: 36px; }
+  }
   label { margin-right: auto; font-size: 16px; }
   label:hover, label:focus-within { background: var(--hover); color: var(--accent); }
   label select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; padding: 0; }
