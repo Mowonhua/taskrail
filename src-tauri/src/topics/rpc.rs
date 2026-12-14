@@ -81,6 +81,9 @@ pub(super) enum Rpc {
         id: String,
         expected_revision: u64,
     },
+    MemberCandidates {
+        topic: String,
+    },
     Members {
         topic: String,
     },
@@ -304,6 +307,7 @@ impl Rpc {
                 id,
                 expected_revision,
             } => data(access.delete_topic(&id, expected_revision)?),
+            Self::MemberCandidates { topic } => data(access.member_candidates(&topic)?),
             Self::Members { topic } => data(access.members(&topic)?),
             Self::Role { topic } => data(access.role(&topic)?),
             Self::SetMember {

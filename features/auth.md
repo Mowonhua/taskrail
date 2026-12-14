@@ -80,6 +80,7 @@
 | 主入口 | src-tauri/src/topics/members.rs::TopicAccess.find_user |
 | 主入口 | src-tauri/src/topics/members.rs::TopicAccess.role |
 | 主入口 | src-tauri/src/topics/members.rs::TopicAccess.members |
+| 主入口 | src-tauri/src/topics/members.rs::TopicAccess.member_candidates |
 | 主入口 | src-tauri/src/topics/members.rs::TopicAccess.set_member |
 | 主入口 | src/lib/collaboration/SharePanel.svelte::<module> |
 | 关键实现 | src-tauri/src/topics/repository.rs::authorize |
@@ -99,7 +100,7 @@
 
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
-| S-01 | 约束 | 主题默认仅所有者可见，非成员在 `list_topics` 中看不到该主题，访问 `read_topic` 或 `members` 返回 `TOPIC_FORBIDDEN`。仅主题所有者可调用 `set_member` 授予或移除 `Viewer`、`Commenter`、`Editor` 角色，禁止修改所有者自身角色、禁止将他人设为 `Owner`，且仅允许添加用户类账户（非用户或 Agent 账户被拒绝） | src-tauri/src/topics/tests/authorization.rs::membership_applies_to_both_sections_and_revocation_blocks_replay, src-tauri/src/topics/tests/authorization.rs::agent_grants_are_independent_of_membership_and_of_each_other |
+| S-01 | 约束 | 主题默认仅所有者可见，非成员在 `list_topics` 中看不到该主题，访问 `read_topic` 或 `members` 返回 `TOPIC_FORBIDDEN`。仅主题所有者可调用 `member_candidates` 列出同服务中除本人和已有成员外的用户账户，或调用 `set_member` 授予或移除 `Viewer`、`Commenter`、`Editor` 角色，禁止修改所有者自身角色、禁止将他人设为 `Owner`，且仅允许添加用户类账户（非用户或 Agent 账户被拒绝） | src-tauri/src/topics/tests/authorization.rs::membership_applies_to_both_sections_and_revocation_blocks_replay, src-tauri/src/topics/tests/authorization.rs::agent_grants_are_independent_of_membership_and_of_each_other |
 | S-02 | 正常 | 四级角色按 `Viewer < Commenter < Editor < Owner` 逐级授权，且正文与归档区作为整体受同一角色控制。`Viewer` 可列出主题、读取含归档区的完整正文、查询自身角色及成员列表但不可发表评论，`Commenter` 可发表与编辑删除本人评论但不可保存正文或改名，`Editor` 可保存正文、修改主题名称与图标并委托自己有权使用的 Agent 但不可切换归档状态、删除主题或管理成员，`Owner` 独占归档切换、删除主题与成员管理权限 | src-tauri/src/topics/tests/authorization.rs::membership_applies_to_both_sections_and_revocation_blocks_replay, src-tauri/src/topics/tests/assignments.rs::only_commenters_can_post_and_only_authors_can_change_their_comments |
 | S-03 | 约束 | 降低成员角色（如从 `Editor` 降至 `Commenter`）或移除成员后权限立即生效，同时中断该成员正在进行的活动长轮询，被降权或移除成员无法再读取主题、保存修改或凭历史 `operationId` 重放此前已成功的保存操作（一律返回 `TOPIC_FORBIDDEN`） | src-tauri/src/topics/tests/authorization.rs::membership_applies_to_both_sections_and_revocation_blocks_replay, src-tauri/src/topics/tests/collab.rs::member_changes_and_revocation_interrupt_active_polls_without_document_updates |
 | S-04 | 约束 | 成员记录维护随机授权代次 `grant_id`，仅在目标成员角色实际变更或撤权重邀时刷新，对同一成员重复写入相同角色、修改其他成员角色或重启数据库均保持不变。`read_topic` 返回当前 `grantId`，`save_topic` 携带 `expectedGrantId` 在写事务内强校验：成员被降权或撤权后即使随后重新授予 `Editor`，旧代次保存一律返回 `TOPIC_CONFLICT` 而不静默覆盖，需按新代次重读确认后方可提交，同代次重放仍保持幂等 | src-tauri/src/topics/tests/authorization.rs::member_grant_fences_offline_writes_across_role_changes_and_reinvites |

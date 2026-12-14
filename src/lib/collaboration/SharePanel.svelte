@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ThemeSelect from '../ThemeSelect.svelte';
   import Toast from '../Toast.svelte';
   import { getAbortSignal } from 'svelte';
   import { serviceScopeKey } from './connections';
@@ -11,7 +12,7 @@
   import {
     fetchProfile,
     fetchTopicRole,
-    findUser,
+    listMemberCandidates,
     listTopicMembers,
     setTopicMember,
     type Member,
@@ -56,9 +57,9 @@
   let working = $state(false);
   let error = $state('');
   let role = $state<Role | null>(null);
-  let actor = $state<Profile | null>(null);
+  let candidates = $state<Profile[] | null>(null);
   let members = $state<Member[]>([]);
-  let inviteName = $state('');
+  let inviteId = $state('');
   let inviteRole = $state<ShareableRole>('viewer');
   let scope: AbortSignal;
 
@@ -83,8 +84,8 @@
     const topic = topicId;
     members = [];
     role = null;
-    actor = null;
-    inviteName = '';
+    candidates = null;
+    inviteId = '';
     inviteRole = 'viewer';
     error = '';
     loading = false;
@@ -109,11 +110,18 @@
         listTopicMembers(topic, target),
       ]);
       if (signal.aborted) return;
-      actor = profile;
       role = nextRole;
       members = nextMembers;
+      if (nextRole === 'owner') {
+        loading = false;
+        const accounts = await listMemberCandidates(topic, target);
+        if (!signal.aborted) candidates = accounts;
+      }
     } catch (cause) {
-      if (!signal.aborted) error = formatShareError(cause);
+      if (!signal.aborted) {
+        if (role === 'owner') candidates = [];
+        error = formatShareError(cause);
+      }
     } finally {
       if (!signal.aborted) loading = false;
     }
@@ -127,33 +135,19 @@
     working = true;
     error = '';
     try {
-      let profile = member?.profile;
-      if (!profile) {
-        const found = await findUser(inviteName, target);
-        if (signal.aborted) return;
-        if (found?.kind !== 'user') {
-          error = $t('未在当前服务中找到该账户。');
-          return;
-        }
-        if (found.id === actor?.id) {
-          error = $t('不能将自己添加为共享成员。');
-          return;
-        }
-        if (members.some(item => item.profile.id === found.id)) {
-          error = $t('该账户已是当前主题成员。');
-          return;
-        }
-        profile = found;
-      }
+      const profile = member?.profile ?? candidates?.find(item => item.id === inviteId);
+      if (!profile) return;
       const account = profile.id;
       await setTopicMember(topic, account, nextRole, target);
       if (signal.aborted) return;
-      if (!member) inviteName = '';
+      if (!member) inviteId = '';
       if (!nextRole) {
+        if (candidates) candidates = [...candidates, profile].sort((a, b) => a.name.localeCompare(b.name));
         members = members.filter(item => item.profile.id !== account);
       } else if (member) {
         members = members.map(item => item.profile.id === account ? { ...item, role: nextRole } : item);
       } else {
+        candidates = candidates?.filter(item => item.id !== account) ?? [];
         members = [...members, { profile, role: nextRole }];
       }
       onMembersChange?.(members);
@@ -169,11 +163,10 @@
     }
   }
 
-  function changeRole(member: Member, select: HTMLSelectElement): void {
-    const nextRole = select.value as ShareableRole;
-    select.value = member.role;
-    void changeMember(member, nextRole);
-  }
+  const roles: ShareableRole[] = ['viewer', 'commenter', 'editor'];
+  const roleOptions = $derived(roles.map(value => ({ value, label: roleLabel(value) })));
+  const avatars = $derived(new Map(candidates?.map(profile => [profile.id, profile.avatar])));
+  const accounts = $derived((candidates ?? []).map(profile => ({ value: profile.id, label: profile.name })));
 
   function roleLabel(value: Role): string {
     if (value === 'owner') return $t('所有者');
@@ -183,11 +176,16 @@
   }
 </script>
 
-<div class="tr-collab-panel" role="region" aria-labelledby="tr-share-heading">
+<div class="tr-collab-panel tr-share-panel" role="region" aria-labelledby="tr-share-heading">
   <header class="tr-collab-heading">
-    <div class="tr-collab-row-text">
+    <div class="tr-share-title">
       <h2 id="tr-share-heading">{$t('共享成员')}</h2>
-      <span>{topicName}{serviceLabel ? ` ${$t('当前服务：{service}', { service: serviceLabel })}` : ''}</span>
+      <dl class="tr-share-context">
+        <div><dt>{$t('共享主题')}</dt><dd title={topicName}>{topicName}</dd></div>
+        {#if serviceLabel}
+          <div><dt>{$t('当前服务')}</dt><dd title={serviceLabel}>{serviceLabel}</dd></div>
+        {/if}
+      </dl>
     </div>
     {#if onClose}
       <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={onClose}>
@@ -205,24 +203,25 @@
   {:else}
     {#if canManage}
       <form class="tr-collab-inline-form" onsubmit={event => { event.preventDefault(); void changeMember(null, inviteRole); }}>
-        <label class="tr-collab-field">
-          <span>{$t('邀请同服务账户')}</span>
-          <input
-            type="text"
-            bind:value={inviteName}
-            placeholder={$t('输入同服务账户姓名')}
-            disabled={working}
-          />
-        </label>
-        <label class="tr-collab-field">
-          <span>{$t('权限')}</span>
-          <select bind:value={inviteRole} disabled={working}>
-            <option value="viewer">{$t('只读')}</option>
-            <option value="commenter">{$t('评论')}</option>
-            <option value="editor">{$t('编辑')}</option>
-          </select>
-        </label>
-        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || !inviteName.trim()}>
+        <ThemeSelect
+          id="share-account"
+          label={$t('邀请账户')}
+          placeholder={candidates === null ? $t('正在加载…') : accounts.length ? $t('选择账户') : $t('暂无可邀请账户')}
+          searchLabel={$t('搜索账户')}
+          emptyLabel={$t('没有匹配的账户')}
+          options={accounts}
+          bind:value={inviteId}
+          disabled={working || !accounts.length}
+        >
+          {#snippet renderOption(option)}
+            <span class="tr-share-account">
+              <AccountAvatar name={option.label} avatar={avatars.get(option.value)} size="sm" />
+              <span>{option.label}</span>
+            </span>
+          {/snippet}
+        </ThemeSelect>
+        <ThemeSelect id="share-role" label={$t('权限')} options={roleOptions} bind:value={inviteRole} disabled={working} />
+        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || !inviteId}>
           {$t('添加成员')}
         </button>
       </form>
@@ -254,21 +253,20 @@
                 </div>
                 {#if canManage && member.role !== 'owner'}
                   <div class="tr-collab-actions">
-                    <select
-                      class="tr-collab-role-select"
-                      aria-label={`${member.profile.name} ${$t('权限')}`}
+                    <ThemeSelect
+                      id={'share-role-' + member.profile.id}
+                      label={member.profile.name + ' ' + $t('权限')}
                       value={member.role}
+                      options={roleOptions}
                       disabled={working}
-                      onchange={event => changeRole(member, event.currentTarget)}
-                    >
-                      <option value="viewer">{$t('只读')}</option>
-                      <option value="commenter">{$t('评论')}</option>
-                      <option value="editor">{$t('编辑')}</option>
-                    </select>
+                      onselect={value => {
+                        if (value !== member.role) void changeMember(member, value as ShareableRole);
+                      }}
+                    />
                     <button
                       type="button"
                       class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
-                      disabled={working}
+                      disabled={working || candidates === null}
                       onclick={() => void changeMember(member, null)}
                     >
                       {$t('移除')}

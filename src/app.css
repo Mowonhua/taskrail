@@ -890,12 +890,11 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 }
 .crumb-menu button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crumb-menu button.crumb-current{color:var(--accent);font-weight:550}
-.archived-project-list{margin-top:20px}
-.archived-project-row{display:flex;align-items:center;gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
-.archived-project-row>div{min-width:0;flex:1}
-.archived-project-row strong{display:block;font-size:13px;overflow-wrap:anywhere}
-.archived-project-row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);margin-top:5px}
-.archived-project-row button{flex-shrink:0;color:var(--accent);font-size:12px;padding:8px}
+.archived-project-list{margin-top:16px}
+.archived-project-row{display:flex;align-items:center;gap:16px;padding:7px 0;border-bottom:1px solid var(--line)}
+.archived-project-row button{padding:8px;font-size:13px}
+.archived-project-row button:first-child{min-width:0;flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.archived-project-row button+button{flex-shrink:0;color:var(--accent)}
 .import-section{margin-top:18px}
 .import-section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
 .import-section-head h3{margin:0;font-size:12px;font-weight:550;color:var(--muted)}

@@ -69,6 +69,20 @@ impl TopicAccess<'_> {
         self.read_user(|tx, actor| Ok(authorize(tx, actor, topic, TopicRole::Viewer)?.1))
     }
 
+    pub fn member_candidates(&self, topic: &str) -> Result<Vec<Profile>> {
+        self.read_user(|tx, actor| {
+            authorize(tx, actor, topic, TopicRole::Owner)?;
+            let mut statement = tx.prepare(
+                "SELECT id,kind,name,avatar FROM accounts a
+                 WHERE kind='user' AND id<>?2 AND NOT EXISTS (
+                    SELECT 1 FROM topic_members WHERE topic_id=?1 AND account_id=a.id
+                 ) ORDER BY name COLLATE NOCASE, id",
+            )?;
+            let rows = statement.query_map(params![topic, actor], profile_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn members(&self, topic: &str) -> Result<Vec<Member>> {
         self.read_user(|tx, actor| {
             authorize(tx, actor, topic, TopicRole::Viewer)?;

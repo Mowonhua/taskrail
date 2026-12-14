@@ -93,6 +93,7 @@ export type TopicRpcAction =
   | 'save_topic'
   | 'update_topic'
   | 'delete_topic'
+  | 'member_candidates'
   | 'members'
   | 'role'
   | 'set_member'
@@ -295,6 +296,10 @@ export async function logoutSession(remote: RemoteService): Promise<void> {
 
 export function findUser(name: string, remote?: RemoteService | null): Promise<Profile | null> {
   return rpc<Profile | null>('find_user', { name: name.trim() }, remote);
+}
+
+export function listMemberCandidates(topic: string, remote?: RemoteService | null): Promise<Profile[]> {
+  return rpc<Profile[]>('member_candidates', { topic }, remote);
 }
 
 export function listTopicMembers(topic: string, remote?: RemoteService | null): Promise<Member[]> {

@@ -3056,7 +3056,7 @@
           {#each archivedTopics as topic (topic.id)}
             <div class="archived-project-row">
               <button title={topicTitle(topic)} onclick={() => { dialog = null; void openTopic(topic, undefined, undefined, { allowArchived: true }); }}>{topic.name}</button>
-              {#if owner(topic.id)}<button aria-label={$t("恢复主题：{name}", { name: topic.name })} onclick={() => void restoreTopic(topic)}>{$t("恢复主题")}</button>{/if}
+              {#if owner(topic.id)}<button aria-label={$t("恢复主题：{name}", { name: topic.name })} onclick={() => void restoreTopic(topic)}>{$t("恢复")}</button>{/if}
             </div>
           {:else}<p class="muted">{$t("暂无归档主题")}</p>{/each}
         </div>

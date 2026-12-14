@@ -174,6 +174,9 @@ fn membership_applies_to_both_sections_and_revocation_blocks_replay() {
     assert!(reader.list_topics().unwrap().is_empty());
     denied(reader.read_topic(TOPIC));
     denied(reader.members(TOPIC));
+    let candidates = owner.member_candidates(TOPIC).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].id, id);
     denied(owner.set_member(TOPIC, LOCAL_ACTOR, None));
     denied(owner.set_member(TOPIC, &id, Some(Owner)));
     let body = "正文\n\n# 归档\n<!-- taskrail:archive -->\n\n私人笔记";
@@ -181,6 +184,8 @@ fn membership_applies_to_both_sections_and_revocation_blocks_replay() {
     let edit = save(2, NEXT, "已编辑");
     for role in [Viewer, Commenter, Editor] {
         owner.set_member(TOPIC, &id, Some(role)).unwrap();
+        denied(reader.member_candidates(TOPIC));
+        assert!(owner.member_candidates(TOPIC).unwrap().is_empty());
         let current = reader.role(TOPIC).unwrap();
         assert_eq!(current, role);
         assert_eq!(current.require(Commenter).is_ok(), role != Viewer);

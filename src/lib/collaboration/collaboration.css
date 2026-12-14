@@ -215,8 +215,7 @@
   flex-direction: row;
 }
 
-.modal .tr-collab-check input,
-.modal .tr-collab-role-select {
+.modal .tr-collab-check input {
   width: auto;
 }
 
@@ -605,13 +604,80 @@
   color: var(--ink);
 }
 
-.tr-collab-role-select {
-  min-height: 32px;
-  padding: 4px 8px;
+.tr-share-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.tr-share-context {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 8px 20px;
+  margin: 0;
+  padding: 12px;
+  background: var(--nav-active-background, var(--accent-soft));
+  border-radius: var(--control-radius, 5px);
+}
+
+.tr-share-context dt,
+.modal .tr-share-panel .theme-select-field label {
   font-size: 12px;
-  background: var(--field-background, var(--surface));
-  border: 1px solid var(--field-border, var(--line));
-  border-radius: var(--field-radius, 5px);
+  color: var(--muted);
+  margin: 0 0 5px;
+}
+
+.tr-share-context dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-share-panel .theme-select-field {
+  margin: 0;
+  width: 108px;
+}
+
+.tr-share-panel .tr-collab-inline-form .theme-select-field:first-child {
+  flex: 1 1 180px;
+}
+
+.tr-share-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tr-share-account > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-share-account .tr-collab-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+
+.tr-share-panel .theme-select-trigger {
+  padding: 5px 10px;
+  min-height: 34px;
+}
+
+.tr-share-panel .tr-collab-inline-form .tr-collab-btn {
+  min-height: 34px;
+}
+
+.modal .tr-share-panel .tr-collab-actions label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .tr-agent-panel, .tr-service-panel {

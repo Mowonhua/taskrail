@@ -312,24 +312,31 @@ describe('共享成员', () => {
     actor.current = owner;
     await displayed('只有主题所有者');
     expect(target.textContent).not.toContain('添加成员');
+    expect(requests.some(item => item.action === 'member_candidates')).toBe(false);
   });
 
   it('添加评论者，修改失败时还原权限并保留错误，移除显式发送 null', async () => {
     const onMembersChange = vi.fn();
-    replies.find_user = guest;
+    replies.member_candidates = [guest, { ...guest, id: 'w', name: '小云' }];
     component = mount(SharePanel, { target, props: { ...topic, remote, onMembersChange } });
     await displayed('添加成员');
-    fill('input', guest.name);
-    const role = target.querySelector('select')!;
-    role.value = 'commenter';
-    role.dispatchEvent(new Event('change', { bubbles: true }));
+    click('选择账户');
+    fill('#share-account-listbox input', '林');
+    expect(target.querySelectorAll('#share-account-results [role=option]')).toHaveLength(1);
+    expect(button('添加成员').disabled).toBe(true);
+    const result = target.querySelector<HTMLButtonElement>('#share-account-results [role=option]')!;
+    expect(result.querySelector('.tr-collab-avatar')).not.toBeNull();
+    flushSync(() => result.click());
+    expect(target.querySelector('#share-account .tr-collab-avatar')).not.toBeNull();
+    click('只读');
+    click('评论');
     click('添加成员');
     await displayed('移除');
     expect(requests).toContainEqual({ action: 'set_member', remote, params: { topic: 't', account: 'v', role: 'commenter' } });
     replies.set_member = () => { throw { code: 'TOPIC_NETWORK', message: '连接不可用' }; };
-    const select = target.querySelector<HTMLSelectElement>('select[aria-label]')!;
-    select.value = 'editor';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const select = target.querySelector<HTMLButtonElement>('#share-role-v')!;
+    flushSync(() => select.click());
+    flushSync(() => target.querySelector<HTMLButtonElement>('#share-role-v-listbox [data-value=editor]')!.click());
     await vi.waitFor(() => expect(target.querySelector('.toast')?.textContent).toContain('连接不可用'));
     expect(select.value).toBe('commenter');
     replies.set_member = null;
@@ -340,17 +347,17 @@ describe('共享成员', () => {
 
   it('切换主题后不使用前一主题迟到的账户查询结果', async () => {
     const id = fromStore(writable('t'));
-    let resolveUser!: (profile: Profile) => void;
-    replies.find_user = new Promise<Profile>(resolve => { resolveUser = resolve; });
+    let resolveUsers!: (profiles: Profile[]) => void;
+    replies.member_candidates = new Promise<Profile[]>(resolve => { resolveUsers = resolve; });
     component = mount(SharePanel, { target, props: { ...topic, remote, get topicId() { return id.current; } } });
     await displayed('添加成员');
-    fill('input', guest.name);
-    click('添加成员');
+    replies.member_candidates = [];
     flushSync(() => { id.current = 'next'; });
-    resolveUser(guest);
-    await displayed('添加成员');
+    await displayed('暂无可邀请账户');
+    resolveUsers([guest]);
+    await new Promise(resolve => setTimeout(resolve, 0));
     expect(requests.some(item => item.action === 'set_member')).toBe(false);
-    expect(target.querySelector('input')!.value).toBe('');
+    expect(target.textContent).not.toContain(guest.name);
   });
 });
 
