@@ -1,5 +1,5 @@
 use super::{
-    accounts::{forbidden, insert_account, profile_row, set_profile, sign_in},
+    accounts::{forbidden, insert_account, profile, profile_row, set_profile, sign_in},
     members::require_user,
     AccountKind, Profile, Result, SignedIn, TopicAccess, TopicError,
 };
@@ -48,22 +48,45 @@ pub(super) fn rights(tx: &Transaction<'_>, user: &str, agent: &str) -> Result<Ag
         .unwrap_or_default())
 }
 
-fn require_manager(tx: &Transaction<'_>, user: &str, agent: &str) -> Result<()> {
+pub(super) fn require_manager(tx: &Transaction<'_>, user: &str, agent: &str) -> Result<()> {
     if !rights(tx, user, agent)?.can_manage {
         return Err(forbidden());
     }
     Ok(())
 }
 
+fn provision(
+    tx: &Transaction<'_>,
+    actor: &str,
+    name: &str,
+    avatar: Option<&str>,
+) -> Result<String> {
+    let id = insert_account(tx, AccountKind::Agent, name, avatar)?;
+    tx.execute(
+        "INSERT INTO agent_grants(agent_id,user_id,can_manage,can_use) VALUES (?1,?2,1,1)",
+        params![id, actor],
+    )?;
+    Ok(id)
+}
+
+fn revoke_credentials(tx: &Transaction<'_>, agent: &str) -> Result<()> {
+    tx.execute("DELETE FROM agent_bindings WHERE agent_id=?1", [agent])?;
+    tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
+    Ok(())
+}
+
 impl TopicAccess<'_> {
     pub fn create_agent(&self, name: &str, avatar: Option<&str>) -> Result<SignedIn> {
         self.write_user(|tx, actor| {
-            let id = insert_account(tx, AccountKind::Agent, name, avatar)?;
-            tx.execute(
-                "INSERT INTO agent_grants(agent_id,user_id,can_manage,can_use) VALUES (?1,?2,1,1)",
-                params![id, actor],
-            )?;
+            let id = provision(tx, actor, name, avatar)?;
             sign_in(tx, &id)
+        })
+    }
+
+    pub(super) fn provision_agent(&self, name: &str, avatar: Option<&str>) -> Result<Profile> {
+        self.write_user(|tx, actor| {
+            let id = provision(tx, actor, name, avatar)?;
+            profile(tx, &id)
         })
     }
 
@@ -71,8 +94,8 @@ impl TopicAccess<'_> {
         self.read_user(|tx, actor| {
             let mut stmt = tx.prepare(
                 "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use,
-                        EXISTS(SELECT 1 FROM account_tokens t
-                               WHERE t.account_id=a.id AND t.purpose='session' AND t.expires>unixepoch())
+                        EXISTS(SELECT 1 FROM active_agent_connections c
+                               WHERE c.agent_id=a.id AND c.state IN ('http','paired'))
                  FROM agent_grants g JOIN accounts a ON a.id=g.agent_id
                  WHERE g.user_id=?1 ORDER BY a.name",
             )?;
@@ -131,7 +154,7 @@ impl TopicAccess<'_> {
     pub fn rotate_agent_session(&self, agent: &str) -> Result<SignedIn> {
         self.write_user(|tx, actor| {
             require_manager(tx, actor, agent)?;
-            tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
+            revoke_credentials(tx, agent)?;
             sign_in(tx, agent)
         })
     }
@@ -139,8 +162,7 @@ impl TopicAccess<'_> {
     pub fn revoke_agent_session(&self, agent: &str) -> Result<()> {
         self.write_user(|tx, actor| {
             require_manager(tx, actor, agent)?;
-            tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
-            Ok(())
+            revoke_credentials(tx, agent)
         })
     }
 
@@ -161,7 +183,7 @@ impl TopicAccess<'_> {
             tx.execute("DELETE FROM topic_inbox WHERE recipient=?1", [agent])?;
             tx.execute("DELETE FROM topic_comment_likes WHERE actor=?1", [agent])?;
             tx.execute("DELETE FROM agent_grants WHERE agent_id=?1", [agent])?;
-            tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
+            revoke_credentials(tx, agent)?;
             if tx.execute("DELETE FROM accounts WHERE id=?1 AND kind='agent'", [agent])? != 1 {
                 return Err(forbidden());
             }

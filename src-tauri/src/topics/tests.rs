@@ -4,6 +4,7 @@ use serde_json::json;
 use std::sync::{Arc, Barrier};
 use tempfile::TempDir;
 
+mod agent_bindings;
 mod assets;
 mod assignments;
 mod authorization;

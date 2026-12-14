@@ -286,7 +286,7 @@ pub(super) fn set_profile(
     profile(tx, id)
 }
 
-fn token_hash(token: &str) -> [u8; 32] {
+pub(super) fn token_hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
@@ -446,7 +446,12 @@ impl TopicAccess<'_> {
             Source::Session(token) => tx
                 .query_row(
                     "SELECT a.id,a.kind FROM account_tokens t JOIN accounts a ON a.id=t.account_id
-                     WHERE t.token_hash=?1 AND t.purpose='session' AND t.expires>unixepoch()",
+                     WHERE t.token_hash=?1 AND t.purpose='session' AND t.expires>unixepoch()
+                     UNION ALL
+                     SELECT a.id,a.kind FROM agent_binding_sessions s
+                     JOIN agent_bindings b ON b.id=s.binding_id JOIN accounts a ON a.id=b.agent_id
+                     WHERE s.token_hash=?1 AND s.expires>unixepoch()
+                       AND b.state='paired' AND b.expires>unixepoch() AND a.kind='agent'",
                     [token_hash(token)],
                     |row| Ok((row.get(0)?, account_kind(row)?)),
                 )
@@ -539,7 +544,15 @@ impl TopicAccess<'_> {
             return Err(unauthorized());
         };
         self.repo.write(|tx| {
-            consume(tx, "session", token)?;
+            let removed = tx.execute(
+                "DELETE FROM agent_binding_sessions WHERE token_hash=?1 AND expires>unixepoch()
+                 AND EXISTS(SELECT 1 FROM agent_bindings b WHERE b.id=binding_id
+                            AND b.state='paired' AND b.expires>unixepoch())",
+                [token_hash(token)],
+            )?;
+            if removed == 0 {
+                consume(tx, "session", token)?;
+            }
             Ok(())
         })
     }

@@ -1,4 +1,5 @@
 mod accounts;
+mod agent_bindings;
 mod agents;
 mod anchors;
 mod assets;

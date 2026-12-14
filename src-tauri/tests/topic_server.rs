@@ -192,6 +192,47 @@ async fn standalone_requires_trusted_initialization_and_limits_each_session() {
     server
         .rpc(token(&agent), "read_topic", json!({"id":id}), 403)
         .await;
+    let profile = server
+        .rpc(user, "provision_agent", json!({"name":"配对助手"}), 200)
+        .await;
+    let agent_id = json!({"agent":profile["id"]});
+    server.rpc("", "agent_binding", agent_id.clone(), 401).await;
+    let pairing = server
+        .rpc(user, "issue_agent_pairing", agent_id.clone(), 200)
+        .await;
+    let pair = json!({"bindingId":pairing["bindingId"],"code":pairing["code"]});
+    let paired = server.rpc("", "pair_agent", pair.clone(), 200).await;
+    assert_eq!(paired["profile"], profile);
+    assert_eq!(
+        server.rpc("", "pair_agent", pair, 401).await["code"],
+        "UNAUTHORIZED"
+    );
+    let refresh = json!({"bindingId":pairing["bindingId"],"refreshToken":paired["refreshToken"]});
+    let refreshed = server
+        .rpc("", "refresh_agent_binding", refresh.clone(), 200)
+        .await;
+    assert_ne!(refreshed["refreshToken"], paired["refreshToken"]);
+    assert_eq!(
+        server.rpc(token(&paired), "profile", json!({}), 200).await,
+        profile
+    );
+    server
+        .rpc(token(&refreshed), "read_topic", json!({"id":id}), 403)
+        .await;
+    server
+        .rpc(user, "revoke_agent_session", agent_id, 200)
+        .await;
+    server
+        .rpc(token(&refreshed), "profile", json!({}), 401)
+        .await;
+    server
+        .rpc(
+            "",
+            "refresh_agent_binding",
+            json!({"bindingId":pairing["bindingId"],"refreshToken":refreshed["refreshToken"]}),
+            401,
+        )
+        .await;
     server
         .rpc(
             admin,

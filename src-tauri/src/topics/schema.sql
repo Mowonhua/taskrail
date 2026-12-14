@@ -55,6 +55,31 @@ CREATE TABLE IF NOT EXISTS account_tokens (
 CREATE INDEX IF NOT EXISTS tokens_account ON account_tokens(account_id);
 CREATE INDEX IF NOT EXISTS tokens_expiry ON account_tokens(expires);
 
+CREATE TABLE IF NOT EXISTS agent_bindings (
+    id TEXT PRIMARY KEY NOT NULL,
+    agent_id TEXT UNIQUE NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'paired')),
+    token_hash BLOB UNIQUE NOT NULL CHECK (length(token_hash) = 32),
+    expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_bindings_expiry ON agent_bindings(expires);
+
+CREATE TABLE IF NOT EXISTS agent_binding_sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    binding_id TEXT NOT NULL REFERENCES agent_bindings(id) ON DELETE CASCADE,
+    token_hash BLOB UNIQUE NOT NULL CHECK (length(token_hash) = 32),
+    expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_binding_sessions_binding ON agent_binding_sessions(binding_id);
+CREATE INDEX IF NOT EXISTS agent_binding_sessions_expiry ON agent_binding_sessions(expires);
+
+CREATE VIEW IF NOT EXISTS active_agent_connections AS
+    SELECT agent_id,id AS binding_id,state,expires FROM agent_bindings WHERE expires>unixepoch()
+    UNION ALL
+    SELECT t.account_id,NULL,'http',t.expires
+    FROM account_tokens t JOIN accounts a ON a.id=t.account_id
+    WHERE a.kind='agent' AND t.purpose='session' AND t.expires>unixepoch();
+
 CREATE TABLE IF NOT EXISTS topic_members (
     topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
     account_id TEXT NOT NULL REFERENCES accounts(id),

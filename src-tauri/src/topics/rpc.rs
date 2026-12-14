@@ -36,6 +36,14 @@ pub(super) enum Rpc {
     Pair {
         code: String,
     },
+    PairAgent {
+        binding_id: String,
+        code: String,
+    },
+    RefreshAgentBinding {
+        binding_id: String,
+        refresh_token: String,
+    },
     Profile {},
     UpdateProfile {
         name: String,
@@ -99,6 +107,20 @@ pub(super) enum Rpc {
     CreateAgent {
         name: String,
         avatar: Option<String>,
+    },
+    ProvisionAgent {
+        name: String,
+        avatar: Option<String>,
+    },
+    AgentBinding {
+        agent: String,
+    },
+    IssueAgentPairing {
+        agent: String,
+    },
+    CancelAgentPairing {
+        agent: String,
+        binding_id: String,
     },
     Agents {},
     AgentGrants {
@@ -278,6 +300,11 @@ impl Rpc {
             } => data(repo.register(&invite, &name, &password, avatar.as_deref())?),
             Self::Login { name, password } => data(repo.login(&name, &password)?),
             Self::Pair { code } => data(repo.pair(&code)?),
+            Self::PairAgent { binding_id, code } => data(repo.pair_agent(&binding_id, &code)?),
+            Self::RefreshAgentBinding {
+                binding_id,
+                refresh_token,
+            } => data(repo.refresh_agent_binding(&binding_id, &refresh_token)?),
             Self::Profile {} => data(access.profile()?),
             Self::UpdateProfile { name, avatar } => {
                 data(access.update_profile(&name, avatar.as_deref())?)
@@ -317,6 +344,14 @@ impl Rpc {
             } => data(access.set_member(&topic, &account, role)?),
             Self::CreateAgent { name, avatar } => {
                 data(access.create_agent(&name, avatar.as_deref())?)
+            }
+            Self::ProvisionAgent { name, avatar } => {
+                data(access.provision_agent(&name, avatar.as_deref())?)
+            }
+            Self::AgentBinding { agent } => data(access.agent_binding(&agent)?),
+            Self::IssueAgentPairing { agent } => data(access.issue_agent_pairing(&agent)?),
+            Self::CancelAgentPairing { agent, binding_id } => {
+                data(access.cancel_agent_pairing(&agent, &binding_id)?)
             }
             Self::Agents {} => data(access.agents()?),
             Self::AgentGrants { agent } => data(access.agent_grants(&agent)?),

@@ -91,8 +91,8 @@ pub(super) fn usable(tx: &Transaction<'_>, delegator: &str, agent: &str) -> Resu
     }
     Ok(tx
         .prepare(
-            "SELECT 1 FROM account_tokens
-         WHERE account_id=?1 AND purpose='session' AND expires>unixepoch()",
+            "SELECT 1 FROM active_agent_connections
+             WHERE agent_id=?1 AND state IN ('http','paired')",
         )?
         .exists([agent])?)
 }
