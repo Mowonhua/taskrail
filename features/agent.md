@@ -36,7 +36,7 @@
 
 ## F-AGT-002 STDIO MCP 接入
 
-桌面端 `taskrail-agent mcp` 复用命令行的环境变量或工作区连接配置，在启动时校验 Agent 身份后通过标准输入输出启动 `ToolServer::Stdio`，向外部 MCP 宿主暴露 14 项 `taskrail_<action>` 工具，执行严格具名参数校验、结构化返回与令牌脱敏。
+桌面端 `taskrail-agent mcp --binding <UUID>` 为独立 Bot 配对并恢复身份。省略绑定参数时沿用环境变量或工作区连接配置。两种方式均对 14 项业务工具执行严格具名参数校验、身份校验、结构化返回与令牌脱敏。
 
 创建提交：63d7aa2
 
@@ -45,6 +45,7 @@
 | 类型 | 功能编号 |
 |---|---|
 | 依赖 | F-AGT-001 |
+| 依赖 | F-AUTH-003 |
 
 ### 实现
 
@@ -52,6 +53,7 @@
 |---|---|
 | 主入口 | src-tauri/src/agent_cli.rs::run_command |
 | 关键实现 | src-tauri/src/agent_mcp.rs::ToolServer |
+| 关键实现 | src-tauri/src/agent_cli/binding.rs::BoundAgent |
 | 关键实现 | src-tauri/src/agent_tools.rs::ACTIONS |
 | 关键实现 | src-tauri/src/agent_tools.rs::Action.tool |
 | 关键实现 | src-tauri/src/agent_tools.rs::Action.request |
@@ -64,6 +66,8 @@
 | S-01 | 正常 | 宿主完成 `initialize` 与 `tools/list` 后获取 14 项 `taskrail_<action>` 工具（不包含 `taskrail_delegate`、`taskrail_read_topic`、`taskrail_create_agent` 等非 Agent 能力），`inputSchema` 禁止未知字段，工具调用返回 `structuredContent.data` 且结果与 CLI 同形一致 | src-tauri/tests/agent_entrypoints.rs::cli_and_stdio_share_operations_and_bindings_are_scoped |
 | S-02 | 约束 | 传入未知参数或缺失 `post_comment` 必填 `assignmentId`/`fence` 返回 `INVALID_ARGUMENT`；传入旧 `assignmentId` 或过期 `fence` 返回 `STALE_LEASE` 且 `isError` 为 `true`；非指定验收者调用 `taskrail_accept` 返回 `TOPIC_FORBIDDEN` | src-tauri/tests/agent_entrypoints.rs::cli_and_stdio_share_operations_and_bindings_are_scoped, src-tauri/tests/agent_entrypoints.rs::merged_service_preserves_assignment_scope_at_all_entrypoints |
 | S-03 | 异常 | 响应体中意外回显当前会话令牌时自动替换为 `[已隐藏]`；管理员在服务端撤销该 Agent 会话后，已建立的 STDIO MCP 进程后续工具调用返回 `UNAUTHORIZED` | src-tauri/tests/agent_entrypoints.rs::cli_and_stdio_share_operations_and_bindings_are_scoped |
+| S-04 | 正常 | 全新 UUID 只允许通过本地 `taskrail_pair` 提交根地址、配对码和可选证书。匹配的凭证只能兑换一次，返回 Agent 信息，同一进程可继续调用业务工具。HTTP 和普通 STDIO 不开放配对工具 | src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding |
+| S-05 | 约束 | 每个进程按唯一绑定 ID 选择 `stdio` 下的文件，Windows 以当前用户 DPAPI 加密，其他桌面系统仅所有者可读写。重启后校验身份并自动续期，撤销后拒绝调用。缺失、损坏或身份不符时禁止回退到其他身份，不向工具返回配对码、访问令牌或刷新凭证 | src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding |
 
 ## F-AGT-003 Streamable HTTP MCP 服务端接入
 

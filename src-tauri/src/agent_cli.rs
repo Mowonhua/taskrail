@@ -1,3 +1,4 @@
+pub(crate) mod binding;
 mod client;
 mod workspace;
 
@@ -21,7 +22,7 @@ fn command() -> Command {
     let mut command = Command::new("taskrail-agent")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Taskrail Agent 命令行与 STDIO MCP")
-        .long_about("Taskrail Agent 命令行与 STDIO MCP。既可使用 --workspace 和 --url 选取本机连接，也可由宿主成对注入 TASKRAIL_AGENT_URL 和 TASKRAIL_AGENT_TOKEN。")
+        .long_about("使用 taskrail-agent mcp --binding <UUID> 为独立 Bot 配对或恢复身份。CLI 和普通 STDIO 也可使用 --workspace 与 --url 选取本机连接，或由宿主注入 TASKRAIL_AGENT_URL 和 TASKRAIL_AGENT_TOKEN。")
         .arg_required_else_help(true)
         .subcommand_required(true)
         .arg(Arg::new("workspace")
@@ -42,7 +43,12 @@ fn command() -> Command {
                 .value_name("BASE64_DER")
                 .help("服务公布的局域网 HTTPS 证书")))
         .subcommand(Command::new("disconnect").about("移除当前工作区与服务的本机绑定"))
-        .subcommand(Command::new("mcp").about("为宿主启动 STDIO MCP"));
+        .subcommand(Command::new("mcp")
+            .about("为宿主启动 STDIO MCP")
+            .arg(Arg::new("binding")
+                .long("binding")
+                .value_name("UUID")
+                .help("按独立绑定 ID 配对或恢复 Bot 身份")));
     for action in ACTIONS {
         command = command.subcommand(
             Command::new(action.name)
@@ -131,6 +137,16 @@ async fn run_command() -> Result<(), ToolError> {
         })
         .transpose()?;
 
+    if name == "mcp" {
+        if let Some(id) = params.get_one::<String>("binding") {
+            if args.contains_id("workspace") || args.contains_id("url") {
+                return Err(config_error("独立绑定不能与 --workspace 或 --url 混用。"));
+            }
+            let agent = binding::BoundAgent::open(id).await?;
+            return serve(ToolServer::Bound(Arc::new(agent))).await;
+        }
+    }
+
     let env_url = get_env("TASKRAIL_AGENT_URL")?;
     let env_token = get_env("TASKRAIL_AGENT_TOKEN")?;
     let env_cert = get_env("TASKRAIL_AGENT_CERTIFICATE")?;
@@ -190,15 +206,7 @@ async fn run_command() -> Result<(), ToolError> {
             let client = client.clone();
             Box::pin(async move { client.call(request).await })
         }));
-        let running = service
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|_| ToolError::new("MCP_TRANSPORT_ERROR", "无法建立 STDIO MCP 连接。"))?;
-        running
-            .waiting()
-            .await
-            .map_err(|_| ToolError::new("MCP_TRANSPORT_ERROR", "STDIO MCP 连接异常结束。"))?;
-        return Ok(());
+        return serve(service).await;
     }
     if name == "profile" {
         return print(profile);
@@ -208,4 +216,16 @@ async fn run_command() -> Result<(), ToolError> {
             .call(request.expect("操作子命令已生成 RPC 请求"))
             .await?,
     )
+}
+
+async fn serve(service: ToolServer) -> Result<(), ToolError> {
+    let running = service
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(|_| ToolError::new("MCP_TRANSPORT_ERROR", "无法建立 STDIO MCP 连接。"))?;
+    running
+        .waiting()
+        .await
+        .map_err(|_| ToolError::new("MCP_TRANSPORT_ERROR", "STDIO MCP 连接异常结束。"))?;
+    Ok(())
 }

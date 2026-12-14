@@ -103,6 +103,12 @@ const fn action(name: &'static str, description: &'static str, fields: &'static 
     }
 }
 
+pub(crate) static PAIR: Action = action(
+    "pair",
+    "仅首次绑定时使用接入指引中的服务根地址、一次性配对码和可选 HTTPS 证书；配对成功后核对 taskrail_profile。",
+    &[Field("url", Kind::Text, true), Field("code", Kind::Text, true), Field("certificate", Kind::Text, false)],
+);
+
 pub(crate) static ACTIONS: &[Action] = &[
     action("profile", "查看当前 Agent 身份", &[]),
     action(

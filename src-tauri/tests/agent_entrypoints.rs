@@ -276,8 +276,12 @@ fn lines(output: impl Read + Send + 'static) -> mpsc::Receiver<String> {
 
 impl StdioMcp {
     fn spawn(mut command: Command) -> Self {
+        command.arg("mcp");
+        Self::start(command)
+    }
+
+    fn start(mut command: Command) -> Self {
         let mut child = command
-            .arg("mcp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -350,15 +354,13 @@ fn http_client() -> reqwest::Client {
         .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
+async fn launch_service(dir: &Path) -> (LinkedServer, String, reqwest::Client, Value) {
     let server_path = env!("CARGO_BIN_EXE_taskrail-server");
-    let dir = tempfile::tempdir().unwrap();
     let password = format!("Test-{}", uuid::Uuid::new_v4());
     let mut server = LinkedServer(
         Command::new(server_path)
             .arg("--db")
-            .arg(dir.path().join("test.sqlite"))
+            .arg(dir.join("test.sqlite"))
             .args(["--bind", "127.0.0.1:0", "--owner", "Test Owner"])
             .env("TASKRAIL_OWNER_PASSWORD", &password)
             .stdin(Stdio::null())
@@ -387,6 +389,14 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
         .await,
     )
     .await;
+    (server, url.to_owned(), client, owner)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, url, client, owner) = launch_service(dir.path()).await;
+    let url = url.as_str();
     let owner_token = owner["session"]["token"].as_str().unwrap();
     let executor = data(
         service_rpc(
@@ -547,6 +557,123 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
         accepted["result"]["structuredContent"]["data"]["state"],
         "completed"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn stdio_pairing_is_private_to_each_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, url, client, owner) = launch_service(dir.path()).await;
+    let token = owner["session"]["token"].as_str().unwrap();
+    let rpc = |action: &'static str, params: Value| {
+        service_rpc(&client, &url, Some(token), action, params)
+    };
+    let store = dir.path().join("connections");
+    let command = |id: &str| {
+        let mut command = env_cli(&url, token);
+        command
+            .current_dir(dir.path())
+            .env("TASKRAIL_AGENT_CONFIG_DIR", &store)
+            .args(["mcp", "--binding", id]);
+        command
+    };
+    assert_error(
+        command("../invalid").output().unwrap(),
+        "AGENT_CONFIG_ERROR",
+        token,
+    );
+    let start = |id: &str| {
+        let mut host = StdioMcp::start(command(id));
+        host.exchange(initialize());
+        host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        host
+    };
+    let profile = |host: &mut StdioMcp| {
+        host.exchange(tool(9, "profile", json!({})))["result"]["structuredContent"].clone()
+    };
+    let mut agents = Vec::new();
+    for name in ["First", "Second"] {
+        let agent = data(rpc("provision_agent", json!({"name":name})).await).await;
+        let target = json!({"agent":agent["id"]});
+        let pairing = data(rpc("issue_agent_pairing", target.clone()).await).await;
+        let id = pairing["bindingId"].as_str().unwrap();
+        let code = pairing["code"].as_str().unwrap();
+        let args = json!({"url":url,"code":code});
+        let mut host = start(id);
+        assert_eq!(profile(&mut host)["error"]["code"], "PAIRING_REQUIRED");
+        let listed = host.exchange(request(2, "tools/list", json!({})));
+        assert!(listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "taskrail_pair"));
+        let wrong = host.exchange(tool(
+            3,
+            "pair",
+            json!({"url":url,"code":uuid::Uuid::new_v4().to_string()}),
+        ));
+        assert_eq!(wrong["result"]["isError"], true);
+        let paired = host.exchange(tool(4, "pair", args.clone()));
+        assert_eq!(
+            paired["result"]["structuredContent"]["data"],
+            json!({"paired":true,"agent":agent})
+        );
+        assert!(!paired.to_string().contains(code));
+        assert_eq!(profile(&mut host)["data"], agent);
+        assert_eq!(
+            host.exchange(tool(5, "pair", args))["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            data(rpc("agent_binding", target).await).await["state"],
+            "paired"
+        );
+        let mut file = store.join("stdio").join(id);
+        file.set_extension(if cfg!(windows) { "dpapi" } else { "json" });
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(!bytes
+            .windows(code.len())
+            .any(|chunk| chunk == code.as_bytes()));
+        #[cfg(windows)]
+        assert!(serde_json::from_slice::<Value>(&bytes).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        drop(host);
+        let mut restarted = start(id);
+        assert_eq!(profile(&mut restarted)["data"], agent);
+        assert_eq!(
+            restarted.exchange(request(6, "tools/list", json!({})))["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            14
+        );
+        assert_ne!(std::fs::read(&file).unwrap(), bytes);
+        agents.push((agent, id.to_owned(), file, restarted));
+    }
+    let [(first, first_id, file, mut a), (second, _, other_file, mut b)] =
+        agents.try_into().ok().unwrap();
+    let mut concurrent = start(&first_id);
+    assert_eq!(profile(&mut concurrent)["data"], first);
+    assert_eq!(profile(&mut a)["data"], first);
+    drop(concurrent);
+    let saved = std::fs::read(&file).unwrap();
+    std::fs::copy(&other_file, &file).unwrap();
+    assert_error(
+        command(&first_id).output().unwrap(),
+        "AGENT_CONFIG_ERROR",
+        token,
+    );
+    std::fs::write(&file, saved).unwrap();
+    data(rpc("revoke_agent_session", json!({"agent":first["id"]})).await).await;
+    assert_eq!(profile(&mut a)["error"]["code"], "UNAUTHORIZED");
+    assert!(!file.exists());
+    assert_eq!(profile(&mut b)["data"], second);
 }
 
 impl Drop for StdioMcp {

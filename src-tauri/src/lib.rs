@@ -9,6 +9,8 @@ mod agent_tools;
 mod canvas_assets;
 #[cfg(not(target_os = "android"))]
 mod desktop_update;
+#[cfg(windows)]
+mod dpapi;
 mod external_link;
 mod recovery;
 #[cfg(target_os = "windows")]

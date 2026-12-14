@@ -424,7 +424,7 @@ fn idle_binding_allows_delegation_and_review_until_refresh_expiration() {
         &repo,
         worker_token,
         "deliver",
-        json!({"id":assignment["id"],"fence":claimed["fence"],"body":"已完成"}),
+        json!({"id":assignment["id"],"fence":claimed["assignment"]["fence"],"body":"已完成"}),
     )
     .unwrap();
     let reviewer_refreshed = rpc(

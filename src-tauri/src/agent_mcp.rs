@@ -1,5 +1,6 @@
 use crate::{
-    agent_tools::{redact_secret, valid_token, ToolError, ToolResult, ACTIONS},
+    agent_cli::binding::BoundAgent,
+    agent_tools::{redact_secret, valid_token, ToolError, ToolResult, ACTIONS, PAIR},
     topics::{self, AccountKind, TopicRepository},
 };
 use http::request::Parts;
@@ -29,14 +30,22 @@ type SessionRpc = dyn Fn(&str, Value) -> topics::Result<Value> + Send + Sync;
 #[derive(Clone)]
 pub(crate) enum ToolServer {
     Stdio(Arc<StdioCall>),
+    Bound(Arc<BoundAgent>),
     Http(Arc<SessionRpc>),
 }
 
 impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
+        let workflow = "先用 taskrail_profile 核对身份，再按顺序处理收件箱并确认已处理的最后一个编号。接取后使用返回的 fence，运行中定期发送心跳。评论、交付、恢复执行和停止确认是独立动作。";
+        let instructions = match self {
+            Self::Bound(_) => {
+                format!("首次绑定如需配对，仅按接入指引调用 taskrail_pair。{workflow}")
+            }
+            _ => workflow.to_owned(),
+        };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("taskrail", env!("CARGO_PKG_VERSION")))
-            .with_instructions("先读取收件箱并按顺序处理事件，再确认已处理的最后一个编号。接取后使用返回的 fence。评论、交付、恢复执行和停止确认是独立动作。")
+            .with_instructions(instructions)
     }
 
     async fn list_tools(
@@ -44,9 +53,13 @@ impl ServerHandler for ToolServer {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(
-            ACTIONS.iter().map(|action| action.tool()).collect(),
-        ))
+        let mut tools: Vec<_> = ACTIONS.iter().map(|action| action.tool()).collect();
+        if let Self::Bound(agent) = self {
+            if agent.pending().await {
+                tools.push(PAIR.tool());
+            }
+        }
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     async fn call_tool(
@@ -54,14 +67,17 @@ impl ServerHandler for ToolServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let pair = matches!(self, Self::Bound(_)).then_some(&PAIR);
         let action = ACTIONS
             .iter()
+            .chain(pair)
             .find(|action| request.name.strip_prefix("taskrail_") == Some(action.name))
             .ok_or_else(|| ErrorData::invalid_params("未知 Taskrail 工具。", None))?;
         let result = match action.request(request.arguments.unwrap_or_default()) {
             Err(error) => Err(error),
             Ok(request) => match self {
                 Self::Stdio(call) => call(request).await,
+                Self::Bound(agent) => agent.call(request).await,
                 Self::Http(dispatch) => {
                     let token = context
                         .extensions

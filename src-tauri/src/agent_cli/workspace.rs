@@ -31,15 +31,7 @@ impl WorkspaceConnection {
             .ok()
             .filter(|path| path.is_dir())
             .ok_or_else(|| config_error("Agent 工作区须为现有目录。"))?;
-        let store = env::var_os("TASKRAIL_AGENT_CONFIG_DIR")
-            .map(PathBuf::from)
-            .or_else(|| {
-                dirs::data_local_dir()
-                    .map(|path| path.join("app.taskrail.desktop").join("agent-connections"))
-            })
-            .filter(|path| path.is_absolute())
-            .ok_or_else(|| config_error("无法确定 Agent 连接配置目录。"))?;
-        let store = resolve_store(&store)?;
+        let store = connection_store()?;
         let origin = url.origin().ascii_serialization();
         let mut scope = Sha256::new();
         scope.update(workspace.as_os_str().as_encoded_bytes());
@@ -92,7 +84,19 @@ impl WorkspaceConnection {
     }
 }
 
-fn resolve_store(path: &Path) -> Result<PathBuf, ToolError> {
+pub(super) fn connection_store() -> Result<PathBuf, ToolError> {
+    let store = env::var_os("TASKRAIL_AGENT_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            dirs::data_local_dir()
+                .map(|path| path.join("app.taskrail.desktop").join("agent-connections"))
+        })
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| config_error("无法确定 Agent 连接配置目录。"))?;
+    resolve_store(&store)
+}
+
+pub(super) fn resolve_store(path: &Path) -> Result<PathBuf, ToolError> {
     let invalid = || config_error("Agent 连接配置目录须位于 Git 工作树以外。");
     if path.components().any(|part| part == Component::ParentDir) {
         return Err(invalid());
@@ -115,7 +119,7 @@ fn resolve_store(path: &Path) -> Result<PathBuf, ToolError> {
     Err(invalid())
 }
 
-fn private_file(metadata: &fs::Metadata) -> bool {
+pub(super) fn private_file(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     let private = {
         use std::os::windows::fs::MetadataExt;
@@ -130,12 +134,12 @@ fn private_file(metadata: &fs::Metadata) -> bool {
 }
 
 #[cfg(not(windows))]
-fn private_temp_file(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
+pub(super) fn private_temp_file(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
     tempfile::NamedTempFile::new_in(directory)
 }
 
 #[cfg(windows)]
-fn private_temp_file(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
+pub(super) fn private_temp_file(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC,

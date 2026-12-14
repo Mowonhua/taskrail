@@ -19,8 +19,7 @@ use url::{Host, Url};
 
 #[derive(Clone)]
 pub(super) struct RpcClient {
-    http: Client,
-    endpoint: Url,
+    endpoint: RpcEndpoint,
     token: Arc<str>,
 }
 
@@ -60,6 +59,39 @@ impl RpcClient {
         if !valid_token(&token) {
             return Err(ToolError::unauthorized());
         }
+        Ok(RpcEndpoint::new(url, certificate)?.authenticated(token))
+    }
+
+    pub(super) async fn verified_profile(&self, expected: Option<&str>) -> ToolResult {
+        let value = self.call(json!({"action":"profile","params":{}})).await?;
+        if value["kind"] != "agent" {
+            return Err(ToolError::forbidden());
+        }
+        let id = value["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && *id != crate::topics::LOCAL_ACTOR);
+        if id.is_none() || expected.is_some_and(|expected| id != Some(expected)) {
+            return Err(ToolError::new(
+                "AGENT_IDENTITY_MISMATCH",
+                "服务返回的 Agent 与已绑定身份不一致。",
+            ));
+        }
+        Ok(value)
+    }
+
+    pub(super) async fn call(&self, request: Value) -> ToolResult {
+        self.endpoint.send(request, Some(&self.token)).await
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct RpcEndpoint {
+    http: Client,
+    endpoint: Url,
+}
+
+impl RpcEndpoint {
+    pub(super) fn new(url: &Url, certificate: Option<&str>) -> Result<Self, ToolError> {
         let provider = rustls::crypto::ring::default_provider();
         let _ = provider.clone().install_default();
         let mut builder = Client::builder()
@@ -106,36 +138,25 @@ impl RpcClient {
         Ok(Self {
             http,
             endpoint: url.join("/api/v1/rpc").expect("服务地址已校验"),
-            token: token.into(),
         })
     }
 
-    pub(super) async fn verified_profile(&self, expected: Option<&str>) -> ToolResult {
-        let value = self.call(json!({"action":"profile","params":{}})).await?;
-        if value["kind"] != "agent" {
-            return Err(ToolError::forbidden());
+    pub(super) fn authenticated(self, token: String) -> RpcClient {
+        RpcClient {
+            endpoint: self,
+            token: token.into(),
         }
-        let id = value["id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && *id != crate::topics::LOCAL_ACTOR);
-        if id.is_none() || expected.is_some_and(|expected| id != Some(expected)) {
-            return Err(ToolError::new(
-                "AGENT_IDENTITY_MISMATCH",
-                "服务返回的 Agent 与已绑定身份不一致。",
-            ));
-        }
-        Ok(value)
     }
 
-    pub(super) async fn call(&self, request: Value) -> ToolResult {
-        let response = self
-            .http
-            .post(self.endpoint.clone())
-            .bearer_auth(self.token.as_ref())
-            .json(&request)
-            .send()
-            .await
-            .map_err(|_| ToolError::new("CONNECTION_FAILED", "无法连接指定的 Taskrail 服务。"))?;
+    pub(super) async fn send(&self, request: Value, token: Option<&str>) -> ToolResult {
+        let response = self.http.post(self.endpoint.clone()).json(&request);
+        let response = match token {
+            Some(token) => response.bearer_auth(token),
+            None => response,
+        }
+        .send()
+        .await
+        .map_err(|_| ToolError::new("CONNECTION_FAILED", "无法连接指定的 Taskrail 服务。"))?;
         let status = response.status();
         if status.is_redirection() {
             return Err(ToolError::new(
@@ -147,7 +168,18 @@ impl RpcClient {
             .json()
             .await
             .map_err(|_| invalid_response(status))?;
-        redact_secret(&mut value, &self.token);
+        if let Some(token) = token {
+            redact_secret(&mut value, token);
+        } else if !status.is_success() {
+            return Err(if status == StatusCode::UNAUTHORIZED {
+                ToolError::unauthorized()
+            } else {
+                ToolError::new(
+                    "BINDING_FAILED",
+                    "无法完成身份绑定，请检查接入指引和服务状态。",
+                )
+            });
+        }
         if status.is_success() {
             Ok(value)
         } else {
