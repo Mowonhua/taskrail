@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { resolveResource } from '@tauri-apps/api/path';
 import { clipboard } from '../clipboard';
 import { AgentPanel, ServicePanel, SharePanel, serviceScopeKey, type Profile, type RemoteService } from './index';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
+vi.mock('@tauri-apps/api/path', () => ({ resolveResource: vi.fn() }));
 vi.mock('../clipboard', () => ({ clipboard: { writeText: vi.fn() } }));
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/png;base64,AA==') } }));
 
@@ -20,6 +22,10 @@ const session = { id: 's', token: 'session', purpose: 'session', expires: 190000
 const topic = { topicId: 't', topicName: '速记', topicServiceKey: serviceScopeKey(remote, owner.id) };
 const grant = { profile: agent, hasValidCredential: true, rights: { canManage: true, canUse: true } };
 const pair = { url: remote.url, certificate: remote.certificate, code: 'once' };
+const unbound = { state: 'none', bindingId: null, expires: null };
+const httpBinding = { ...unbound, state: 'http' };
+const bindingId = '313a1a23-4567-4890-8123-456789123456';
+const replacementId = '767a1a23-4567-4890-8123-456789123456';
 
 let component: Record<string, unknown>;
 let replies: Record<string, unknown>;
@@ -27,8 +33,9 @@ const requests: { action: string; params: object; remote: RemoteService | null }
 
 beforeEach(() => {
   requests.length = 0;
-  replies = { profile: owner, agents: [grant], agent_grants: [], role: 'owner', members: [{ profile: owner, role: 'owner' }] };
+  replies = { profile: owner, agents: [grant], agent_grants: [], agent_binding: unbound, role: 'owner', members: [{ profile: owner, role: 'owner' }] };
   vi.mocked(isTauri).mockReturnValue(true);
+  vi.mocked(clipboard.writeText).mockResolvedValue(undefined);
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command !== 'topic_rpc') return replies[command];
     const { request, remote } = args as { request: { action: string; params: object }; remote: RemoteService | null };
@@ -40,6 +47,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await unmount(component);
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.clearAllMocks();
   target.replaceChildren();
 });
@@ -56,6 +65,13 @@ function click(text: string): void {
   flushSync(() => control.click());
 }
 
+function clickDialog(text: string): void {
+  const dialog = target.querySelector('dialog[open]');
+  const control = Array.from(dialog?.querySelectorAll('button') ?? []).find(node => node.textContent?.trim() === text);
+  expect(control?.disabled).toBe(false);
+  flushSync(() => control!.click());
+}
+
 async function copyAndClose(token: string) {
   await displayed(token);
   const dialog = target.querySelector('dialog')!;
@@ -65,7 +81,7 @@ async function copyAndClose(token: string) {
   expect(cancel.defaultPrevented).toBe(true);
   expect(target.querySelector('dialog[open][data-block-back]')).toBe(dialog);
   expect(dialog.querySelector('code')?.textContent).toBe(token);
-  expect(dialog.querySelectorAll('button')).toHaveLength(1);
+  expect(dialog.querySelectorAll('.tr-dialog-actions > button')).toHaveLength(1);
   click('复制并关闭');
   await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
   expect(clipboard.writeText).toHaveBeenLastCalledWith(token);
@@ -430,12 +446,15 @@ describe('Agent 管理', () => {
 
   it('新建个体，轮换并吊销凭证，为用户单独授予管理权', async () => {
     replies.agents = [];
-    replies.create_agent = { profile: agent, session };
-    replies.rotate_agent_session = { profile: agent, session: { ...session, token: 'rotated' } };
+    replies.provision_agent = agent;
+    replies.rotate_agent_session = () => {
+      replies.agent_binding = httpBinding;
+      return { profile: agent, session: { ...session, token: 'rotated' } };
+    };
     replies.find_user = guest;
     component = mount(AgentPanel, { target, props: { remote } });
     await displayed('当前服务下暂无 Agent');
-    replies.agents = [grant];
+    replies.agents = [{ ...grant, hasValidCredential: false }];
     click('新建 Agent');
     const preview = target.querySelector('.tr-avatar-trigger img')?.getAttribute('src');
     expect(preview).toMatch(/^data:image\/svg\+xml,/);
@@ -453,31 +472,54 @@ describe('Agent 管理', () => {
     click('使用头像');
     expect(target.querySelector('.tr-avatar-trigger img')?.getAttribute('src')).toMatch(/^data:image\/svg\+xml,/);
     click('创建 Agent');
-    await displayed('轮换');
-    expect(requests.find(request => request.action === 'create_agent')?.params)
+    await displayed('已创建「小墨」');
+    expect(requests.find(request => request.action === 'provision_agent')?.params)
       .toMatchObject({ avatar: 'avatar:agent:cloud:wink:blue' });
-    await copyAndClose('session');
+    clickDialog('稍后接入');
+    expect(requests.map(request => request.action)).not.toContain('issue_agent_pairing');
+    expect(requests.map(request => request.action)).not.toContain('rotate_agent_session');
+    expect(clipboard.writeText).not.toHaveBeenCalled();
     expect(target.querySelector('.tr-subpage')).toBeNull();
     expect(target.querySelector('.tr-agent-choice')?.getAttribute('aria-pressed')).toBe('true');
-    const credentials = button('轮换').closest('details')!;
+    const credentials = button('手动配置 HTTP').closest('details')!;
     const summary = credentials.querySelector('summary')!;
     expect(summary.textContent?.trim()).toBe('登录凭证');
     summary.click();
-    expect(credentials.textContent).toContain('凭证有效');
-    click('轮换');
+    expect(credentials.textContent).toContain('无有效凭证');
+    click('手动配置 HTTP');
+    await displayed('尚未生成');
+    click('生成凭证');
+    await displayed('rotated');
+    vi.mocked(clipboard.writeText).mockRejectedValueOnce(new Error('剪贴板暂不可用'));
+    clickDialog('复制并关闭');
+    await displayed('剪贴板暂不可用');
+    expect(target.querySelector('dialog[open] code')?.textContent).toBe('rotated');
     await copyAndClose('rotated');
+    expect(target.querySelector('.tr-mcp-source')?.textContent).toContain('Bearer <AGENT_TOKEN>');
+    expect(target.querySelector('.tr-mcp-source')?.textContent).not.toContain('rotated');
+    click('预览指引');
+    const instructions = target.querySelector('dialog .tr-mcp-guide-text')?.textContent;
+    expect(instructions).toContain(remote.url + '/mcp');
+    expect(instructions).toContain('Bearer <AGENT_TOKEN>');
+    expect(instructions).not.toContain('rotated');
+    clickDialog('关闭预览');
+    click('STDIO');
+    expect(target.querySelector('.tr-mcp-panel')?.textContent).toContain('已有 HTTP 凭证');
+    expect(target.querySelector('.tr-mcp-panel')?.textContent).not.toContain('复制接入指引');
+    click('查看 HTTP');
+    click('轮换凭证');
+    expect(requests.filter(request => request.action === 'rotate_agent_session')).toHaveLength(1);
+    clickDialog('确认轮换');
+    await copyAndClose('rotated');
+    flushSync(() => target.querySelector<HTMLButtonElement>('button[aria-label="返回"]')!.click());
     click('吊销');
     click('确认吊销');
     await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
     expect(target.querySelector('.tr-collab-status')).toBeNull();
     expect(credentials.open).toBe(true);
     expect(credentials.textContent).toContain('无有效凭证');
-    expect(credentials.textContent).not.toMatch(/轮换|吊销/);
+    expect(credentials.textContent).not.toContain('吊销');
     expect(target.textContent).toContain('已吊销登录凭证');
-    click('生成凭证');
-    await copyAndClose('rotated');
-    expect(credentials.textContent).toContain('凭证有效');
-    expect(credentials.textContent).not.toContain('生成凭证');
     click('更改名称或头像');
     fill('.tr-subpage input[type=text]', '文档助手');
     replies.update_agent = { ...agent, name: '文档助手' };
@@ -504,6 +546,165 @@ describe('Agent 管理', () => {
     } });
   });
 
+  it('新建后可直接复制一次性指引并附同机 Windows 备用路径', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+    const executable = 'C:\\Program Files\\Taskrail\\taskrail-agent.exe';
+    vi.mocked(resolveResource).mockResolvedValueOnce(executable);
+    const expires = Math.floor(Date.now() / 1000) + 600;
+    replies.agents = [];
+    replies.provision_agent = () => {
+      replies.agents = [{ ...grant, hasValidCredential: false }];
+      return agent;
+    };
+    replies.issue_agent_pairing = { bindingId, code: 'one-time-code', expires };
+    component = mount(AgentPanel, { target, props: { remote } });
+    await displayed('当前服务下暂无 Agent');
+    click('新建 Agent');
+    fill('.tr-subpage input[type=text]', agent.name);
+    click('创建 Agent');
+    await displayed('已创建「小墨」');
+    expect(requests.some(item => item.action === 'issue_agent_pairing')).toBe(false);
+    clickDialog('复制接入指引');
+    await displayed('已复制指引，请发送给目标 Bot。');
+    expect(requests).toContainEqual({ action: 'issue_agent_pairing', remote, params: { agent: 'a' } });
+    expect(resolveResource).toHaveBeenCalledWith('taskrail-agent.exe');
+    const guide = vi.mocked(clipboard.writeText).mock.lastCall?.[0];
+    expect(guide).toContain('taskrail-agent mcp --binding ' + bindingId);
+    expect(guide).toContain(executable);
+    expect(guide).toContain('taskrail_pair');
+    expect(guide).toContain('"url": "' + remote.url + '"');
+    expect(guide).toContain('"code": "one-time-code"');
+    expect(guide).toContain('"certificate": "' + remote.certificate + '"');
+    expect(guide).toContain('agentId a');
+    expect(guide).not.toMatch(/TASKRAIL_BINDING_KEY|--agent|--url|session/);
+    expect(target.textContent).not.toContain('one-time-code');
+    expect(target.textContent).not.toContain(executable);
+  });
+
+  it('预览脱敏，重复制沿用有效码，确认后取消或撤销接入', async () => {
+    vi.useFakeTimers();
+    const expires = Math.floor(Date.now() / 1000) + 600;
+    const onAgentsChange = vi.fn();
+    replies.agents = [{ ...grant, hasValidCredential: false }];
+    replies.issue_agent_pairing = () => {
+      replies.agent_binding = { state: 'pending', bindingId, expires };
+      return { bindingId, code: 'pairing-secret', expires };
+    };
+    replies.cancel_agent_pairing = () => { replies.agent_binding = unbound; };
+    replies.revoke_agent_session = () => { replies.agent_binding = unbound; };
+    component = mount(AgentPanel, { target, props: { remote, onAgentsChange } });
+    await displayed('接入 MCP');
+    click('接入 MCP');
+    await displayed('尚未接入');
+    click('预览指引');
+    const preview = target.querySelector('dialog .tr-mcp-guide-text')!;
+    expect(preview.textContent).toContain('<仅复制时填入>');
+    expect(preview.textContent).not.toContain(remote.certificate);
+    expect(requests.some(item => item.action === 'issue_agent_pairing')).toBe(false);
+    clickDialog('复制接入指引');
+    await displayed('等待接入');
+    const original = vi.mocked(clipboard.writeText).mock.lastCall?.[0];
+    expect(target.querySelector('time')?.textContent).toMatch(/^(09:59|10:00)$/);
+    expect(target.querySelector('.tr-mcp-source')?.textContent).toContain('["mcp","--binding","' + bindingId + '"]');
+    expect(target.textContent).toContain('%LOCALAPPDATA%\\app.taskrail.desktop\\agent-connections\\stdio\\' + bindingId + '.dpapi');
+    expect(target.textContent).toContain('stdio/' + bindingId + '.json');
+    flushSync(() => target.querySelector<HTMLButtonElement>('button[aria-label="返回"]')!.click());
+    click('接入 MCP');
+    await displayed('重新复制指引');
+    click('重新复制指引');
+    await vi.waitFor(() => expect(clipboard.writeText).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(clipboard.writeText).mock.lastCall?.[0]).toBe(original);
+    expect(requests.filter(item => item.action === 'issue_agent_pairing')).toHaveLength(1);
+    click('Streamable HTTP');
+    expect(target.textContent).toContain('正在等待 STDIO 配对');
+    expect(target.querySelector('.tr-mcp-panel')?.textContent).not.toContain('生成凭证');
+    click('查看 STDIO');
+    click('取消配对');
+    expect(requests.some(item => item.action === 'cancel_agent_pairing')).toBe(false);
+    clickDialog('继续等待');
+    click('取消配对');
+    clickDialog('取消配对');
+    await displayed('已取消配对。');
+    expect(requests).toContainEqual({ action: 'cancel_agent_pairing', remote, params: { agent: 'a', bindingId } });
+    click('复制接入指引');
+    await displayed('等待接入');
+    replies.agent_binding = { state: 'paired', bindingId, expires: null };
+    await vi.advanceTimersByTimeAsync(2000);
+    await displayed('已接入');
+    expect(onAgentsChange.mock.lastCall?.[0][0].hasValidCredential).toBe(true);
+    click('撤销接入');
+    clickDialog('取消');
+    expect(requests.some(item => item.action === 'revoke_agent_session')).toBe(false);
+    click('撤销接入');
+    clickDialog('确认撤销');
+    await displayed('尚未接入');
+    expect(onAgentsChange.mock.lastCall?.[0][0].hasValidCredential).toBe(false);
+  });
+
+  it('丢失配对码时明确重发，过期后生成另一条指引', async () => {
+    vi.useFakeTimers();
+    const expires = Math.floor(Date.now() / 1000) + 60;
+    replies.agent_binding = { state: 'pending', bindingId, expires };
+    replies.issue_agent_pairing = () => {
+      replies.agent_binding = { state: 'pending', bindingId: replacementId, expires };
+      return { bindingId: replacementId, code: 'replacement', expires };
+    };
+    component = mount(AgentPanel, { target, props: { remote } });
+    await displayed('接入 MCP');
+    click('接入 MCP');
+    await displayed('重新生成会使旧指引立即失效');
+    click('重新生成并复制');
+    await displayed('重新复制指引');
+    expect(vi.mocked(clipboard.writeText).mock.lastCall?.[0]).toContain(replacementId);
+    replies.agent_binding = unbound;
+    vi.setSystemTime(expires * 1000);
+    await vi.advanceTimersByTimeAsync(2000);
+    await displayed('一次性凭证已过期');
+    const renewedExpiry = Math.floor(Date.now() / 1000) + 600;
+    replies.issue_agent_pairing = { bindingId, code: 'renewed', expires: renewedExpiry };
+    click('重新生成并复制');
+    await displayed('等待接入');
+    expect(vi.mocked(clipboard.writeText).mock.lastCall?.[0]).toContain('renewed');
+    expect(vi.mocked(clipboard.writeText).mock.lastCall?.[0]).not.toContain('replacement');
+  });
+
+  it('本机服务关闭或 HTTPS 缺证书时阻止签发配对码', async () => {
+    const connection = fromStore(writable<RemoteService | null>(null));
+    replies.agent_binding = unbound;
+    replies.topic_service_info = { running: false, lan: false, urls: [] };
+    component = mount(AgentPanel, { target, props: { get remote() { return connection.current; } } });
+    await displayed('接入 MCP');
+    click('接入 MCP');
+    await displayed('开启本机服务');
+    await displayed('尚未接入');
+    expect(button('复制接入指引').disabled).toBe(true);
+    click('Streamable HTTP');
+    expect(button('生成凭证').disabled).toBe(true);
+    flushSync(() => { connection.current = other; });
+    await displayed('接入 MCP');
+    click('接入 MCP');
+    await displayed('HTTPS 配对需要服务的 Base64 DER 证书');
+    expect(button('复制接入指引').disabled).toBe(true);
+    expect(requests.some(item => item.action === 'issue_agent_pairing')).toBe(false);
+  });
+
+  it('切换服务后丢弃迟到的配对码', async () => {
+    const connection = fromStore(writable<RemoteService>(remote));
+    let resolvePairing!: (value: object) => void;
+    replies.issue_agent_pairing = new Promise(resolve => { resolvePairing = resolve; });
+    component = mount(AgentPanel, { target, props: { get remote() { return connection.current; } } });
+    await displayed('接入 MCP');
+    click('接入 MCP');
+    await displayed('尚未接入');
+    click('复制接入指引');
+    await vi.waitFor(() => expect(requests.some(item => item.action === 'issue_agent_pairing')).toBe(true));
+    flushSync(() => { connection.current = other; });
+    resolvePairing({ bindingId, code: 'late-code', expires: Math.floor(Date.now() / 1000) + 600 });
+    await vi.waitFor(() => expect(target.querySelector('.tr-subpage')).toBeNull());
+    expect(clipboard.writeText).not.toHaveBeenCalled();
+    expect(target.textContent).not.toContain('late-code');
+  });
+
   it('取消最后一项权限先确认移除，唯一管理者保留管理权', async () => {
     const manager = { profile: owner, rights: grant.rights };
     replies.agent_grants = [manager, { profile: guest, rights: { canManage: false, canUse: true } }];
@@ -528,14 +729,15 @@ describe('Agent 管理', () => {
 
   it('管理权被服务端收回时立即清除之前显示的凭证和授权操作', async () => {
     replies.rotate_agent_session = { profile: agent, session: { ...session, token: 'secret' } };
-    replies.revoke_agent_session = () => { throw { code: 'TOPIC_FORBIDDEN', message: '无权执行此操作' }; };
     component = mount(AgentPanel, { target, props: { remote } });
-    await displayed('轮换');
-    click('轮换');
+    await displayed('接入 MCP');
+    click('接入 MCP');
+    click('Streamable HTTP');
+    await displayed('生成凭证');
+    click('生成凭证');
     await displayed('secret');
-    click('吊销');
-    click('确认吊销');
-    await vi.waitFor(() => expect(target.querySelector('.toast > span')?.textContent).toBe('无权执行此操作'));
+    replies.agent_binding = () => { throw { code: 'TOPIC_FORBIDDEN', message: '无权执行此操作' }; };
+    await vi.waitFor(() => expect(target.querySelector('.toast > span')?.textContent).toBe('无权执行此操作'), { timeout: 3000 });
     expect(target.querySelector('.tr-collab-error')).toBeNull();
     expect(target.textContent).not.toContain('secret');
     expect(target.textContent).not.toContain('成员授权');
@@ -546,14 +748,18 @@ describe('Agent 管理', () => {
     let resolveRotation!: (value: object) => void;
     replies.rotate_agent_session = new Promise(resolve => { resolveRotation = resolve; });
     component = mount(AgentPanel, { target, props: { get remote() { return connection.current; } } });
-    await displayed('轮换');
-    click('轮换');
+    await displayed('接入 MCP');
+    click('接入 MCP');
+    click('Streamable HTTP');
+    await displayed('生成凭证');
+    click('生成凭证');
+    await vi.waitFor(() => expect(requests.some(item => item.action === 'rotate_agent_session')).toBe(true));
     replies.agents = [{ ...grant, rights: { canUse: true, canManage: false } }];
     flushSync(() => { connection.current = other; });
     resolveRotation({ profile: agent, session: { ...session, token: 'late' } });
     await vi.waitFor(() => expect(target.querySelector('.tr-agent-choice')?.getAttribute('title')).toContain('可使用）'));
     expect(target.textContent).not.toContain('late');
-    expect(target.textContent).not.toContain('轮换');
+    expect(target.textContent).not.toContain('接入 MCP');
     expect(requests.filter(item => item.action === 'agent_grants').map(item => item.remote)).toEqual([remote]);
   });
 });

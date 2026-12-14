@@ -2578,6 +2578,11 @@
             if (backupBusy || backupController?.writebackBlocked) return;
             if (canvasSession) { void canvasPanel?.close(); return; }
             if (settingsDialog) {
+              const overlay = Array.from(document.querySelectorAll<HTMLDialogElement>('.preferences-modal dialog[open]')).at(-1);
+              if (overlay) {
+                if (overlay.dispatchEvent(new Event('cancel', { cancelable: true }))) overlay.close();
+                return;
+              }
               const back = document.querySelector<HTMLButtonElement>('.preferences-modal [data-settings-back]');
               if (back) { back.click(); return; }
             }

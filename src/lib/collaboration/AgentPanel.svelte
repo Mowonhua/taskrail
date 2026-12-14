@@ -11,21 +11,23 @@
   import SecretDialog from './SecretDialog.svelte';
   import ActionDialog from './ActionDialog.svelte';
   import AvatarEditor from './AvatarEditor.svelte';
+  import AgentMcpPanel from './AgentMcpPanel.svelte';
   import { randomAgentAvatar } from '../avatar-presets';
   import AccountAvatar from './AccountAvatar.svelte';
   import './collaboration.css';
   import {
-    createAgent,
     deleteAgent,
     findUser,
     listAgentGrants,
     listAgents,
+    provisionAgent,
     revokeAgentSession,
-    rotateAgentSession,
     setAgentRights,
     updateAgent,
     type AgentGrant,
+    type AgentPairing,
     type AgentRights,
+    type Profile,
     type RemoteService,
     type SignedIn,
   } from './client';
@@ -67,11 +69,15 @@
   let menu = $state<{ agent: AgentGrant; anchor: HTMLElement; x: number; y: number } | null>(null);
   let deleting = $state<AgentGrant | null>(null);
   let revoking = $state(false);
+  let createdAgent = $state<Profile | null>(null);
+  let mcpView = $state<{ transport: 'stdio' | 'http'; copyOnOpen: boolean } | null>(null);
+  let mcpBusy = $state(false);
+  let pairing = $state.raw<AgentPairing | null>(null);
   let agentForm = $state<'create' | 'edit' | null>(null);
   let draftName = $state('');
   let draftAvatar = $state<string | null>(null);
   let readingAvatar = $state(false);
-  const working = $derived(saving || readingAvatar);
+  const working = $derived(saving || readingAvatar || mcpBusy);
 
   let grantUserName = $state('');
   let grantCanUse = $state(true);
@@ -91,6 +97,10 @@
     if (code === 'UNAUTHORIZED' || code === 'TOPIC_FORBIDDEN') {
       listFailed = true;
       issuedSecret = null;
+      createdAgent = null;
+      pairing = null;
+      mcpView = null;
+      mcpBusy = false;
       agents = [];
       selectedAgentId = null;
       agentForm = null;
@@ -130,11 +140,24 @@
     grantList = null;
     selectedAgentId = null;
     issuedSecret = null;
+    createdAgent = null;
+    pairing = null;
+    mcpView = null;
+    mcpBusy = false;
     agentForm = null;
     readingAvatar = false;
     saving = false;
     notice = null;
     if (native) void loadAgentList(signal);
+  });
+
+  $effect(() => {
+    const current = pairing;
+    if (!current?.code) return;
+    const timeout = setTimeout(() => {
+      if (pairing === current) pairing = { ...current, code: '' };
+    }, Math.max(0, current.expires * 1000 - Date.now()));
+    return () => clearTimeout(timeout);
   });
 
   $effect(() => {
@@ -148,6 +171,11 @@
     grantsLoading = !!current?.rights.canManage;
     if (!current?.rights.canManage) {
       grantList = null;
+      if (current) {
+        pairing = null;
+        mcpView = null;
+        mcpBusy = false;
+      }
       return;
     }
     void listAgentGrants(current.profile.id, remote).then(list => {
@@ -184,6 +212,27 @@
     };
   }
 
+  function setCredentialValidity(agentId: string, valid: boolean): void {
+    const agent = agents.find(item => item.profile.id === agentId);
+    if (agent && !!agent.hasValidCredential !== valid) {
+      agent.hasValidCredential = valid;
+      onAgentsChange?.(agents);
+    }
+  }
+
+  function openMcp(transport: 'stdio' | 'http', copyOnOpen = false): void {
+    if (!selectedAgent?.rights.canManage || working) return;
+    createdAgent = null;
+    notice = null;
+    mcpView = { transport, copyOnOpen };
+  }
+
+  function back(): void {
+    agentForm = null;
+    mcpView = null;
+    notice = null;
+  }
+
   function openAgentForm(mode: 'create' | 'edit'): void {
     const profile = mode === 'edit' ? selectedAgent?.profile : null;
     draftName = profile?.name ?? '';
@@ -203,10 +252,13 @@
     if (!name) return;
     void runTask(async signal => {
       if (agentForm === 'create') {
-        const signedIn = await createAgent({ name, avatar: draftAvatar }, remote);
+        const profile = await provisionAgent({ name, avatar: draftAvatar }, remote);
         if (signal.aborted) return;
-        showSignedInSecret(signedIn);
-        await loadAgentList(signal, signedIn.profile.id);
+        pairing = null;
+        await loadAgentList(signal, profile.id);
+        if (!signal.aborted && selectedAgent?.profile.id === profile.id && selectedAgent.rights.canManage) {
+          createdAgent = profile;
+        }
       } else if (current?.rights.canManage) {
         const updated = await updateAgent({ agent: current.profile.id, name, avatar: draftAvatar }, remote);
         if (signal.aborted) return;
@@ -218,23 +270,17 @@
     });
   }
 
-  function handleCredential(rotate: boolean): void {
+  function revokeCredential(): void {
     const current = selectedAgent;
     if (!current?.rights.canManage) return;
     void runTask(async signal => {
-      if (rotate) {
-        const signedIn = await rotateAgentSession(current.profile.id, remote);
-        if (signal.aborted) return;
-        current.hasValidCredential = true;
-        showSignedInSecret(signedIn);
-      } else {
-        await revokeAgentSession(current.profile.id, remote);
-        if (signal.aborted) return;
-        current.hasValidCredential = false;
-        issuedSecret = null;
-        revoking = false;
-        notify($t('已吊销登录凭证'));
-      }
+      await revokeAgentSession(current.profile.id, remote);
+      if (signal.aborted) return;
+      setCredentialValidity(current.profile.id, false);
+      pairing = null;
+      issuedSecret = null;
+      revoking = false;
+      notify($t('已吊销登录凭证'));
     });
   }
 
@@ -331,6 +377,7 @@
       const index = agents.findIndex(item => item.profile.id === current.profile.id);
       agents = agents.filter(item => item.profile.id !== current.profile.id);
       if (selectedAgentId === current.profile.id) {
+        pairing = null;
         selectedAgentId = (agents[index] ?? agents.at(-1))?.profile.id ?? null;
       }
       onAgentsChange?.(agents);
@@ -343,24 +390,43 @@
   }
 </script>
 
-<SettingsFlow title={agentForm === 'create' ? $t('新建 Agent') : agentForm === 'edit' ? $t('编辑 Agent') : ''}
-  busy={working} back={() => { agentForm = null; notice = null; }} {home} {detail} />
+<SettingsFlow title={agentForm === 'create' ? $t('新建 Agent') : agentForm === 'edit' ? $t('编辑 Agent') : mcpView ? $t('接入 MCP') : ''}
+  busy={working} {back} {home} {detail} {headingEnd} />
+
+{#snippet headingEnd()}
+  {#if mcpView && selectedAgent}
+    {@const profile = selectedAgent.profile}
+    <div class="tr-mcp-identity">
+      <AccountAvatar name={profile.name} avatar={profile.avatar} size="sm" />
+      <span title={profile.name}>{profile.name}</span>
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet detail()}
-  <form class="tr-profile-form" onsubmit={saveAgent}>
-    <AvatarEditor kind="agent" onError={notify} name={draftName || 'A'}
-      bind:avatar={() => draftAvatar, setDraftAvatar} bind:busy={readingAvatar} disabled={working} />
-    <label class="tr-collab-field">
-      <span>{$t('Agent 名称')}</span>
-      <input type="text" data-first-field bind:value={draftName} placeholder={$t('例如：小墨、整理助手')}
-        maxlength={64} disabled={working} />
-    </label>
-    <div class="tr-collab-actions">
-      <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={loading || working || !draftName.trim()}>
-        {agentForm === 'create' ? $t('创建 Agent') : $t('保存资料')}
-      </button>
-    </div>
-  </form>
+  {#if mcpView && selectedAgent?.rights.canManage}
+    {@const profile = selectedAgent.profile}
+    {#key profile.id}
+      <AgentMcpPanel {profile} {remote} initialTransport={mcpView.transport} copyOnOpen={mcpView.copyOnOpen}
+        bind:pairing bind:busy={mcpBusy} onAccessError={showError} onHttpIssued={showSignedInSecret}
+        onCredentialChange={valid => setCredentialValidity(profile.id, valid)} />
+    {/key}
+  {:else if agentForm}
+    <form class="tr-profile-form" onsubmit={saveAgent}>
+      <AvatarEditor kind="agent" onError={notify} name={draftName || 'A'}
+        bind:avatar={() => draftAvatar, setDraftAvatar} bind:busy={readingAvatar} disabled={working} />
+      <label class="tr-collab-field">
+        <span>{$t('Agent 名称')}</span>
+        <input type="text" data-first-field bind:value={draftName} placeholder={$t('例如：小墨、整理助手')}
+          maxlength={64} disabled={working} />
+      </label>
+      <div class="tr-collab-actions">
+        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={loading || working || !draftName.trim()}>
+          {agentForm === 'create' ? $t('创建 Agent') : $t('保存资料')}
+        </button>
+      </div>
+    </form>
+  {/if}
 {/snippet}
 
 {#snippet notification()}
@@ -371,13 +437,24 @@
   {/if}
 {/snippet}
 
-{#if issuedSecret}
-  <SecretDialog title={issuedSecret.agentName + ' ' + $t('登录凭证')}
-    description={$t('此凭证仅展示一次，请立即复制到对应 Agent 客户端。')}
+{#if issuedSecret && selectedAgent?.rights.canManage}
+  <SecretDialog title={issuedSecret.agentName + ' ' + $t('HTTP 登录凭证')}
+    description={$t('此凭证仅展示一次，请将它保存到对应 Bot 的私有密钥中。')}
     token={issuedSecret.token} close={() => issuedSecret = null} />
 {/if}
 
-{#if addingMember && selectedAgent?.rights.canManage}
+{#if createdAgent && selectedAgent?.rights.canManage}
+  <ActionDialog title={$t('已创建「{name}」', { name: createdAgent.name })} busy={working}
+    close={() => createdAgent = null} showCloseButton={false}>
+    <p>{$t('请将指引发给目标 Bot。一次性凭证在复制后 10 分钟内有效。')}</p>
+    <div class="tr-dialog-actions">
+      <button type="button" class="tr-collab-btn" onclick={() => createdAgent = null}>{$t('稍后接入')}</button>
+      <button type="button" class="tr-collab-btn tr-collab-btn-primary" onclick={() => openMcp('stdio', true)}>
+        <ProjectIcon icon="lucide:copy" />{$t('复制接入指引')}
+      </button>
+    </div>
+  </ActionDialog>
+{:else if addingMember && selectedAgent?.rights.canManage}
   <ActionDialog title={$t('添加成员')} busy={working} close={() => { addingMember = false; notice = null; }}>
     <form class="tr-collab-details-body" onsubmit={handleAddGrant}>
       <label class="tr-collab-field">
@@ -417,7 +494,7 @@
   </ActionDialog>
 {:else if revoking && selectedAgent?.rights.canManage}
   <ActionDialog title={$t('吊销登录凭证')} busy={working} close={() => { revoking = false; notice = null; }}
-    confirm={$t('确认吊销')} onConfirm={() => handleCredential(false)}>
+    confirm={$t('确认吊销')} onConfirm={revokeCredential}>
     <p>{$t('吊销后，「{name}」的所有登录凭证将立即失效。', { name: selectedAgent.profile.name })}</p>
     {@render notification()}
   </ActionDialog>
@@ -502,6 +579,7 @@
                   if (active) return;
                   notice = null;
                   issuedSecret = null;
+                  pairing = null;
                   selectedAgentId = item.profile.id;
                 }}>
                 <span class="tr-agent-portrait">
@@ -523,6 +601,11 @@
                   <ProjectIcon icon="lucide:chevron-right" />
                 </button>
 
+                <button type="button" class="tr-agent-profile-link" disabled={working} onclick={() => openMcp('stdio')}>
+                  <ProjectIcon icon="lucide:plug" />{$t('接入 MCP')}
+                  <ProjectIcon icon="lucide:chevron-right" />
+                </button>
+
                 <details class="tr-collab-details">
                   <summary><ProjectIcon icon="lucide:key-round" />{$t('登录凭证')}</summary>
                   <div class="tr-agent-credential">
@@ -535,9 +618,6 @@
                     </span>
                     <div class="tr-credential-actions">
                       {#if selectedAgent.hasValidCredential}
-                        <button type="button" class="tr-collab-btn" disabled={working} onclick={() => handleCredential(true)}>
-                          {$t('轮换')}
-                        </button>
                         <button
                           type="button"
                           class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
@@ -547,8 +627,8 @@
                           {$t('吊销')}
                         </button>
                       {:else}
-                        <button type="button" class="tr-collab-btn tr-collab-btn-primary" disabled={working} onclick={() => handleCredential(true)}>
-                          {$t('生成凭证')}
+                        <button type="button" class="tr-collab-btn" disabled={working} onclick={() => openMcp('http')}>
+                          {$t('手动配置 HTTP')}
                         </button>
                       {/if}
                     </div>
