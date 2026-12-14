@@ -1,5 +1,6 @@
 pub(crate) mod binding;
 mod client;
+pub(crate) mod register;
 mod workspace;
 
 use crate::{
@@ -36,6 +37,11 @@ fn command() -> Command {
             .global(true)
             .value_name("URL")
             .help("选定服务地址，也可设置 TASKRAIL_AGENT_URL"))
+        .subcommand(Command::new("register")
+            .about("通过 Taskrail 桌面程序在当前服务注册并配对，返回当前 Bot 的 MCP 接入指引")
+            .after_help("注册目标取自「设置 → 服务」，不接受 --url、--workspace 或环境变量指定的服务。")
+            .arg(Arg::new("name").long("name").required(true).value_name("NAME").help("Agent 名称"))
+            .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("输出带 MCP 启动配置和接入指引的 JSON")))
         .subcommand(Command::new("connect")
             .about("从标准输入读取 Agent 会话令牌并绑定工作区与服务")
             .arg(Arg::new("certificate")
@@ -124,6 +130,15 @@ pub async fn run() -> Result<(), String> {
 async fn run_command() -> Result<(), ToolError> {
     let args = command().get_matches();
     let (name, params) = args.subcommand().expect("已选择子命令");
+    if name == "register" {
+        if args.contains_id("workspace") || args.contains_id("url") {
+            return Err(config_error(
+                "自动注册使用桌面程序当前服务，不能同时指定 --url 或 --workspace。",
+            ));
+        }
+        let name = params.get_one::<String>("name").expect("必填名称");
+        return register::register(name, params.get_flag("json")).await;
+    }
     let request = ACTIONS
         .iter()
         .find(|action| action.name == name)

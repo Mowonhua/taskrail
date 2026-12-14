@@ -17,8 +17,45 @@ use windows::Vault;
 mod android;
 #[cfg(target_os = "android")]
 use android::Vault;
+#[cfg(not(target_os = "android"))]
+pub(crate) mod registration;
 #[cfg(all(test, target_os = "windows"))]
 mod tests;
+#[cfg(all(unix, not(target_os = "android")))]
+mod unix;
+#[cfg(all(unix, not(target_os = "android")))]
+use unix::Vault;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    connections: Vec<ServiceConnection>,
+    selected: String,
+    enabled: HashSet<String>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            connections: Vec::new(),
+            selected: crate::topics::LOCAL_ACTOR.to_owned(),
+            enabled: HashSet::new(),
+        }
+    }
+}
+
+impl Snapshot {
+    fn replace_connections(&mut self, connections: Vec<ServiceConnection>) {
+        let exists =
+            |id: &str| id == crate::topics::LOCAL_ACTOR || connections.iter().any(|c| c.id == id);
+        self.enabled.retain(|id| exists(id));
+        if !exists(&self.selected) {
+            self.selected = crate::topics::LOCAL_ACTOR.to_owned();
+            self.enabled.remove(&self.selected);
+        }
+        self.connections = connections;
+    }
+}
 
 fn unavailable() -> TopicError {
     TopicError::new(
@@ -111,16 +148,37 @@ impl PendingSessions {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
 impl Vault {
-    fn read(&self) -> Result<Vec<ServiceConnection>> {
+    fn snapshot(&self) -> Result<Snapshot> {
         let Some(bytes) = self.load()? else {
-            return Ok(Vec::new());
+            return Ok(Snapshot::default());
         };
-        let connections: Vec<ServiceConnection> =
-            serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        validate(&connections).map_err(|_| unavailable())?;
-        Ok(connections)
+        // 仅保存过连接列表的凭据库默认关闭自动注册。
+        let snapshot: Snapshot = if bytes.first() == Some(&b'[') {
+            Snapshot {
+                connections: serde_json::from_slice(&bytes).map_err(|_| unavailable())?,
+                ..Snapshot::default()
+            }
+        } else {
+            serde_json::from_slice(&bytes).map_err(|_| unavailable())?
+        };
+        validate(&snapshot.connections).map_err(|_| unavailable())?;
+        Ok(snapshot)
+    }
+
+    fn persist(&self, snapshot: &Snapshot) -> Result<()> {
+        if snapshot.selected == crate::topics::LOCAL_ACTOR && snapshot.enabled.is_empty() {
+            if snapshot.connections.is_empty() {
+                return self.clear();
+            }
+            return self
+                .save(&serde_json::to_vec(&snapshot.connections).map_err(|_| unavailable())?);
+        }
+        self.save(&serde_json::to_vec(snapshot).map_err(|_| unavailable())?)
+    }
+
+    fn read(&self) -> Result<Vec<ServiceConnection>> {
+        Ok(self.snapshot()?.connections)
     }
 
     fn write(&self, pending: &PendingSessions, connections: Value) -> Result<()> {
@@ -128,11 +186,18 @@ impl Vault {
         validate(&next)?;
         if next.is_empty() {
             let mut issued = pending.0.lock().map_err(|_| unavailable())?;
-            self.clear()?;
+            match self.snapshot() {
+                Ok(mut snapshot) => {
+                    snapshot.replace_connections(next);
+                    self.persist(&snapshot)?;
+                }
+                Err(_) => self.clear()?,
+            }
             issued.clear();
             return Ok(());
         }
-        let current = self.read()?;
+        let mut snapshot = self.snapshot()?;
+        let current = &snapshot.connections;
         let mut issued = pending.0.lock().map_err(|_| unavailable())?;
         let mut accepted = Vec::new();
         for item in &next {
@@ -153,11 +218,12 @@ impl Vault {
             {
                 return Err(invalid());
             }
-            accepted.push(&item.id);
+            accepted.push(item.id.clone());
         }
-        self.save(&serde_json::to_vec(&next).map_err(|_| unavailable())?)?;
+        snapshot.replace_connections(next);
+        self.persist(&snapshot)?;
         for id in accepted {
-            issued.remove(id);
+            issued.remove(&id);
         }
         Ok(())
     }
@@ -173,7 +239,6 @@ fn check_window(label: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", target_os = "android"))]
 async fn access<T: Send + 'static>(
     webview: Webview,
     operation: impl FnOnce(Vault, &PendingSessions) -> Result<T> + Send + 'static,
@@ -191,19 +256,13 @@ async fn access<T: Send + 'static>(
 
 #[tauri::command]
 pub(crate) async fn read_topic_connections(webview: Webview) -> Result<Vec<ServiceConnection>> {
-    #[cfg(any(target_os = "windows", target_os = "android"))]
-    return access(webview, |vault, _| vault.read()).await;
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
-    Err(unavailable())
+    access(webview, |vault, _| vault.read()).await
 }
 
 #[tauri::command]
 pub(crate) async fn write_topic_connections(webview: Webview, connections: Value) -> Result<()> {
-    #[cfg(any(target_os = "windows", target_os = "android"))]
-    return access(webview, move |vault, pending| {
+    access(webview, move |vault, pending| {
         vault.write(pending, connections)
     })
-    .await;
-    #[cfg(not(any(target_os = "windows", target_os = "android")))]
-    Err(unavailable())
+    .await
 }

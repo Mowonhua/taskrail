@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::{
     fs::{self, File, TryLockError},
     io::{ErrorKind, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
@@ -23,6 +23,8 @@ struct Record {
     binding_id: String,
     agent_id: String,
     origin: String,
+    #[serde(default)]
+    desktop_local: bool,
     certificate: Option<String>,
     refresh_token: String,
 }
@@ -35,10 +37,11 @@ struct Exchange {
     refresh_token: String,
 }
 
-struct Session {
+pub(super) struct Session {
     agent_id: String,
     client: RpcClient,
     expires: i64,
+    local_url: Option<String>,
 }
 
 pub(crate) struct BoundAgent {
@@ -67,18 +70,22 @@ fn now() -> i64 {
 }
 
 impl BoundAgent {
-    pub(super) async fn open(id: &str) -> Result<Self, ToolError> {
+    pub(super) fn new(id: &str, root: &Path) -> Result<Self, ToolError> {
         let uuid = Uuid::parse_str(id).map_err(|_| config_error("绑定 ID 须为完整 UUID。"))?;
         if uuid.to_string() != id || uuid.is_nil() {
             return Err(config_error("请使用接入指引中的小写连字符 UUID。"));
         }
-        let root = resolve_store(&connection_store()?.join("stdio"))?;
         let extension = if cfg!(windows) { "dpapi" } else { "json" };
-        let mut agent = Self {
+        Ok(Self {
             id: id.to_owned(),
             file: root.join(format!("{id}.{extension}")),
             session: Mutex::new(None),
-        };
+        })
+    }
+
+    pub(super) async fn open(id: &str) -> Result<Self, ToolError> {
+        let root = resolve_store(&connection_store()?.join("stdio"))?;
+        let mut agent = Self::new(id, &root)?;
         if agent.file.try_exists().map_err(|_| invalid())? {
             let session = agent.refresh(None).await?;
             *agent.session.get_mut() = Some(session);
@@ -96,13 +103,18 @@ impl BoundAgent {
             if guard.is_some() {
                 return Err(config_error("此进程已绑定身份，不能重复配对。"));
             }
-            let (session, profile) = self.pair(&request["params"]).await?;
+            let (session, profile) = self.pair(&request["params"], None, false).await?;
             *guard = Some(session);
             return Ok(json!({"paired":true,"agent":profile}));
         }
         let session = guard.as_mut().ok_or_else(|| {
             ToolError::new("PAIRING_REQUIRED", "请先按接入指引调用 taskrail_pair。")
         })?;
+        if let Some(origin) = &session.local_url {
+            if &super::register::local_url().await? != origin {
+                session.expires = 0;
+            }
+        }
         if session.expires <= now() + 60 {
             *session = self.refresh(Some(&session.agent_id)).await?;
         }
@@ -115,7 +127,12 @@ impl BoundAgent {
         result
     }
 
-    async fn pair(&self, params: &Value) -> Result<(Session, Profile), ToolError> {
+    pub(super) async fn pair(
+        &self,
+        params: &Value,
+        expected: Option<&str>,
+        desktop_local: bool,
+    ) -> Result<(Session, Profile), ToolError> {
         let url = service_url(params["url"].as_str().unwrap_or_default())?;
         let certificate = params["certificate"].as_str();
         let endpoint = RpcEndpoint::new(&url, certificate)?;
@@ -130,7 +147,8 @@ impl BoundAgent {
             request,
             url.origin().ascii_serialization(),
             certificate.map(String::from),
-            None,
+            expected,
+            desktop_local,
         )
         .await
     }
@@ -142,16 +160,22 @@ impl BoundAgent {
         if expected.is_some_and(|id| id != record.agent_id) {
             return Err(mismatch());
         }
-        let url = service_url(&record.origin)?;
+        let origin = if record.desktop_local {
+            super::register::local_url().await?
+        } else {
+            record.origin
+        };
+        let url = service_url(&origin)?;
         let endpoint = RpcEndpoint::new(&url, record.certificate.as_deref())?;
         let request = json!({"action":"refresh_agent_binding","params":{"bindingId":self.id,"refreshToken":record.refresh_token}});
         match self
             .exchange(
                 endpoint,
                 request,
-                record.origin,
+                origin,
                 record.certificate,
                 Some(&record.agent_id),
+                record.desktop_local,
             )
             .await
         {
@@ -172,6 +196,7 @@ impl BoundAgent {
         origin: String,
         certificate: Option<String>,
         expected: Option<&str>,
+        desktop_local: bool,
     ) -> Result<(Session, Profile), ToolError> {
         let value = endpoint.send(request, None).await?;
         let exchange: Exchange = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -188,10 +213,12 @@ impl BoundAgent {
         {
             return Err(invalid());
         }
+        let local_url = desktop_local.then(|| origin.clone());
         self.save(&Record {
             binding_id: self.id.clone(),
             agent_id: profile.id.clone(),
             origin,
+            desktop_local,
             certificate,
             refresh_token: exchange.refresh_token,
         })?;
@@ -202,6 +229,7 @@ impl BoundAgent {
                 agent_id: profile.id.clone(),
                 client,
                 expires: exchange.session.info.expires,
+                local_url,
             },
             profile,
         ))

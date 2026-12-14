@@ -4483,6 +4483,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "if-addrs",
+ "libc",
  "minisign-verify",
  "notify",
  "percent-encoding",

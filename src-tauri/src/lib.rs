@@ -13,6 +13,8 @@ mod desktop_update;
 mod dpapi;
 mod external_link;
 mod recovery;
+#[cfg(not(target_os = "android"))]
+mod registration_ipc;
 #[cfg(target_os = "windows")]
 mod single_instance;
 mod storage;
@@ -369,6 +371,8 @@ pub fn run() {
         })?;
         app.manage(store);
         app.manage(service);
+        #[cfg(not(target_os = "android"))]
+        topics::client::vault::registration::start(app.handle().clone());
         #[cfg(target_os = "windows")]
         single_instance::mark_window(app, &window_key)?;
         // 窗口此时尚未显示，恢复上次几何不会露出移动过程。
@@ -394,6 +398,10 @@ pub fn run() {
             topics::client::topic_rpc,
             topics::client::vault::read_topic_connections,
             topics::client::vault::write_topic_connections,
+            #[cfg(not(target_os = "android"))]
+            topics::client::vault::registration::read_agent_registration,
+            #[cfg(not(target_os = "android"))]
+            topics::client::vault::registration::set_agent_registration,
             topics::server::topic_service_info,
             topics::server::start_topic_service,
             topics::server::stop_topic_service,

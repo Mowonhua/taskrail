@@ -66,6 +66,13 @@ impl Listener {
 }
 
 impl Service {
+    pub(crate) fn loopback_url(&self) -> Option<String> {
+        self.listeners
+            .iter()
+            .find(|listener| listener.certificate.is_none() && !listener.task.is_finished())
+            .map(|listener| listener.url.clone())
+    }
+
     pub(super) fn info(&self) -> ServiceInfo {
         let mut info = ServiceInfo::default();
         for listener in self.listeners.iter().filter(|l| !l.task.is_finished()) {
