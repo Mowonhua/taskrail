@@ -48,12 +48,14 @@ pub(crate) fn valid_token(token: &str) -> bool {
 enum Kind {
     Text,
     Integer,
+    Boolean,
     Ids,
 }
 
 impl Kind {
     fn schema(self) -> Value {
         match self {
+            Self::Boolean => json!({"type":"boolean"}),
             Self::Text => json!({"type":"string"}),
             Self::Integer => json!({"type":"integer","minimum":0,"maximum":i64::MAX}),
             Self::Ids => json!({"type":"array","items":{"type":"string"}}),
@@ -63,6 +65,7 @@ impl Kind {
     fn accepts(self, value: &Value) -> bool {
         match self {
             Self::Text => value.is_string(),
+            Self::Boolean => value.is_boolean(),
             Self::Integer => value.as_i64().is_some_and(|number| number >= 0),
             Self::Ids => value
                 .as_array()
@@ -73,6 +76,7 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Text => "string",
+            Self::Boolean => "boolean",
             Self::Integer => "integer ≥ 0",
             Self::Ids => "string[]",
         }
@@ -150,6 +154,16 @@ pub(crate) static ACTIONS: &[Action] = &[
             FENCE,
             Field("replyTo", Kind::Text, false),
             Field("mentions", Kind::Ids, false),
+        ],
+    ),
+    action(
+        "like_comment",
+        "点赞或取消点赞可见评论，id 为评论编号，liked 为目标点赞状态",
+        &[
+            ID,
+            Field("liked", Kind::Boolean, true),
+            Field("assignmentId", Kind::Text, true),
+            FENCE,
         ],
     ),
     action("deliver", "提交当前代委托的交付评论", &[ID, FENCE, BODY]),

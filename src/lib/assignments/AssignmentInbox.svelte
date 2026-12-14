@@ -2,6 +2,7 @@
   import Toast from '../Toast.svelte';
   import { untrack } from 'svelte';
   import { errorMessage } from '../errors';
+  import MentionText from './MentionText.svelte';
   import Avatar from './Avatar.svelte';
   import { language as t, states, timestamp } from './messages';
   import { acknowledgedThrough, pendingReads } from './panels';
@@ -100,7 +101,7 @@
         {#if comment}<Avatar profile={comment.author} small />{/if}
         <span class="assignment-text">
           <span>{comment?.author.name ?? ''} {labels[item.kind]}</span>
-          {#if comment}<span class="assignment-title">{comment.body}</span>{/if}
+          {#if comment}<span class="assignment-title"><MentionText body={comment.body} spans={comment.mentionSpans} /></span>{/if}
           <span class="assignment-meta">
             <span class="assignment-title">{label?.(item.topic, item.task) || item.task}</span>
             <time datetime={new Date(item.createdAt).toISOString()}>{$timestamp.format(item.createdAt)}</time>

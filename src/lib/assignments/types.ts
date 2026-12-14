@@ -1,3 +1,5 @@
+import type { Mention } from './mentions';
+
 export interface Profile {
   id: string;
   kind: 'user' | 'agent';
@@ -66,6 +68,7 @@ export interface TaskComment {
   rootId: string;
   replyTo: string | null;
   mentions: string[];
+  mentionSpans?: Mention[];
   createdAt: number;
   updatedAt: number;
   likes: number;

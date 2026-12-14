@@ -8,7 +8,7 @@ export class CommentDrafts {
     id: string;
     author: string;
     draft: Draft;
-    original: string;
+    original: Draft;
   } | null>(null);
   busy = $state(false);
   version = $state(0);

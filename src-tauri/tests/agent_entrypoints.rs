@@ -527,6 +527,21 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     for key in ["avatar", "likes", "liked", "null"] {
         assert!(!payload.to_string().contains(key));
     }
+    let mut like = json!({"id":comment["id"],"liked":true,"assignmentId":id,"fence":fence});
+    let liked = host.exchange(tool(16, "like_comment", like.clone()));
+    assert_eq!(
+        liked["result"]["structuredContent"]["data"],
+        json!({"id":comment["id"],"liked":true,"likes":1})
+    );
+    assert_eq!(result(cli("like_comment", like.clone()))["likes"], 1);
+    like["liked"] = json!(false);
+    assert_eq!(result(cli("like_comment", like.clone()))["likes"], 0);
+    like["liked"] = json!("false");
+    let invalid = host.exchange(tool(17, "like_comment", like));
+    assert_eq!(
+        invalid["result"]["structuredContent"]["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
     let params = json!({"topic":topic,"task":task,"body":"补充说明","replyTo":comment["id"],"mentions":[owner["profile"]["id"]]});
     let missing = host.exchange(tool(2, "post_comment", params.clone()));
     assert_eq!(
@@ -697,7 +712,7 @@ async fn stdio_pairing_is_private_to_each_binding() {
                 .as_array()
                 .unwrap()
                 .len(),
-            14
+            15
         );
         assert_ne!(std::fs::read(&file).unwrap(), bytes);
         agents.push((agent, id.to_owned(), file, restarted));
@@ -830,6 +845,18 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
     host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let tools = host.exchange(request(2, "tools/list", json!({})));
     let tools = tools["result"]["tools"].as_array().unwrap();
+    let like = tools
+        .iter()
+        .find(|tool| tool["name"] == "taskrail_like_comment")
+        .unwrap();
+    assert_eq!(
+        like["inputSchema"]["properties"]["liked"]["type"],
+        "boolean"
+    );
+    assert_eq!(
+        like["inputSchema"]["required"],
+        json!(["id", "liked", "assignmentId", "fence"])
+    );
     let post = tools
         .iter()
         .find(|tool| tool["name"] == "taskrail_post_comment")

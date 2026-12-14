@@ -279,9 +279,21 @@ impl Work<'_> {
         tx.execute(
             "INSERT INTO topic_delegations(id,topic_id,task,agent,delegator,reviewer,auto_complete,
                 include_history,history_through,context,work_dir,state,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,(SELECT coalesce(max(seq),0) FROM topic_comments),?9,?10,'pending',?11,?11)",
-            params![id,input.topic,input.task,input.agent,self.actor,input.reviewer,input.auto_complete,
-                input.include_history.unwrap_or(true),json!(context).to_string(),input.work_dir,now()])?;
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,?9,?10,'pending',?11,?11)",
+            params![
+                id,
+                input.topic,
+                input.task,
+                input.agent,
+                self.actor,
+                input.reviewer,
+                input.auto_complete,
+                input.include_history.unwrap_or(true),
+                json!(context).to_string(),
+                input.work_dir,
+                now()
+            ],
+        )?;
         let assignment = Assignment::load(tx, &id)?;
         assignment.event(self, None, None)?;
         assignment.notify(tx, &assignment.agent.id, "pending")?;
@@ -422,8 +434,15 @@ impl Work<'_> {
                 // 先进入可验收状态，再用普通评论的同一条路由投递。
                 a.state = "delivered".into();
                 comment = Some(
-                    self.publish((&a.topic, &a.task), &body, None, mentions, Some(&a), true)?
-                        .id,
+                    self.publish(
+                        (&a.topic, &a.task),
+                        &body,
+                        None,
+                        (mentions, vec![]),
+                        Some(&a),
+                        true,
+                    )?
+                    .id,
                 );
                 if a.auto_complete {
                     "completed"
@@ -448,8 +467,10 @@ impl Work<'_> {
         a.updated_at = now();
         a.timed_out = false;
         tx.execute(
-            "UPDATE topic_delegations SET state=?1,updated_at=?2,fence=?3 WHERE id=?4",
-            params![a.state, a.updated_at, a.fence, id],
+            "UPDATE topic_delegations SET state=?1,updated_at=?2,fence=?3,
+                history_through=CASE WHEN ?5 THEN (SELECT coalesce(max(seq),0) FROM topic_comments)
+                                     ELSE history_through END WHERE id=?4",
+            params![a.state, a.updated_at, a.fence, id, claim],
         )?;
         if !heartbeat {
             a.event(self, reason.as_deref(), comment.as_deref())?;

@@ -32,6 +32,7 @@ export function selectMention(draft: Draft, profile: Profile, start: number, end
   const body = draft.body.slice(0, start) + text + ' ' + draft.body.slice(end);
   const next = editDraft(draft, body, start, end);
   next.mentions.push({ id: profile.id, start, text });
+  next.mentions.sort((left, right) => left.start - right.start);
   return next;
 }
 

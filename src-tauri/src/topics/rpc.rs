@@ -7,7 +7,7 @@ use super::{
     TopicRole, UpdateTopic,
 };
 use super::{
-    comments::{Edit, Post},
+    comments::{Edit, MentionSpan, Post},
     delegation::{Change, Delegate, Work},
 };
 use serde::{Deserialize, Serialize};
@@ -203,6 +203,9 @@ pub(super) enum Rpc {
     EditComment {
         id: String,
         body: String,
+        mentions: Option<Vec<String>>,
+        #[serde(default)]
+        mention_spans: Vec<MentionSpan>,
         assignment_id: Option<String>,
         fence: Option<i64>,
     },
@@ -411,7 +414,18 @@ impl Rpc {
                             assignment_id,
                             fence,
                             body,
-                        } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Body(body)),
+                            mentions,
+                            mention_spans,
+                        } => work.edit(
+                            &id,
+                            assignment_id.as_deref(),
+                            fence,
+                            Edit::Body {
+                                body,
+                                mentions,
+                                mention_spans,
+                            },
+                        ),
                         Self::DeleteComment {
                             id,
                             assignment_id,

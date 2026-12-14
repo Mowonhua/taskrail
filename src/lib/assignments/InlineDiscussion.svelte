@@ -4,6 +4,7 @@
   import { errorMessage } from '../errors';
   import { topicErrorCode } from '../topics/errors';
   import ProjectIcon from '../ProjectIcon.svelte';
+  import MentionText from './MentionText.svelte';
   import Avatar from './Avatar.svelte';
   import Composer from './Composer.svelte';
   import Timeline from './Timeline.svelte';
@@ -105,16 +106,28 @@
     }
   }
 
+  function sameContent(left: Draft, right: Draft) {
+    return left.body === right.body && left.mentions.length === right.mentions.length &&
+      left.mentions.every((span, index) => {
+        const other = right.mentions[index];
+        return span.id === other.id && span.start === other.start && span.text === other.text;
+      });
+  }
+
+  function editableContent(comment: TaskComment): Draft {
+    return { body: comment.body, mentions: comment.mentionSpans ?? [] };
+  }
+
   async function begin(comment: TaskComment, action: 'reply' | 'edit') {
     const previous = drafts.target;
     if (previous?.id !== comment.id || previous.action !== action) {
-      if (previous && previous.draft.body !== previous.original) {
+      if (previous && !sameContent(previous.draft, previous.original)) {
         actionError = $t('请先发送、保存或取消当前草稿。', 'Send, save or cancel the current draft first.');
         composer?.focus();
         return;
       }
-      const original = action === 'edit' ? comment.body : '';
-      drafts.target = { action, id: comment.id, author: comment.author.name, original, draft: { body: original, mentions: [] } };
+      const original = action === 'edit' ? editableContent(comment) : { body: '', mentions: [] };
+      drafts.target = { action, id: comment.id, author: comment.author.name, original, draft: original };
     }
     deleting = '';
     actionError = '';
@@ -139,15 +152,18 @@
 
   function send(draft: Draft, target: typeof drafts.target = null) {
     return mutate(async () => {
-      const body = draft.body;
+      const mentions = recipients(draft, people);
+      const mentionSpans = draft.mentions.filter(span => mentions.includes(span.id));
+      const content = { body: draft.body, mentions, ...(mentionSpans.length && { mentionSpans }) };
       if (target?.action === 'edit') {
-        if (byId.get(target.id)?.body !== target.original) {
+        const current = byId.get(target.id);
+        if (!current || !sameContent(editableContent(current), target.original)) {
           throw new Error($t('评论已被修改，请先复制草稿再重新编辑。', 'Comment changed. Copy your draft before editing again.'));
         }
-        await rpc('edit_comment', { id: target.id, body });
+        await rpc('edit_comment', { id: target.id, ...content });
       } else {
         const result = await rpc<TaskComment>('post_comment', {
-          topic, task, body, mentions: recipients(draft, people), ...(target && { replyTo: target.id }),
+          topic, task, ...content, ...(target && { replyTo: target.id }),
         });
         if (!disposed) discussion.focusComment(task, result.id);
       }
@@ -181,7 +197,7 @@
   {#if writable && drafts.target?.id === comment.id && drafts.target.action === 'edit'}
     {@render inlineForm()}
   {:else}
-    <div class="detail-comment-body">{comment.body}</div>
+    <div class="detail-comment-body"><MentionText body={comment.body} spans={comment.mentionSpans} /></div>
     <div class="detail-comment-footer">
       <time datetime={new Date(comment.createdAt).toISOString()}>{$timestamp.format(comment.createdAt)}</time>
       {#if comment.updatedAt !== comment.createdAt}<span>{$t('已编辑', 'Edited')}</span>{/if}

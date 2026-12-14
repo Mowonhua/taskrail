@@ -1,6 +1,9 @@
 <script lang="ts">
-  import ProjectIcon from '../ProjectIcon.svelte';
   import { tick } from 'svelte';
+  import ProjectIcon from '../ProjectIcon.svelte';
+  import { observeAnchoredPopover, positionAnchoredPopover } from '../anchored-popover';
+  import Avatar from './Avatar.svelte';
+  import MentionText from './MentionText.svelte';
   import { language as t } from './messages';
   import { editDraft, selectMention, type Draft } from './mentions';
   import type { Profile } from './types';
@@ -16,11 +19,43 @@
     editing?: boolean;
   }
 
+  const id = $props.id();
   let { draft, change, people, busy, placeholder, submit, cancel, editing = false }: Props = $props();
+  let form: HTMLFormElement;
   let input: HTMLTextAreaElement;
+  let popup: HTMLDivElement;
+  let mirror: HTMLDivElement;
   let composing = $state(false);
   let selection: [number, number] | undefined;
-  const names = $derived(people.map(person => person.name));
+  let query = $state<{ start: number; end: number; keyword: string } | null>(null);
+  let active = $state(0);
+  const options = $derived.by(() => {
+    if (!query) return [];
+    const { keyword } = query;
+    return people.filter(person => person.name.toLocaleLowerCase().includes(keyword));
+  });
+  const open = $derived(!busy && !composing && options.length > 0);
+  const label = $derived($t('提及成员', 'Mention someone'));
+
+  function close() {
+    query = null;
+  }
+
+  function suggest(fromButton = false) {
+    const end = input.selectionEnd;
+    const before = input.value.slice(0, input.selectionStart);
+    const match = /@([^@\s]*)$/.exec(before);
+    const bound = match && draft.mentions.some(span => span.start === match.index);
+    active = 0;
+    if (fromButton) {
+      const start = before.endsWith('@') ? input.selectionStart - 1 : input.selectionStart;
+      query = { start, end, keyword: '' };
+    } else if (match && !bound && input.selectionStart === end) {
+      query = { start: match.index, end, keyword: match[1].toLocaleLowerCase() };
+    } else {
+      close();
+    }
+  }
 
   function update() {
     const body = input.value;
@@ -30,20 +65,59 @@
     const end = Math.max(selection?.[1] ?? 0, caret - delta);
     change(editDraft(draft, body, start, end));
     selection = undefined;
+    if (!composing) suggest();
   }
 
-  async function mention(select: HTMLSelectElement) {
-    const profile = people.find(person => person.id === select.value);
-    select.value = '';
-    if (!profile) return;
-    let start = input.selectionStart;
-    if (draft.body[start - 1] === '@') start--;
-    change(selectMention(draft, profile, start, input.selectionEnd));
+  async function mention(profile: Profile) {
+    if (!query || busy) return;
+    const { start, end } = query;
+    close();
+    change(selectMention(draft, profile, start, end));
     await tick();
     input.focus();
     const caret = start + profile.name.length + 2;
     input.setSelectionRange(caret, caret);
   }
+
+  function keydown(event: KeyboardEvent) {
+    if (event.isComposing || composing || busy) return;
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      form.requestSubmit();
+      return;
+    }
+    if (!open) return;
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab'].includes(event.key)) {
+      close();
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') close();
+    else if (event.key === 'Enter') void mention(options[active] ?? options[0]);
+    else {
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      active = (active + step + options.length) % options.length;
+    }
+  }
+
+  $effect(() => {
+    if (!open) return;
+    popup.showPopover?.();
+    return observeAnchoredPopover(form, popup, close);
+  });
+
+  $effect(() => {
+    if (!open) return;
+    if (active >= options.length) active = 0;
+    positionAnchoredPopover(form, popup, close);
+    const option = popup.children[active] as HTMLElement | undefined;
+    if (!option) return;
+    if (option.offsetTop < popup.scrollTop) popup.scrollTop = option.offsetTop;
+    const bottom = option.offsetTop + option.offsetHeight;
+    if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight;
+  });
 
   export function focus() {
     input.focus();
@@ -51,38 +125,41 @@
   }
 </script>
 
-<form onsubmit={(event) => {
+<form bind:this={form} onsubmit={(event) => {
   event.preventDefault();
+  close();
   if (!composing && !busy && draft.body.trim()) submit();
 }}>
-  <textarea
-    bind:this={input}
-    rows={cancel ? 2 : 1}
-    value={draft.body}
-    {placeholder}
-    aria-label={placeholder}
-    readonly={busy}
-    oncompositionstart={() => composing = true}
-    oncompositionend={() => composing = false}
-    onbeforeinput={() => selection = [input.selectionStart, input.selectionEnd]}
-    oninput={update}
-    onkeydown={(event) => {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && !composing) {
-        event.preventDefault();
-        input.form?.requestSubmit();
-      }
-    }}
-  ></textarea>
+  <div class="editor">
+    <div bind:this={mirror} class="mirror" aria-hidden="true"><MentionText body={draft.body} spans={draft.mentions} />{'\n'}</div>
+    <textarea
+      bind:this={input}
+      rows={cancel ? 2 : 1}
+      value={draft.body}
+      {placeholder}
+      aria-label={placeholder}
+      aria-autocomplete="list"
+      aria-controls={open ? id : undefined}
+      aria-activedescendant={open ? id + '-' + active : undefined}
+      readonly={busy}
+      oncompositionstart={() => { composing = true; close(); }}
+      oncompositionend={() => { composing = false; suggest(); }}
+      onbeforeinput={() => selection = [input.selectionStart, input.selectionEnd]}
+      oninput={update}
+      onscroll={() => mirror.scrollTop = input.scrollTop}
+      onclick={close}
+      onkeydown={keydown}
+    ></textarea>
+  </div>
   <div class="actions">
-    {#if !editing && people.length}
-      <label title={$t('提及成员', 'Mention someone')}>@
-        <select disabled={busy} aria-label={$t('提及成员', 'Mention someone')} onchange={event => mention(event.currentTarget)}>
-          <option value="" disabled selected>{$t('提及成员', 'Mention someone')}</option>
-          {#each people as person (person.id)}
-            <option value={person.id}>{person.name}{names.indexOf(person.name) !== names.lastIndexOf(person.name) ? ' (' + person.id + ')' : ''}</option>
-          {/each}
-        </select>
-      </label>
+    {#if people.length}
+      <button type="button" class="mention" disabled={busy} title={label} aria-label={label}
+        aria-haspopup="listbox" aria-expanded={open} aria-controls={id}
+        onclick={() => {
+          input.focus();
+          if (open) close();
+          else suggest(true);
+        }}>@</button>
     {/if}
     {#if cancel}
       <button type="button" disabled={busy} onclick={cancel}>{$t('取消', 'Cancel')}</button>
@@ -92,6 +169,21 @@
       title={editing ? $t('保存', 'Save') : $t('发送', 'Send')}>
       <ProjectIcon icon={editing ? 'lucide:check' : 'lucide:arrow-up'} />
     </button>
+  </div>
+  <div bind:this={popup} {id} role="listbox" aria-label={label} class="theme-select-popup dropdown"
+    popover="manual" hidden={!open}>
+    {#each options as person, index (person.id)}
+      <button type="button" role="option" id={id + '-' + index} tabindex="-1"
+        class="theme-select-option" aria-selected={index === active} data-active={index === active}
+        onpointermove={() => active = index} onmousedown={event => event.preventDefault()}
+        onclick={() => mention(person)}>
+        <Avatar profile={person} small />
+        <span>{person.name}</span>
+        {#if people.some(other => other.id !== person.id && other.name === person.name)}
+          <small>{person.id}</small>
+        {/if}
+      </button>
+    {/each}
   </div>
 </form>
 
@@ -111,14 +203,18 @@
     min-width: 0;
   }
   form:focus-within { border-color: var(--accent); outline-color: var(--accent-soft); }
-  form textarea {
+  .editor { position: relative; flex: 1 1 128px; min-width: 0; }
+  .mirror, form textarea {
     display: block;
-    flex: 1 1 128px;
+    width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    word-break: normal;
+    font-family: inherit;
+    letter-spacing: inherit;
     min-width: 0;
     padding: 4px 0;
     border: 0;
-    resize: none;
-    field-sizing: content;
     min-height: calc(1.6em + 8px);
     max-height: 12em;
     background: transparent;
@@ -126,9 +222,20 @@
     line-height: 1.6;
     box-shadow: none;
   }
+  .mirror {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    overflow: hidden;
+    pointer-events: none;
+    color: transparent;
+    user-select: none;
+  }
+  .mirror :global(mark) { color: transparent; }
+  form textarea { position: relative; resize: none; field-sizing: content; }
   form textarea::placeholder { color: var(--muted); }
   .actions { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
-  label, button {
+  .actions button {
     position: relative;
     display: inline-grid;
     place-items: center;
@@ -143,9 +250,11 @@
   button[type=submit]:disabled { background: var(--hover); color: var(--muted); opacity: .7; }
   button[type=submit]:active:not(:disabled) { scale: .94; }
   @media (pointer: coarse) {
-    label, button, button[type=submit] { min-height: 36px; min-width: 36px; }
+    .actions button, button[type=submit] { min-height: 36px; min-width: 36px; }
   }
-  label { margin-right: auto; font-size: 16px; }
-  label:hover, label:focus-within { background: var(--hover); color: var(--accent); }
-  label select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; padding: 0; }
+  .actions .mention { font-size: 16px; }
+  .mention:hover, .mention[aria-expanded=true] { background: var(--hover); color: var(--accent); }
+  .theme-select-popup.dropdown { max-width: min(260px, 100vw - 16px); }
+  .theme-select-popup .theme-select-option { justify-content: flex-start; gap: 8px; }
+  .theme-select-option small { overflow-wrap: anywhere; font-weight: 400; }
 </style>

@@ -20,8 +20,28 @@ pub(super) struct Post {
     reply_to: Option<String>,
     #[serde(default)]
     mentions: Vec<String>,
+    #[serde(default)]
+    mention_spans: Vec<MentionSpan>,
     assignment_id: Option<String>,
     fence: Option<i64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MentionSpan {
+    id: String,
+    start: usize,
+    text: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum StoredMentions {
+    Ids(BTreeSet<String>),
+    Positioned {
+        ids: BTreeSet<String>,
+        spans: Vec<MentionSpan>,
+    },
 }
 
 #[derive(Serialize)]
@@ -34,7 +54,11 @@ pub(super) struct Comment {
     body: String,
     root_id: String,
     reply_to: Option<String>,
-    mentions: Vec<String>,
+    mentions: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mention_spans: Vec<MentionSpan>,
+    #[serde(skip)]
+    seq: i64,
     created_at: i64,
     updated_at: i64,
     likes: i64,
@@ -43,7 +67,11 @@ pub(super) struct Comment {
 
 pub(super) enum Edit {
     Like(bool),
-    Body(String),
+    Body {
+        body: String,
+        mentions: Option<Vec<String>>,
+        mention_spans: Vec<MentionSpan>,
+    },
     Delete,
 }
 
@@ -61,7 +89,14 @@ const SELECT: &str = "SELECT c.*,
 
 impl Work<'_> {
     fn comment_row(&self, row: &Row<'_>) -> Result<Comment> {
+        let stored: StoredMentions = serde_json::from_str(&row.get::<_, String>("mentions")?)
+            .map_err(TopicError::storage)?;
+        let (mentions, mention_spans) = match stored {
+            StoredMentions::Ids(ids) => (ids, vec![]),
+            StoredMentions::Positioned { ids, spans } => (ids, spans),
+        };
         Ok(Comment {
+            seq: row.get("seq")?,
             id: row.get("id")?,
             topic: row.get("topic_id")?,
             task: row.get("task")?,
@@ -69,8 +104,8 @@ impl Work<'_> {
             body: row.get("body")?,
             root_id: row.get("root_id")?,
             reply_to: row.get("reply_to")?,
-            mentions: serde_json::from_str(&row.get::<_, String>("mentions")?)
-                .map_err(TopicError::storage)?,
+            mentions,
+            mention_spans,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             likes: row.get("likes")?,
@@ -188,7 +223,7 @@ impl Work<'_> {
             (&input.topic, &input.task),
             &input.body,
             input.reply_to.as_deref(),
-            input.mentions,
+            (input.mentions, input.mention_spans),
             a.as_ref(),
             false,
         )
@@ -203,12 +238,49 @@ impl Work<'_> {
         can_read(self.tx, topic, target, TopicRole::Viewer)
     }
 
+    fn encode_mentions(
+        &self,
+        topic: &str,
+        body: &str,
+        a: Option<&Assignment>,
+        targets: Vec<String>,
+        mut spans: Vec<MentionSpan>,
+    ) -> Result<String> {
+        let mut ids = BTreeSet::new();
+        for target in targets {
+            if self.recipient(topic, &target, a)? {
+                ids.insert(target);
+            }
+        }
+        spans.retain(|span| ids.contains(&span.id));
+        if spans.is_empty() {
+            return Ok(json!(StoredMentions::Ids(ids)).to_string());
+        }
+        spans.sort_by_key(|span| span.start);
+        let content: Vec<_> = body.encode_utf16().collect();
+        let mut end = 0;
+        for span in &spans {
+            let text: Vec<_> = span.text.encode_utf16().collect();
+            if span.start < end
+                || !span.text.starts_with('@')
+                || !content
+                    .get(span.start..)
+                    .is_some_and(|tail| tail.starts_with(&text))
+                || span.text[1..] != historical_profile(self.tx, &span.id)?.name
+            {
+                return Err(TopicError::invalid("提及位置或名称已变化，请重新选择。"));
+            }
+            end = span.start + text.len();
+        }
+        Ok(json!(StoredMentions::Positioned { ids, spans }).to_string())
+    }
+
     pub fn publish(
         &self,
         (topic, task): (&str, &str),
         body: &str,
         reply_to: Option<&str>,
-        mentions: Vec<String>,
+        (mentions, spans): (Vec<String>, Vec<MentionSpan>),
         a: Option<&Assignment>,
         delivery: bool,
     ) -> Result<Comment> {
@@ -233,26 +305,41 @@ impl Work<'_> {
                 recipients.insert(parent.author.id);
             }
         }
-        let mut explicit = BTreeSet::new();
-        for target in mentions {
-            if self.recipient(topic, &target, a)? {
-                explicit.insert(target.clone());
-                recipients.insert(target);
-            }
-        }
+        let encoded = self.encode_mentions(topic, body, a, mentions, spans)?;
         let time = now();
         let assignment = a.map(|a| &a.id);
         self.tx.execute(
             "INSERT INTO topic_comments(id,topic_id,task,author,body,root_id,reply_to,mentions,created_at,updated_at,assignment_id)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10)",
-            params![id,topic,task,self.actor,body,root_id,reply_to,json!(explicit).to_string(),time,assignment])?;
-        let seq = self.tx.last_insert_rowid();
+            params![id,topic,task,self.actor,body,root_id,reply_to,encoded,time,assignment])?;
         super::collab::touch(self.tx, topic)?;
+        let comment = self.comment(&id)?;
+        recipients.extend(comment.mentions.iter().cloned());
+        self.notify_comment(&comment, a, recipients, delivery)?;
+        Ok(comment)
+    }
+
+    fn notify_comment(
+        &self,
+        comment: &Comment,
+        a: Option<&Assignment>,
+        recipients: BTreeSet<String>,
+        delivery: bool,
+    ) -> Result<()> {
+        let assignment = a.map(|a| &a.id);
+        let Comment {
+            topic,
+            task,
+            id,
+            root_id,
+            seq,
+            ..
+        } = comment;
         for target in recipients {
             if target == self.actor {
                 continue;
             }
-            let mentioned = explicit.contains(&target);
+            let mentioned = comment.mentions.contains(&target);
             let kind = if delivery {
                 "delivery"
             } else if mentioned {
@@ -262,7 +349,7 @@ impl Work<'_> {
             };
             let mut whole_thread = mentioned;
             if let Some(active) = a {
-                // 关闭历史后，只有用户的显式提及可首次向 Agent 分享委托前的楼层。
+                // 关闭历史后，只有用户的显式提及可首次向 Agent 分享接取前的楼层。
                 if mentioned
                     && self.kind == AccountKind::Agent
                     && !active.include_history
@@ -281,9 +368,9 @@ impl Work<'_> {
             self.tx.execute(
                 "INSERT INTO topic_inbox(recipient,topic_id,task,assignment_id,kind,created_at,comment_id,root_id,through_seq)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![target,topic,task,assignment,kind,time,id,whole_thread.then_some(&root_id),seq])?;
+                params![target,topic,task,assignment,kind,comment.updated_at,id,whole_thread.then_some(root_id),seq])?;
         }
-        self.comment(&id)
+        Ok(())
     }
 
     pub fn edit(
@@ -304,6 +391,7 @@ impl Work<'_> {
         {
             return Err(forbidden());
         }
+        let edited = matches!(edit, Edit::Body { .. });
         let deleted = matches!(edit, Edit::Delete);
         match edit {
             Edit::Like(liked) => {
@@ -318,11 +406,21 @@ impl Work<'_> {
                 }
             }
             _ if old.author.id != self.actor => return Err(forbidden()),
-            Edit::Body(body) => {
+            Edit::Body {
+                body,
+                mentions,
+                mention_spans,
+            } => {
                 validate_body(&body)?;
+                let encoded = match mentions {
+                    Some(targets) => {
+                        self.encode_mentions(&old.topic, &body, a.as_ref(), targets, mention_spans)?
+                    }
+                    None => json!(old.mentions).to_string(),
+                };
                 self.tx.execute(
-                    "UPDATE topic_comments SET body=?1,updated_at=?2 WHERE id=?3",
-                    params![body, now(), id],
+                    "UPDATE topic_comments SET body=?1,updated_at=?2,mentions=?3 WHERE id=?4",
+                    params![body, now(), encoded, id],
                 )?;
             }
             Edit::Delete => {
@@ -334,7 +432,16 @@ impl Work<'_> {
         if deleted {
             Ok(Value::Null)
         } else {
-            Ok(json!(self.comment(id)?))
+            let comment = self.comment(id)?;
+            if edited {
+                let added = comment
+                    .mentions
+                    .difference(&old.mentions)
+                    .cloned()
+                    .collect();
+                self.notify_comment(&comment, a.as_ref(), added, false)?;
+            }
+            Ok(json!(comment))
         }
     }
 }

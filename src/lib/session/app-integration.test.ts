@@ -2525,6 +2525,11 @@ describe('主界面任务讨论与委托', () => {
         comments[index] = { ...comments[index], liked: params.liked, likes: params.liked ? 1 : 0 };
         return null;
       }
+      if (action === 'edit_comment') {
+        const index = comments.findIndex(item => item.id === params.id);
+        comments[index] = { ...comments[index], ...params };
+        return comments[index];
+      }
       if (action === 'post_comment') {
         const comment = { ...params, id: 'reply', rootId: 'reply', author: profile, likes: 0, createdAt: Date.now(), updatedAt: Date.now() };
         comments.push(comment);
@@ -2554,6 +2559,44 @@ describe('主界面任务讨论与委托', () => {
     const item = document.querySelector('.fm-delegation-menu [data-agent="agent"]');
     expect(item?.querySelector('[aria-hidden="true"]')?.textContent).toBe('小');
     expect(item?.textContent).toContain('小墨');
+  });
+
+  it('输入提及后从头像菜单确认身份，编辑时保留所选位置', async () => {
+    await start(['- [ ] 讨论任务']);
+    const task = (await topicStore.read(firstTopic.id)).anchors[0].id;
+    assignment = { id: 'delivered', topic: firstTopic.id, task, agent, delegator: profile, state: 'delivered' };
+    await remount();
+    await vi.waitFor(() => expect(document.querySelector('.fm-task-activity')?.textContent).toContain('小墨'));
+    document.querySelector('.fm-task-checkbox')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await tick();
+    button('评论').click();
+    await vi.waitFor(() => expect(document.querySelector('.fm-task-comments textarea')).not.toBeNull());
+    const input = document.querySelector<HTMLTextAreaElement>('.fm-task-comments textarea')!;
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 40));
+    input.value = '@小墨 @小';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    const menu = input.form!.querySelector('[role=listbox]')!;
+    expect(menu.querySelector('[role=option] [aria-hidden=true]')?.textContent).toBe('小');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await tick();
+    bounds.mockRestore();
+    expect(input.value).toBe('@小墨 @小墨 ');
+    input.form!.requestSubmit();
+    await vi.waitFor(() => expect(document.querySelector('.detail-comment-body mark')?.textContent).toBe('@小墨'));
+    const mention = { id: agent.id, start: 4, text: '@小墨' };
+    expect(comments[0].mentionSpans).toEqual([mention]);
+    expect(comments[0].mentions).toEqual([agent.id]);
+    button('编辑').click();
+    await tick();
+    const edit = document.querySelector<HTMLTextAreaElement>('.detail-comment-item textarea')!;
+    expect(edit.form!.querySelector('mark')?.textContent).toBe('@小墨');
+    edit.value += '补充';
+    edit.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    edit.form!.requestSubmit();
+    await vi.waitFor(() => expect(actions.find(item => item.action === 'edit_comment')?.params)
+      .toEqual({ id: 'reply', body: '@小墨 @小墨 补充', mentions: [agent.id], mentionSpans: [mention] }));
   });
 
   it('无 Agent 时仍能在原任务行评论，普通回复不会触发任何委托状态变化', async () => {

@@ -196,7 +196,10 @@ fn latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings() {
     let mut input = save_tree(tree(), 1);
     input.text = input.text.replace('A', "新");
     repo.local().save_topic(input).unwrap();
+    let pending = post(&repo, LEAF, "等待接取");
+    post(&repo, SIBLING, "非受托分支");
     let claimed = call(&repo, token, "claim", json!({"id":id}));
+    assert_eq!(claimed["comments"], json!([pending]));
     assert_eq!(claimed["text"], "- [ ] 新");
     assert_eq!(claimed["tasks"], json!([LEAF]));
     assert!(rpc(&repo, token, "read_topic", json!({"id":TOPIC})).is_err());
@@ -251,6 +254,58 @@ fn latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings() {
 }
 
 #[test]
+fn edited_mentions_notify_added_accounts_once_and_keep_the_claim_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "test");
+    let token = &agent.session.token;
+    let id = delegate(&repo, LEAF, &agent);
+    let old = post(&repo, LEAF, "等待接取");
+    call(&repo, token, "claim", json!({"id":id}));
+    let hidden = post(&repo, LEAF, "未提及");
+    call(
+        &repo,
+        token,
+        "deliver",
+        json!({"id":id,"fence":1,"body":"交付"}),
+    );
+    let span = json!({"id": agent.profile.id,"start":3,"text":"@test"});
+    let mut edit = json!({"id":old["id"],"body":"🍀 @test @test","mentions":[agent.profile.id],
+        "mentionSpans":[span]});
+    let saved = call(&repo, LOCAL, "edit_comment", edit.clone());
+    assert_eq!(saved["mentionSpans"], json!([span]));
+    let events = inbox(&repo, token);
+    assert_eq!(events[0]["kind"], "mention");
+    assert_eq!(events[0]["assignmentId"], id);
+    assert_eq!(events[0]["comments"], json!([saved]));
+    edit["body"] = json!("🍀 @test 修改正文");
+    call(&repo, LOCAL, "edit_comment", edit.clone());
+    assert_eq!(inbox(&repo, token).as_array().unwrap().len(), 1);
+    edit["mentionSpans"][0]["start"] = json!(1);
+    assert!(rpc(&repo, LOCAL, "edit_comment", edit).is_err());
+    call(
+        &repo,
+        LOCAL,
+        "edit_comment",
+        json!({"id":old["id"],"body":"@test","mentions":[]}),
+    );
+    assert_eq!(inbox(&repo, token).as_array().unwrap().len(), 1);
+    call(&repo, token, "resume", json!({"id":id,"fence":1}));
+    let like = |comment: &Value, fence: i64| {
+        rpc(
+            &repo,
+            token,
+            "like_comment",
+            json!({"id":comment["id"],"assignmentId":id,"fence":fence,"liked":true}),
+        )
+    };
+    assert!(like(&hidden, 2).is_err());
+    assert!(like(&old, 1).is_err());
+    assert_eq!(like(&old, 2).unwrap()["liked"], true);
+}
+
+#[test]
 fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir);
@@ -259,13 +314,13 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     let other = new_agent(&repo, "旁观");
     let token = &agent.session.token;
     let root = post(&repo, LEAF, "旧楼");
-    post(&repo, LEAF, "其他楼");
     let args = json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id,"expectedRevision":1,
         "context":[{"from":28,"to":35}],"includeHistory":false});
     let id = call(&repo, LOCAL, "delegate", args)["id"].clone();
     let mut change = save_tree(tree(), 1);
     change.text = change.text.replace('C', "变");
     repo.local().save_topic(change).unwrap();
+    post(&repo, LEAF, "接取前的另一楼");
     assert_eq!(inbox(&repo, token)[0]["kind"], "pending");
     let claim = call(&repo, token, "claim", json!({"id":id}));
     assert_eq!(claim["context"], json!(["- [ ] C"]));

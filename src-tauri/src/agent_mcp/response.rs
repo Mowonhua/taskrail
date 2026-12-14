@@ -35,7 +35,11 @@ impl View {
         let (payload, summary, failed) = match result {
             Ok(mut data) => {
                 self.project(action, &mut data);
-                compact(&mut data);
+                if action == "like_comment" {
+                    keep(&mut data, &["id", "liked", "likes"]);
+                } else {
+                    compact(&mut data);
+                }
                 let summary = match &data {
                     Value::Array(items) => format!("{action} 返回 {} 条。", items.len()),
                     _ => format!("{action} 成功。"),
@@ -144,7 +148,7 @@ fn compact(value: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(compact),
         Value::Object(fields) => fields.retain(|key, item| {
             match key.as_str() {
-                "avatar" | "likes" | "liked" => return false,
+                "avatar" | "likes" | "liked" | "mentionSpans" => return false,
                 "timedOut" => return item == true,
                 "actor" | "author" | "delegator" | "reviewer" => keep(item, &["id", "name"]),
                 _ => {}
