@@ -8,6 +8,7 @@
   import { errorMessage } from '../errors';
   import { locale, t } from '../i18n';
   import SettingsFlow from './SettingsFlow.svelte';
+  import SecretDialog from './SecretDialog.svelte';
   import ActionDialog from './ActionDialog.svelte';
   import { focusTab } from './tabs';
   import AvatarEditor from './AvatarEditor.svelte';
@@ -820,20 +821,6 @@
           {$t('刷新列表')}
         </button>
       </div>
-      {#if invites && issuedInvite}
-        <div class="tr-collab-secret-box" role="status">
-          <p class="tr-collab-note">{$t('一次性邀请码（24 小时内有效）')}</p>
-          <code class="tr-collab-secret-code">{issuedInvite.token}</code>
-          <div class="tr-collab-actions">
-            <button type="button" class="tr-collab-btn" disabled={working} onclick={() => issuedInvite && copyText(issuedInvite.token)}>
-              {$t('复制邀请码')}
-            </button>
-            <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={() => (issuedInvite = null)}>
-              {$t('收起')}
-            </button>
-          </div>
-        </div>
-      {/if}
       {#if items.length === 0}
         <p class="tr-collab-note">{invites ? $t('暂无有效邀请码') : $t('暂无有效会话')}</p>
       {:else}
@@ -869,6 +856,11 @@
     </div>
   </details>
 {/snippet}
+
+{#if issuedInvite}
+  <SecretDialog title={$t('邀请码')} description={$t('一次性邀请码（24 小时内有效）')}
+    token={issuedInvite.token} close={() => issuedInvite = null} />
+{/if}
 
 {#if pairing}
   <ActionDialog title={$t('配对二维码')} busy={working} {error} close={closeDialog}>

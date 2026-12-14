@@ -4,11 +4,11 @@
   import AgentPermission from './AgentPermission.svelte';
   import ProjectIcon from '../ProjectIcon.svelte';
   import { isTauri } from '@tauri-apps/api/core';
-  import { clipboard } from '../clipboard';
   import { topicErrorCode } from '../topics/errors';
   import { errorMessage } from '../errors';
   import { t } from '../i18n';
   import SettingsFlow from './SettingsFlow.svelte';
+  import SecretDialog from './SecretDialog.svelte';
   import ActionDialog from './ActionDialog.svelte';
   import AvatarEditor from './AvatarEditor.svelte';
   import AccountAvatar from './AccountAvatar.svelte';
@@ -229,12 +229,6 @@
     });
   }
 
-  function copySecret(): void {
-    const token = issuedSecret?.token;
-    if (!token) return;
-    void runTask(() => clipboard.writeText(token));
-  }
-
   function applyUserRights(userId: string | null, rights: AgentRights): void {
     const current = selectedAgent;
     if (!current?.rights.canManage || grantsLoading) return;
@@ -367,6 +361,12 @@
   {/if}
 {/snippet}
 
+{#if issuedSecret}
+  <SecretDialog title={issuedSecret.agentName + ' ' + $t('登录凭证')}
+    description={$t('此凭证仅展示一次，请立即复制到对应 Agent 客户端。')}
+    token={issuedSecret.token} close={() => issuedSecret = null} />
+{/if}
+
 {#if addingMember && selectedAgent?.rights.canManage}
   <ActionDialog title={$t('添加成员')} busy={working} close={() => { addingMember = false; notice = null; }}>
     <form class="tr-collab-details-body" onsubmit={handleAddGrant}>
@@ -462,22 +462,6 @@
       <p class="tr-collab-note" role="status">{$t('Agent 管理仅在原生应用中可用。')}</p>
     {:else}
       {@render servicePicker?.()}
-      {#if issuedSecret}
-        <div class="tr-collab-secret-box" role="status">
-          <strong>{issuedSecret.agentName} {$t('登录凭证')}</strong>
-          <p class="tr-collab-note">{$t('此凭证仅展示一次，请立即复制到对应 Agent 客户端。')}</p>
-          <code class="tr-collab-secret-code">{issuedSecret.token}</code>
-          <div class="tr-collab-actions">
-            <button type="button" class="tr-collab-btn" onclick={() => copySecret()}>
-              {$t('复制登录凭证')}
-            </button>
-            <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={() => (issuedSecret = null)}>
-              {$t('收起')}
-            </button>
-          </div>
-        </div>
-      {/if}
-
       {#if listFailed || (selectedAgent?.rights.canManage && !grantsLoading && !grantList)}
         <button type="button" class="tr-collab-btn" disabled={working || loading}
           onclick={() => runTask(signal => loadAgentList(signal, selectedAgentId ?? undefined))}>

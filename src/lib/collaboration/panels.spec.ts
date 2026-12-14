@@ -56,6 +56,17 @@ function click(text: string): void {
   flushSync(() => control.click());
 }
 
+async function copyAndClose(token: string) {
+  await displayed(token);
+  const dialog = target.querySelector('dialog');
+  expect(dialog?.querySelector('code')?.textContent).toBe(token);
+  expect(dialog?.querySelectorAll('button')).toHaveLength(1);
+  click('复制并关闭');
+  await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
+  expect(clipboard.writeText).toHaveBeenLastCalledWith(token);
+  expect(target.textContent).not.toContain(token);
+}
+
 function fill(selector: string, value: string): void {
   const input = target.querySelector<HTMLInputElement>(selector)!;
   input.value = value;
@@ -232,10 +243,17 @@ describe('服务与连接', () => {
     replies.credentials = [invitation];
     click('签发邀请码');
     await displayed('invite-only');
+    vi.mocked(clipboard.writeText).mockRejectedValueOnce(new Error('剪贴板暂不可用'));
+    click('复制并关闭');
+    await displayed('剪贴板暂不可用');
+    expect(target.querySelector('dialog code')?.textContent).toBe('invite-only');
+    click('复制并关闭');
+    await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
+    expect(clipboard.writeText).toHaveBeenLastCalledWith('invite-only');
     replies.credentials = [];
     click('撤销凭证');
     click('确认撤销');
-    await vi.waitFor(() => expect(target.textContent).not.toContain('invite-only'));
+    await vi.waitFor(() => expect(requests.at(-1)?.action).toBe('credentials'));
     expect(requests.at(-2)).toEqual({ action: 'revoke', params: { id: 'inv' }, remote: null });
   });
 
@@ -392,15 +410,15 @@ describe('Agent 管理', () => {
     await displayed('轮换登录凭证');
     expect(requests.find(request => request.action === 'create_agent')?.params)
       .toMatchObject({ avatar: 'avatar:agent:cloud:wink:blue' });
-    expect(target.textContent).toContain('session');
+    await copyAndClose('session');
     expect(target.querySelector('.tr-subpage')).toBeNull();
     expect(target.querySelector('.tr-agent-choice')?.getAttribute('aria-pressed')).toBe('true');
     button('轮换登录凭证').closest('details')!.querySelector('summary')!.click();
     click('轮换登录凭证');
-    await displayed('rotated');
+    await copyAndClose('rotated');
     click('吊销登录凭证');
     click('确认吊销');
-    await vi.waitFor(() => expect(target.textContent).not.toContain('rotated'));
+    await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
     expect(target.querySelector('.tr-collab-status')).toBeNull();
     click('更改名称或头像');
     fill('.tr-subpage input[type=text]', '文档助手');
