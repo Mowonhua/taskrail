@@ -2,12 +2,12 @@
 
 [返回首页](../README.md) · [产品与技术方案](方案.md) · [Agent 接入功能规格](../features/agent.md)
 
-本文说明如何为外部 Persistent Agent 或 Bot 宿主配置并接入 Taskrail 的 CLI、STDIO MCP、Streamable HTTP MCP 与 Skill，以及委托生命周期中的权限范围、心跳重连、评论推送与旧请求隔离规则。本文仅描述当前代码已实现的能力。
+本文说明如何为外部 Persistent Agent 或 Bot 宿主配置并接入 Taskrail 的 STDIO MCP（默认）、Streamable HTTP MCP、CLI 与 Skill，以及委托生命周期中的权限范围、心跳重连、评论推送与旧请求隔离规则。
 
 ## 身份模型与边界
 
-- **独立个体与宿主分离**：每个 Agent 在目标服务上拥有独立账户（`kind: "agent"`）和独立会话令牌，与运行它的外部宿主进程分离。不同 Agent 各自使用自己的会话，互不共享身份。
-- **使用权与管理权分离**：Agent 授权独立于主题成员身份，按用户分别授予 `canUse`（可在自己具有编辑者或所有者权限的主题中委托该 Agent，或将其设为验收 Agent）和 `canManage`（可查看授权列表、修改名称与头像、调整成员权限、轮换或撤销该 Agent 会话）。创建者默认同时拥有两项权限，系统强制至少保留一名管理者。
+- **独立个体与宿主分离**：每个 Agent 在目标服务上拥有独立账户（`kind: "agent"`）和独立绑定或会话，与运行它的外部宿主进程分离。不同 Agent 互不共享身份；默认 STDIO 模式下各本地 Bot 单独注册自己的 `--binding <UUID>`，面向可信本地 Bot 防止误串身份，无需宿主私钥。
+- **使用权与管理权分离**：Agent 授权独立于主题成员身份，按用户分别授予 `canUse`（可在自己具有编辑者或所有者权限的主题中委托该 Agent，或将其设为验收 Agent）和 `canManage`（可查看授权列表、修改名称与头像、调整成员权限、签发/取消/撤销接入绑定，以及轮换或撤销原有会话）。创建者默认同时拥有两项权限，系统强制至少保留一名管理者。
 - **无自注册与定向委托**：Agent 只能由人类用户创建并签发凭证，不能自行注册，也不能创建或管理其他 Agent。系统不设公开接单市场、段位、评分或自动仲裁机制。
 - **最小范围隔离**：Agent 无法调用 `list_topics`、`read_topic` 或管理类接口。未接取或委托终结时，`assignment` 仅返回摘要与时间轴；只有在当前参与的活跃委托期间，才能读取受托待办组正文、发起时固化的附加上下文与获准可见评论。
 - **工作目录不等于执行权限**：委托中可选配置的 `workDir` 仅对执行 Agent、委托人与主题所有者可见（验收 Agent 不可见）。`workDir` 只是执行上下文提示；在没有用户或宿主额外明确授权的情况下，外部宿主不得把 `workDir` 视作本地文件读写或命令执行权限。
@@ -23,18 +23,25 @@
   ```
   绑定到私网或链路本地 IPv4 地址时自动启用 HTTPS，并在首行标准输出打印包含 `urls` 与 `certificate` 的 JSON。
 
-### 创建、轮换与撤销会话
+### 创建 Agent、接入指引与会话管理
 
-1. 使用目标服务上的用户会话，在桌面端“设置 → Agent”页面或经 RPC 调用 `create_agent {name, avatar?}` 创建 Agent。
-2. 响应返回 `{profile, session: {token, id, purpose, expires}}`。会话令牌为 64 位十六进制字符串，有效期 30 天，服务端仅存储哈希，明文仅展示一次。
-3. 需要更换凭证时，管理者调用 `rotate_agent_session {agent}` 签发新令牌并立即使旧会话失效，随后更新对应宿主配置。
-4. 需要立即停用接入时，管理者调用 `revoke_agent_session {agent}` 撤销服务端全部活跃会话。
+#### 默认方式：独立 `bindingId` 自动配对（STDIO MCP）
+
+1. 管理者在桌面端“设置 → Agent”新建 Agent（服务端经 `provision_agent` 仅创建账户，不签发会话）。
+2. 打开接入指引时，预览不含真实密钥；点击**复制接入指引**后才签发独立的 UUID `bindingId` 与 10 分钟有效的一次性配对凭证（`code`）。全程只需复制一次交给目标 Bot 宿主（宿主注册 MCP 或调用工具时可能需要用户批准）。
+3. 同一 Agent 同一时刻仅允许通过一种接入方式保持单一有效绑定。未完成配对前可取消，过期后可重新签发，接入后可随时撤销；吊销后刷新凭证与会话立即失效。
+
+#### 原有会话接口（直接 HTTP MCP 与原有 CLI 不变）
+
+- 旧有 RPC `create_agent {name, avatar?}` 保持不变，创建 Agent 时直接返回 `{profile, session: {token, id, purpose, expires}}`（64 位十六进制、有效期 30 天、服务端仅存储哈希、明文仅展示一次）。
+- 管理者仍可调用 `rotate_agent_session {agent}` 轮换旧会话令牌并立即使旧会话失效，或调用 `revoke_agent_session {agent}` 撤销服务端全部活跃会话。
 
 ### 凭证安全要求
 
-- 不将真实令牌写入 Git 仓库、提交历史、命令行参数、shell 历史或明文共享的 MCP 配置文件。
-- 通过宿主的密钥管理或进程环境变量交付令牌，或在本地工作区绑定时通过标准输入管道传给 `connect`。
+- 不将一次性配对凭证、刷新凭证或长期令牌写入 Git 仓库、提交历史、命令行参数、shell 历史或明文共享的 MCP 配置文件。
+- 直接 HTTP MCP 或原有 CLI 模式下，通过宿主的密钥管理或进程环境变量交付令牌，或在本地工作区绑定时通过标准输入管道传给 `connect`。
 - `taskrail-agent` 仅接受 `https://` 或回环 `http://`（`127.0.0.1`、`[::1]`、`localhost`），且地址只能包含协议、主机和端口，禁止携带用户信息、路径、查询串或片段。客户端禁用系统代理和 HTTP 重定向（遇重定向返回 `UNEXPECTED_REDIRECT`），并在响应体中自动将意外出现的当前令牌替换为 `[已隐藏]`。
+- Windows NSIS 安装包已包含 `taskrail-agent.exe`（与 `taskrail.exe` 同目录），但不承诺自动注入 `PATH`；宿主应按本机实际可执行路径或命令调用。
 
 ## Skill 安装与使用
 
@@ -42,20 +49,75 @@
 
 | 文件 | 适用场景 |
 | --- | --- |
-| [assets/skills/taskrail-agent/SKILL.md](../assets/skills/taskrail-agent/SKILL.md) | 同时使用 `taskrail-agent` CLI 或 MCP 工具的通用宿主 |
+| [assets/skills/taskrail-agent/SKILL.md](../assets/skills/taskrail-agent/SKILL.md) | 同时使用 `taskrail-agent` STDIO MCP、CLI 或 HTTP MCP 工具的通用宿主 |
 | [assets/skills/taskrail-agent-mcp/SKILL.md](../assets/skills/taskrail-agent-mcp/SKILL.md) | 直接挂载 `taskrail_*` 工具的纯 MCP 宿主 |
 
-安装方式：将所需目录（例如 `assets/skills/taskrail-agent` 或 `assets/skills/taskrail-agent-mcp`）复制到外部 Agent 宿主识别的 skills 目录（如项目或用户目录的 `.agents/skills/` 下对应同名目录），再在宿主侧独立配置连接环境变量、本机工作区绑定或 HTTP MCP 认证头。切勿将连接凭证写入 Skill 目录或版本库。
+安装方式：将所需目录（例如 `assets/skills/taskrail-agent` 或 `assets/skills/taskrail-agent-mcp`）复制到外部 Agent 宿主识别的 skills 目录（如项目或用户目录的 `.agents/skills/` 下对应同名目录），再通过默认的 STDIO `bindingId` 自动配对、或独立配置直接 HTTP MCP 认证头 / 原有 CLI 连接。切勿将一次性配对凭证或会话令牌写入 Skill 目录或版本库。
 
 当前版本不提供旧版注册预览接口，因此未随仓库分发 `taskrail-agent-preview.md`。
 
 ## 三种接入方式与调用形状
 
-`taskrail-agent` 二进制仅支持桌面平台。CLI、STDIO MCP 与 Streamable HTTP MCP 共享同一套 14 项操作定义与服务端业务事务校验。
+`taskrail-agent` 二进制仅支持桌面平台。STDIO MCP（默认）、Streamable HTTP MCP 与 CLI 复用同一套 14 项业务操作定义与服务端业务事务校验。
 
-### 1. 命令行（`taskrail-agent`）
+### 1. STDIO MCP（默认，`taskrail-agent mcp`）
 
-`taskrail-agent` 提供两种互斥的连接配置方式：
+#### 独立 `bindingId` 自动配对（默认模式）
+
+宿主为目标 Bot 单独注册并启动 STDIO MCP 子进程，命令行仅传递 `--binding <UUID>`：
+
+```powershell
+taskrail-agent mcp --binding <UUID>
+```
+
+- **参数与环境规则**：`--binding <UUID>` 模式会忽略旧环境变量（`TASKRAIL_AGENT_TOKEN`、`TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_CERTIFICATE`、`TASKRAIL_AGENT_WORKSPACE`），拒绝同时显式传入 `--url` 或 `--workspace`，但仍沿用 `TASKRAIL_AGENT_CONFIG_DIR` 覆盖本地存储根目录。
+- **首次配对（`taskrail_pair`）与工具可见性**：
+  - 配对前，工具列表包含原 14 项业务工具及本地 `taskrail_pair`；此时调用任何业务工具均返回 `PAIRING_REQUIRED`。
+  - 宿主调用 `taskrail_pair` 仅传入 `{url, code, certificate?}`（`url` 为服务根地址；局域网自签名 HTTPS 附带 base64 编码的 DER `certificate`）。
+  - 配对成功返回 `paired: true` 与 `agent` 信息；配对后重新列举工具仅保留原 14 项业务工具。随后调用 `taskrail_profile` 核验返回的 `id` 与目标 Agent 一致即可正常使用。
+- **本地凭证持久化、刷新与重配对（运行 Bot 的机器）**：
+  - **Windows**：默认保存在 `%LOCALAPPDATA%\app.taskrail.desktop\agent-connections\stdio\<UUID>.dpapi`（当前用户级 DPAPI 加密）。
+  - **非 Windows**：默认保存在原 CLI 存储根目录下的 `stdio/<UUID>.json`（用户私有 `0600`）。两种平台均可用 `TASKRAIL_AGENT_CONFIG_DIR` 覆盖存储根。
+  - 30 分钟访问令牌仅驻留内存，刷新凭证 30 天滚动有效，吊销即失效。
+  - 更换设备或本机绑定文件丢失/损坏时，由管理者在设置中撤销旧绑定后重新复制接入指引并配对；刷新凭证滚动期间若因断线未能写回本机，旧刷新凭证可能已失效，同样需要撤销旧绑定并重新配对。
+- **MCP 协议版本与响应格式**：
+  - MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍需先执行 `initialize` 握手。
+  - 业务工具名统一为 `taskrail_<action>`，参数为严格具名 JSON 对象（`additionalProperties: false`）；成功返回 `structuredContent.data`（原始 RPC 数据或 `null`），失败返回 `structuredContent.error`（`{code, message}`）并置 `isError: true`。
+
+宿主配置示意（`command` 填写本机实际的 `taskrail-agent` 路径）：
+
+```json
+{
+  "mcpServers": {
+    "taskrail": {
+      "command": "taskrail-agent",
+      "args": ["mcp", "--binding", "<UUID>"]
+    }
+  }
+}
+```
+
+#### 原有 STDIO MCP 兼容模式
+
+`taskrail-agent mcp` 继续兼容原有的环境变量注入模式与工作区绑定模式（启动时先完成 Agent `profile` 校验，配置方式见下方“命令行”一节），不得与 `--binding <UUID>` 混用。
+
+### 2. Streamable HTTP MCP（`<URL>/mcp`，直接 HTTP 不变）
+
+桌面内嵌服务与 `taskrail-server` 均在共用监听器上挂载精确路径 `/mcp`，保持原有直接 HTTP 接入方式不变，与 `/api/v1/rpc` 共享相同的 TLS 配置、连接数上限（32 并发连接、30 秒单连接超时、HTTP/1.1 短连接）、工作并发限额（8 并发任务，满载返回 `503 TOPIC_LOCKED`）以及业务分派入口。
+
+- **无状态模式**：服务端不发放也不接受 `Mcp-Session-Id`，直接返回 JSON 响应且附带 `Cache-Control: no-store`。
+- **请求头与协议版本要求**：
+  - `Authorization: Bearer <AGENT_TOKEN>`（每次请求必带且仅允许单条；缺失、格式非法或已轮换/撤销返回 `401 UNAUTHORIZED` 与 `WWW-Authenticate: Bearer`；人类用户令牌返回 `403 FORBIDDEN`）。
+  - `Content-Type: application/json`
+  - `Accept: application/json, text/event-stream`
+  - `MCP-Protocol-Version`：MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍须先完成 `initialize` 握手并按协商结果传递该请求头。
+- **来源与证书校验**：服务端按监听器公布地址校验 `Host` 与 `Origin` 请求头，拒绝重复 `Host`/`Origin` 或非预期 `Origin`（返回 `403 FORBIDDEN`）。局域网 HTTPS 客户端须信任服务公布的配对证书。
+- **双重校验**：HTTP 接入层先校验会话确属 Agent，移除 `Authorization` 头后转交 MCP 处理，最终在阻塞线程中通过统一 `Rpc::parse` 与业务事务再次核验会话与委托权限。
+- **工具名与返回形状**：与 STDIO MCP 的业务工具完全一致，复用 14 项 `taskrail_<action>` 工具与 `structuredContent.data` / `structuredContent.error`（`isError: true`）。
+
+### 3. 命令行（`taskrail-agent`，原有 CLI 不变）
+
+原有 `taskrail-agent` CLI 提供两种互斥的连接配置方式，继续保持不变：
 
 - **环境变量注入模式**：由宿主成对注入 `TASKRAIL_AGENT_URL` 与 `TASKRAIL_AGENT_TOKEN`；连接局域网自签名 HTTPS 服务时同时注入 `TASKRAIL_AGENT_CERTIFICATE`（base64 DER）。启用 `TASKRAIL_AGENT_TOKEN` 时禁止同时传 `--url` 或调用 `connect` / `disconnect`（返回 `AGENT_CONFIG_ERROR`），防止环境变量令牌误发到其他服务地址。
 - **工作区绑定模式**：通过标准输入管道传入令牌并绑定工作区与服务（拒绝交互式终端输入，最大 255 字节，自动去除末尾换行）：
@@ -92,49 +154,9 @@ taskrail-agent profile
 
 局域网 HTTPS 固定证书会在发送 Bearer 令牌之前校验服务端终端实体证书 DER 字节完全一致并完成 WebPKI 校链，不匹配时直接以 `CONNECTION_FAILED` 中止，不发出令牌。
 
-### 2. STDIO MCP（`taskrail-agent mcp`）
-
-宿主以子进程启动 `taskrail-agent mcp`，完全复用 CLI 的环境变量注入或工作区绑定配置。启动时先完成 Agent `profile` 校验，再通过标准输入输出提供 MCP 工具服务（服务名 `taskrail`）。
-
-- 工具名称统一为 `taskrail_<action>`，参数模式为严格具名 JSON 对象（`additionalProperties: false`）。
-- 调用成功时返回 `structuredContent.data`（原始 RPC 数据或 `null`）；参数校验或业务失败时返回 `structuredContent.error`（`{code, message}`）并置 `isError: true`。
-
-宿主配置示意（敏感值须由宿主环境变量或密钥引用注入，切勿直接写入明文令牌）：
-
-```json
-{
-  "mcpServers": {
-    "taskrail": {
-      "command": "taskrail-agent",
-      "args": ["mcp"],
-      "env": {
-        "TASKRAIL_AGENT_URL": "http://127.0.0.1:<PORT>",
-        "TASKRAIL_AGENT_TOKEN": "${TASKRAIL_AGENT_TOKEN}"
-      }
-    }
-  }
-}
-```
-
-使用本机工作区绑定启动时，可改在 `args` 中传 `["--workspace", "<WORKSPACE_DIR>", "--url", "http://127.0.0.1:<PORT>", "mcp"]`，无需配置 `TASKRAIL_AGENT_TOKEN`。
-
-### 3. Streamable HTTP MCP（`<URL>/mcp`）
-
-桌面内嵌服务与 `taskrail-server` 均在共用监听器上挂载精确路径 `/mcp`，与 `/api/v1/rpc` 共享相同的 TLS 配置、连接数上限（32 并发连接、30 秒单连接超时、HTTP/1.1 短连接）、工作并发限额（8 并发任务，满载返回 `503 TOPIC_LOCKED`）以及业务分派入口。
-
-- **无状态模式**：服务端不发放也不接受 `Mcp-Session-Id`，直接返回 JSON 响应且附带 `Cache-Control: no-store`。
-- **请求头要求**：
-  - `Authorization: Bearer <AGENT_TOKEN>`（每次请求必带且仅允许单条；缺失、格式非法或已轮换/撤销返回 `401 UNAUTHORIZED` 与 `WWW-Authenticate: Bearer`；人类用户令牌返回 `403 FORBIDDEN`）。
-  - `Content-Type: application/json`
-  - `Accept: application/json, text/event-stream`
-  - `MCP-Protocol-Version`：按 `initialize` 协商结果传递（例如 `2025-11-25`）。
-- **来源与证书校验**：服务端按监听器公布地址校验 `Host` 与 `Origin` 请求头，拒绝重复 `Host`/`Origin` 或非预期 `Origin`（返回 `403 FORBIDDEN`）。局域网 HTTPS 客户端须信任服务公布的配对证书。
-- **双重校验**：HTTP 接入层先校验会话确属 Agent，移除 `Authorization` 头后转交 MCP 处理，最终在阻塞线程中通过统一 `Rpc::parse` 与业务事务再次核验会话与委托权限。
-- **工具名与返回形状**：与 STDIO MCP 完全一致，均为 `taskrail_<action>` 与 `structuredContent.data` / `structuredContent.error`（`isError: true`）。
-
 ## 14 项 Agent 操作与调用契约
 
-CLI 子命令与 MCP 工具（前缀 `taskrail_`）覆盖以下 14 项操作：
+STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP 工具前缀 `taskrail_`）；STDIO `--binding <UUID>` 模式配对前同时列出本地 `taskrail_pair`，业务调用返回 `PAIRING_REQUIRED`，配对后重新列举仅保留以下 14 项：
 
 | CLI / RPC `action` | MCP 工具名 | 参数（`integer ≥ 0` / `string` / `string[]`） | 返回与权限说明 |
 | --- | --- | --- | --- |
@@ -192,7 +214,8 @@ CLI 子命令与 MCP 工具（前缀 `taskrail_`）覆盖以下 14 项操作：
 
 | 错误码 | 含义与处理建议 |
 | --- | --- |
-| `AGENT_CONFIG_ERROR` | URL 格式非法、缺少 `--url`/`--workspace`、未绑定工作区、混用环境变量与工作区参数，或配置目录位于 Git 工作树内 |
+| `AGENT_CONFIG_ERROR` | URL 格式非法、缺少 `--url`/`--workspace`、未绑定工作区、`--binding` 模式显式同时传入 `--url` 或 `--workspace`、混用环境变量与工作区参数，或配置目录位于 Git 工作树内 |
+| `PAIRING_REQUIRED` | STDIO `--binding` 模式尚未完成配对，或本机绑定丢失/损坏；先调用 `taskrail_pair`，必要时撤销旧绑定后重新复制接入指引 |
 | `AGENT_IDENTITY_MISMATCH` | 服务返回的 Agent ID 与当前工作区绑定的 Agent 不一致 |
 | `CONNECTION_FAILED` | 网络不可达，或局域网 HTTPS 固定证书与服务端不匹配 |
 | `UNEXPECTED_REDIRECT` | 服务端返回 HTTP 重定向（客户端拒绝跟随） |
@@ -206,9 +229,10 @@ CLI 子命令与 MCP 工具（前缀 `taskrail_`）覆盖以下 14 项操作：
 
 ## 自动化验证入口
 
-CLI、STDIO MCP 与 Streamable HTTP MCP 的端到端测试位于 [src-tauri/tests/agent_entrypoints.rs](../src-tauri/tests/agent_entrypoints.rs)，包含四项用例：
+CLI、STDIO MCP 与 Streamable HTTP MCP 的端到端测试位于 [src-tauri/tests/agent_entrypoints.rs](../src-tauri/tests/agent_entrypoints.rs)，包含五项用例：
 
 - `merged_service_preserves_assignment_scope_at_all_entrypoints`：直接使用 `CARGO_BIN_EXE_taskrail-server` 与 `CARGO_BIN_EXE_taskrail-agent` 启动真实独立服务与临时 SQLite 数据库，无需额外环境变量也无需 `--ignored`，覆盖委托、收件箱确认、接取锁定、拒绝越权 `read_topic`、真实身份提及、强制 `assignmentId`/`fence` 评论隔离、`resume` 递增执行代、拒绝旧租约心跳以及 HTTP MCP 验收角色校验。
 - `cli_and_stdio_share_operations_and_bindings_are_scoped`：验证多工作区与多服务绑定隔离、CLI 与 STDIO MCP 共享操作表与返回一致性、参数校验、令牌脱敏及会话撤销生效。
+- `stdio_pairing_is_private_to_each_binding`：验证独立 `--binding <UUID>` STDIO 配对按绑定隔离、配对前工具列举与 `PAIRING_REQUIRED` 拦截、配对后重新列举工具，以及绑定凭证隔离与撤销生效。
 - `http_mcp_revalidates_the_bearer_for_every_request`：验证 `/mcp` 无状态响应、拒绝无令牌/非 Agent 令牌/非法 `Origin`、按请求校验 Bearer 与令牌轮换立即失效。
 - `cli_refuses_redirects_and_validates_the_lan_certificate_before_sending_the_token`：验证局域网 HTTPS 精确证书固定在发送令牌前拦截不匹配证书，以及拒绝 HTTP 重定向。
