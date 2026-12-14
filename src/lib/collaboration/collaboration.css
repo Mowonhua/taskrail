@@ -565,6 +565,8 @@
 .tr-settings-form .tr-collab-tabs { align-self: stretch; background: var(--field-background, var(--surface)); }
 .tr-settings-form .tr-collab-tab { flex: 1; min-height: 34px; }
 .tr-settings-form .tr-collab-note { overflow-wrap: anywhere; }
+.tr-auth-certificate summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.tr-auth-certificate input { width: 100%; margin-top: 8px; }
 .tr-service-panel .tr-settings-form .tr-collab-error { margin: 0; }
 .tr-settings-form .tr-scan { margin-right: auto; }
 .tr-settings-form .tr-collab-actions > .tr-collab-btn { min-height: 38px; }
@@ -597,7 +599,6 @@
 .tr-connections .tr-collab-row { padding: 12px; border: 0; border-radius: var(--nav-radius, 6px); }
 .tr-connections .tr-collab-row:not(.tr-collab-row-active) { background: var(--canvas); }
 .tr-connections .tr-collab-row-active { box-shadow: var(--nav-active-shadow, none); }
-.tr-connections .tr-collab-row-active .tr-collab-avatar,
 .tr-agent-choice[aria-pressed=true] .tr-collab-avatar { background: var(--surface); }
 .tr-current-service { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: 12px; }
 .tr-service-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex-basis: 100%; }
@@ -613,6 +614,16 @@
 .tr-service-setting + .tr-collab-details { border-top: 1px solid var(--divider-color, var(--line)); }
 .tr-service-setting .tr-collab-row-text span, .tr-connections .tr-collab-row-text span { font-size: 12px; }
 .tr-service-panel .tr-collab-qr-block { margin-bottom: 12px; }
+.tr-current-account { padding: 2px 4px 18px; border-bottom: 0; }
+.tr-current-account .tr-collab-row-main { gap: 14px; }
+.tr-current-account .tr-collab-avatar { width: 48px; height: 48px; font-size: 19px; }
+.tr-current-account .tr-collab-row-text strong { font-size: 16px; }
+:is(.tr-current-account, .tr-account-list) .tr-collab-row-text span { font-size: 12px; }
+.tr-account-list { border-top: 1px solid var(--divider-color, var(--line)); }
+.tr-account-list .tr-collab-row { padding: 12px 6px; }
+.tr-account-list .tr-collab-row:last-child { border-bottom: 0; }
+.tr-service-panel .tr-current-account + .tr-collab-details { border-top: 1px solid var(--divider-color, var(--line)); }
+.tr-sign-out { align-self: flex-start; margin-top: 14px; }
 
 .tr-agent-panel > .theme-select-inline { margin-bottom: 12px; }
 .tr-agent-empty { display: grid; justify-items: center; gap: 10px; padding: 44px 0; color: var(--muted); }

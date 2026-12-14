@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 文件职责：呈现阅读与外观设置，组织常用字段及按需展开的主题操作。
+   * 文件职责：组织设置导航、外观和编辑器选项，按平台接入账户、服务、Agent 和系统设置。
    * 定义范围：偏好绑定、设置分组与文件操作回调；不访问持久化或原生窗口。
    */
   import { untrack, type Snippet } from 'svelte';
@@ -34,10 +34,10 @@
     onImport: (event: Event) => Promise<void>;
     onExport: () => Promise<void>;
     onRemove: () => void;
-    startPage: 'appearance' | 'services' | 'updates';
+    startPage: 'appearance' | 'account' | 'services' | 'updates';
     showServices: boolean;
     showAgents: boolean;
-    servicePanel?: Snippet;
+    servicePanel?: Snippet<['account' | 'services']>;
     agentPanel?: Snippet;
     updatePanel?: Snippet;
     themeError?: string;
@@ -58,10 +58,13 @@
   ] as const);
   const pages = $derived([
     { id: 'appearance', label: $t('外观'), compact: $locale === 'en' ? 'Look' : $t('外观'), icon: 'lucide:palette' },
-    { id: 'reading', label: $t('阅读与编辑'), compact: $t('阅读'), icon: 'lucide:book-open' },
-    ...(showServices ? [{ id: 'services', label: $t('服务与连接'), compact: $t('服务'), icon: 'lucide:cloud' }] : []),
-    ...(showAgents ? [{ id: 'agents', label: $t('Agent 管理'), compact: 'Agent', icon: 'lucide:bot' }] : []),
-    { id: 'updates', label: backups ? $t('备份与更新') : $t('应用更新'), compact: backups ? $t('备份更新') : $t('更新'), icon: 'lucide:refresh-cw' },
+    { id: 'reading', label: $t('编辑器'), icon: 'lucide:book-open' },
+    ...(showServices ? [
+      { id: 'account', label: $t('账户'), icon: 'lucide:user-round' },
+      { id: 'services', label: $t('服务'), icon: 'lucide:cloud' },
+    ] : []),
+    ...(showAgents ? [{ id: 'agents', label: 'Agent', icon: 'lucide:bot' }] : []),
+    { id: 'updates', label: $t('系统'), icon: 'lucide:settings-2' },
   ]);
   let selected = $state<string>(untrack(() => startPage));
   const page = $derived(pages.find(item => item.id === selected) ?? pages[0]);
@@ -177,7 +180,7 @@
           onclick={() => selected = item.id} onkeydown={event => navigate(event, index)}>
           <ProjectIcon icon={item.icon} />
           <span class="settings-full-label">{item.label}</span>
-          <span class="settings-short-label">{item.compact}</span>
+          <span class="settings-short-label">{item.compact ?? item.label}</span>
         </button>
       {/each}
     </nav>
@@ -289,8 +292,8 @@
             options={[{ value: 'compact', label: $t('紧凑') }, { value: 'medium', label: $t('适中') }, { value: 'spacious', label: $t('宽松') }]} />
           <div class="settings-row"><label for="settings-heading-add">{$t('标题后新增任务按钮')}</label><div class="settings-switch-control"><span class="settings-switch-status" aria-hidden="true">{preferences.headingAdd ? $t('开启') : $t('关闭')}</span><label class="settings-switch"><input id="settings-heading-add" type="checkbox" role="switch" bind:checked={preferences.headingAdd}/><span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span></label></div></div>
         </section>
-      {:else if page.id === 'services'}
-        {@render servicePanel?.()}
+      {:else if page.id === 'account' || page.id === 'services'}
+        {@render servicePanel?.(page.id)}
       {:else if page.id === 'agents'}
         {@render agentPanel?.()}
       {:else if page.id === 'updates'}

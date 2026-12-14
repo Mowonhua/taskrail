@@ -489,10 +489,11 @@ describe('弹窗外部关闭', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
-  it.each(['导入文档', '重命名主题', '删除主题', '查看归档主题', '阅读与外观', '检查更新', '快捷键'])('%s 内部按下保留，遮罩上按下关闭', async label => {
+  it.each(['导入文档', '重命名主题', '删除主题', '查看归档主题', '设置', '检查更新', '快捷键'])('%s 内部按下保留，遮罩上按下关闭', async label => {
     await start(['# 清单\n']);
     button('更多操作').click(); await tick();
-    button(label).click(); await tick();
+    const menuItems = document.querySelectorAll<HTMLButtonElement>('.dropdown [role="menuitem"]');
+    [...menuItems].find(item => item.textContent?.trim() === label)!.click(); await tick();
     const modal = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(modal).not.toBeNull();
     pointerDown(modal); await tick();
@@ -505,7 +506,7 @@ describe('弹窗外部关闭', () => {
   it('弹窗内按下拖动选择、移出窗口松开时，弹窗外合成的 click 不关闭弹窗', async () => {
     await start(['# 清单\n']);
     button('更多操作').click(); await tick();
-    button('阅读与外观').click(); await tick();
+    button('设置').click(); await tick();
     const modal = document.querySelector<HTMLElement>('[role="dialog"]')!;
     // 按下发生在弹窗内部，即拖动选择文本的起点。
     pointerDown(modal); await tick();
@@ -903,8 +904,8 @@ describe('正文段首缩进', () => {
     const appearance = button('外观');
     appearance.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await tick();
-    expect(document.activeElement).toBe(button('阅读与编辑'));
-    expect(button('阅读与编辑').getAttribute('aria-current')).toBe('page');
+    expect(document.activeElement).toBe(button('编辑器'));
+    expect(button('编辑器').getAttribute('aria-current')).toBe('page');
     const slider = document.querySelector<HTMLInputElement>('#settings-paragraph-indent')!;
     expect(slider.value).toBe('2');
     slider.value = '0'; slider.dispatchEvent(new Event('input', { bubbles: true })); await tick();
@@ -943,7 +944,7 @@ describe('App 更多操作菜单', () => {
     button('收起画布').click(); await vi.waitFor(() => expect(document.querySelector('.canvas-page')).toBeNull());
     const original = (await topicStore.read(firstTopic.id)).text;
     button('设置').click(); await tick();
-    button('阅读与编辑').click(); await tick();
+    button('编辑器').click(); await tick();
     expect(themeControl('画布预览').value).toBe('compact');
     for (const value of ['medium', 'spacious', 'compact', 'spacious']) {
       await chooseThemeSetting('画布预览', value);
@@ -2683,8 +2684,8 @@ describe('主界面多服务接线', () => {
 
   async function connect() {
     button('设置').click(); await tick();
-    button('服务与连接').click(); await tick();
-    button('连接远端服务').click(); await tick();
+    button('服务').click(); await tick();
+    button('配对设备').click(); await tick();
     const pair = document.querySelector<HTMLTextAreaElement>('.tr-collab-section textarea')!;
     pair.value = JSON.stringify({ url, code: 'once' });
     pair.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2698,12 +2699,32 @@ describe('主界面多服务接线', () => {
 
   async function disconnect() {
     button('设置').click(); await tick();
-    button('服务与连接').click(); await tick();
+    button('服务').click(); await tick();
     document.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click(); await tick();
     button('断开').click();
     await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(1));
     button('关闭对话框').click(); await tick();
   }
+
+  it('头像直达账户，登录和配对分别在账户与服务页', async () => {
+    await connect();
+    button('个人资料').click(); await tick();
+    const labels = [...document.querySelectorAll('.settings-nav button')].map(item => item.getAttribute('aria-label'));
+    expect(labels).toEqual(['外观', '编辑器', '账户', '服务', 'Agent', '系统']);
+    expect(button('账户').getAttribute('aria-current')).toBe('page');
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
+    button('切换').click(); await tick();
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain(profile.name);
+    button('添加账户').click(); await tick();
+    expect(document.querySelector('.settings-content input[type=password]')).not.toBeNull();
+    expect(document.querySelector('.settings-content')?.textContent).not.toContain('配对设备');
+    button('服务').click(); await tick();
+    expect(document.querySelector('.settings-content input[type=password]')).toBeNull();
+    expect(document.querySelector('.settings-content')?.textContent).not.toContain('退出登录');
+    expect(button('配对设备')).toBeDefined();
+    button('账户').click(); await tick();
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain(profile.name);
+  });
 
   it.each(['viewer', 'commenter'])('%s 同 UUID 可搜索和阅读，正文、源码、快捷键与聚合均不可写', async nextRole => {
     role = nextRole;
@@ -2931,7 +2952,7 @@ it('原生设置取消恢复不触发写入，备份等待正文与配置保存�
   await start(['原文']);
   await paste('本地编辑');
   button('设置').click(); await tick();
-  button('备份与更新').click(); await tick();
+  button('系统').click(); await tick();
   document.querySelector<HTMLElement>('.settings-backups summary')!.click();
   await vi.waitFor(() => expect(button(/^恢复 .* 的备份/)).toBeDefined());
   button(/^恢复 .* 的备份/).click(); await tick();

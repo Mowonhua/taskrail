@@ -381,10 +381,11 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
   .settings-panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-sidebar { padding: 0; background: transparent; border-right: 0; border-bottom: 1px solid var(--divider-color, var(--line)); }
   .settings-sidebar h2 { margin: 0; padding: 12px 20px; }
-  .settings-nav { flex-direction: row; padding: 2px 10px 10px; gap: 3px; }
+  .settings-nav { flex-direction: row; padding: 2px 8px 10px; gap: 2px; overflow-x: auto; }
   .settings-nav button {
-    flex: 1;
-    min-width: 0;
+    flex: 1 0 auto;
+    width: auto;
+    min-width: 44px;
     flex-direction: column;
     padding: 8px 0;
     font-size: 12px;

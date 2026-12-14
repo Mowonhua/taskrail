@@ -1,6 +1,7 @@
 import { mockIPC } from '@tauri-apps/api/mocks';
 import { mount } from 'svelte';
 import ServicePanel from '../src/lib/collaboration/ServicePanel.svelte';
+import { createRemoteConnection } from '../src/lib/collaboration/connections';
 import '../src/app.css';
 import { applyTheme, builtInThemes } from '../src/lib/themes';
 
@@ -28,6 +29,12 @@ mount(ServicePanel, {
   target: document.getElementById('app')!,
   props: {
     desktop: !mobile,
+    connections: mobile ? ['studio', 'team', 'notes'].map(name =>
+      createRemoteConnection({ url: `https://${name}.test`, token: 'preview' }, {
+        profile: { id: name, name, avatar: null, kind: 'user' },
+        session: { id: name, token: 'preview', purpose: 'session', expires: 1900000000 },
+      })
+    ) : [],
     localProfile: { id: 'local', name: '本机用户', avatar: null, kind: 'user' },
   },
 });

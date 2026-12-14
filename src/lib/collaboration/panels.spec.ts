@@ -113,13 +113,13 @@ describe('服务与连接', () => {
       desktop: false, localProfile: local, onSignedIn, onLogout, onDisconnect, onSelectConnection,
     } });
     flushSync();
-    click('连接远端服务');
+    click('配对设备');
     click('扫描二维码');
     await displayed('one.test');
     expect(invoke).toHaveBeenCalledWith('plugin:taskrail-mobile|prepare');
     expect(onSignedIn.mock.calls[0][0].connection.remote).toEqual(remote);
-    expect(button('连接远端服务').getAttribute('aria-expanded')).toBe('false');
-    click('连接远端服务');
+    expect(button('配对设备').getAttribute('aria-expanded')).toBe('false');
+    click('配对设备');
     fill('textarea', JSON.stringify({ url: other.url, code: 'second' }));
     replies.pair = { profile: owner, session: { ...session, token: other.token } };
     click('连接');
@@ -132,9 +132,17 @@ describe('服务与连接', () => {
     flushSync();
     click('断开');
     expect(onDisconnect.mock.calls[0][0].remote).toEqual(remote);
-    target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click();
+    expect(target.textContent).not.toContain('退出登录');
+    await unmount(component);
+    const remaining = onSignedIn.mock.calls[1][0].connection;
+    component = mount(ServicePanel, { target, props: {
+      page: 'account', localProfile: local, connections: [remaining], onLogout,
+    } });
     flushSync();
-    click('注销');
+    expect(target.textContent).not.toContain('配对设备');
+    click('切换');
+    expect(target.querySelector('.tr-current-account')?.textContent).toContain('two.test');
+    click('退出登录');
     await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
     expect(requests).toEqual([
       { action: 'pair', params: { code: 'once' }, remote: { url: pair.url, certificate: pair.certificate } },
@@ -150,8 +158,9 @@ describe('服务与连接', () => {
     replies.update_profile = updated;
     replies.credentials = [];
     replies.invite = invitation;
-    component = mount(ServicePanel, { target, props: { desktop: false, localProfile: local, onProfileUpdated } });
+    component = mount(ServicePanel, { target, props: { page: 'account', desktop: false, localProfile: local, onProfileUpdated } });
     flushSync();
+    click('编辑资料');
     fill('input[maxlength="64"]', updated.name);
     fill('input[aria-label="头像"]', '茶');
     click('使用此图标');
@@ -159,6 +168,8 @@ describe('服务与连接', () => {
     await displayed('资料已更新');
     expect(onProfileUpdated).toHaveBeenCalledWith({ remote: null, connectionId: 'local', profile: updated });
     expect(requests[0]).toEqual({ action: 'update_profile', params: { name: updated.name, avatar: updated.avatar }, remote: null });
+    button('签发邀请码').closest('details')!.querySelector('summary')!.click();
+    await vi.waitFor(() => expect(requests.at(-1)?.action).toBe('credentials'));
     replies.credentials = [invitation];
     click('签发邀请码');
     await displayed('invite-only');
@@ -172,12 +183,12 @@ describe('服务与连接', () => {
     const onLogout = vi.fn();
     replies.register = { profile: owner, session };
     replies.credentials = [session];
-    component = mount(ServicePanel, { target, props: { localProfile: local, desktop: false, onLogout } });
+    component = mount(ServicePanel, { target, props: { page: 'account', localProfile: local, desktop: false, onLogout } });
     flushSync();
-    click('连接远端服务');
-    button('配对设备').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    click('添加账户');
+    button('登录账号').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     expect(document.activeElement).toBe(button('受邀注册'));
-    expect(button('配对设备').getAttribute('aria-selected')).toBe('true');
+    expect(button('登录账号').getAttribute('aria-selected')).toBe('true');
     click('受邀注册');
     const invite = 'input[placeholder*="邀请码"]';
     fill('input[type=url]', other.url);

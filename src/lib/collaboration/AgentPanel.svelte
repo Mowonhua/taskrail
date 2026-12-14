@@ -312,7 +312,7 @@
 
 <div class="tr-collab-panel tr-agent-panel" role="region" aria-labelledby="tr-agent-heading">
   <header class="tr-collab-heading tr-settings-heading">
-    <h2 id="tr-agent-heading">{$t('Agent 管理')}</h2>
+    <h2 id="tr-agent-heading">Agent</h2>
     {#if native}
       <button type="button" class="tr-collab-btn tr-collab-btn-text tr-add-button" disabled={working}
         aria-expanded={creating} onclick={toggleCreate}>

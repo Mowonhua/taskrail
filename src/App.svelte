@@ -2764,7 +2764,7 @@
         <button role="menuitem" onclick={() => void openBlankDraft()}>{$t("新建主题")}</button>
         <button role="menuitem" onclick={() => openDialog('import')}>{$t("导入文档")}</button>
         <button role="menuitem" onclick={() => openDialog('archived-topics')}>{$t("查看归档主题")}</button>
-        <button role="menuitem" onclick={() => openDialog('settings')}>{$t("阅读与外观")}</button>
+        <button role="menuitem" onclick={() => openDialog('settings')}>{$t("设置")}</button>
         <button role="menuitem" onclick={() => openDialog('updates')}>{$t("检查更新")}</button>
         {#if !mobile}<button role="menuitem" onclick={() => openDialog('help')}>{$t("快捷键")}</button>{/if}
       </div>{/if}
@@ -3066,22 +3066,22 @@
           <button class="primary" disabled={topicActionBusy || !destination} onclick={migrateTopic}>{$t('迁移主题')}</button>
         </div>
       {:else if settingsDialog}
-        <SettingsPanel startPage={dialog === 'profile' ? 'services' : dialog === 'updates' ? 'updates' : 'appearance'}
+        <SettingsPanel startPage={dialog === 'profile' ? 'account' : dialog === 'updates' ? 'updates' : 'appearance'}
           showServices={native && vaultLoaded} showAgents={native && !!selectedConnection}
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
           backups={backupController} {backupBusy} themeError={dialogError}>
-          {#snippet servicePanel()}
-            <ServicePanel {desktop} {connections} {localProfile} bind:activeConnectionId={selectedService}
-              profileOpen={dialog === 'profile'} {beforeLeave} onRefresh={refreshService}
+          {#snippet servicePanel(page: 'account' | 'services')}
+            <ServicePanel {page} {desktop} {connections} {localProfile} bind:activeConnectionId={selectedService}
+              {beforeLeave} onRefresh={refreshService}
               onConnectionsChange={changeConnections}
               onSignedIn={({ connection }) => void refreshService(connection).catch(error => notify(errorMessage(error)))}
               onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
           {/snippet}
           {#snippet agentPanel()}
             {#snippet servicePicker()}
-              <ThemeSelect inline id="agent-service" label={$t('服务与连接')} bind:value={selectedService}
+              <ThemeSelect inline id="agent-service" label={$t('服务')} bind:value={selectedService}
                 options={services.map(item => ({ value: item.id, label: serviceLabel(item) }))} />
             {/snippet}
             {#if selectedConnection}

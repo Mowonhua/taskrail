@@ -25,7 +25,7 @@
 
 ### 创建、轮换与撤销会话
 
-1. 使用目标服务上的用户会话，在桌面端“Agent 管理”面板或经 RPC 调用 `create_agent {name, avatar?}` 创建 Agent。
+1. 使用目标服务上的用户会话，在桌面端“设置 → Agent”页面或经 RPC 调用 `create_agent {name, avatar?}` 创建 Agent。
 2. 响应返回 `{profile, session: {token, id, purpose, expires}}`。会话令牌为 64 位十六进制字符串，有效期 30 天，服务端仅存储哈希，明文仅展示一次。
 3. 需要更换凭证时，管理者调用 `rotate_agent_session {agent}` 签发新令牌并立即使旧会话失效，随后更新对应宿主配置。
 4. 需要立即停用接入时，管理者调用 `revoke_agent_session {agent}` 撤销服务端全部活跃会话。

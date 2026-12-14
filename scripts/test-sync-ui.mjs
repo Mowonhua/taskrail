@@ -11,16 +11,16 @@ try {
     const viewport = mobile ? { width: 390, height: 640 } : { width: 1200, height: 850 };
     const page = await browser.newPage({ viewport, isMobile: mobile, hasTouch: mobile, locale: 'zh-CN' });
     page.on('pageerror', error => failures.push(error.message));
-    const dialog = page.getByRole('dialog', { name: '服务与连接' });
+    const dialog = page.getByRole('dialog', { name: '服务' });
     for (const theme of ['paper', 'mono', 'neumorphic', 'liquid-glass', 'frosted-glass']) {
       for (const mode of ['light', 'dark']) {
         const url = new URL('/tests/sync-preview.html', process.env.TASKRAIL_URL ?? 'http://127.0.0.1:1420');
         url.search = new URLSearchParams({ theme, mode });
         if (mobile) url.searchParams.set('mobile', '');
         await page.goto(url.href);
-        await dialog.getByText('连接远端服务', { exact: true }).click();
+        await dialog.getByText('配对设备', { exact: true }).click();
         if (mobile) {
-          await dialog.getByText('个人资料', { exact: true }).click();
+          assert.equal(await dialog.getByText('编辑资料', { exact: true }).count(), 0);
           await dialog.getByRole('button', { name: '扫描二维码' }).click();
           assert.equal(await dialog.getByRole('alert').innerText(), '局域网权限已拒绝，请在系统设置中允许后重试');
           assert(await dialog.evaluate(node => {
