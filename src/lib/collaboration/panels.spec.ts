@@ -281,6 +281,9 @@ describe('Agent 管理', () => {
     click('吊销登录凭证');
     await displayed('已吊销');
     expect(target.textContent).not.toContain('rotated');
+    const permissions = button('添加成员').closest('details')!;
+    expect(permissions.open).toBe(false);
+    permissions.querySelector('summary')!.click();
     click('添加成员');
     fill('input[placeholder="输入用户姓名"]', guest.name);
     const [use, manage] = target.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
@@ -289,6 +292,7 @@ describe('Agent 管理', () => {
     replies.agent_grants = [{ profile: guest, rights: { canManage: true, canUse: false } }];
     click('授予权限');
     await displayed('小林');
+    expect(permissions.open).toBe(true);
     expect(button('添加成员').getAttribute('aria-expanded')).toBe('false');
     expect(requests).toContainEqual({ action: 'set_agent_rights', remote, params: {
       agent: 'a', user: 'v', rights: { canManage: true, canUse: false },
@@ -300,6 +304,7 @@ describe('Agent 管理', () => {
     replies.agent_grants = [manager, { profile: guest, rights: { canManage: false, canUse: true } }];
     component = mount(AgentPanel, { target, props: { remote } });
     await displayed(guest.name);
+    button('添加成员').closest('details')!.querySelector('summary')!.click();
     const lastRight = target.querySelector<HTMLInputElement>('[aria-label="小林 使用权"]')!;
     expect(target.querySelector<HTMLInputElement>('[aria-label="小满 管理权"]')!.disabled).toBe(true);
     expect(button('移除').disabled).toBe(true);

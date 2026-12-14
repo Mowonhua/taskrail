@@ -531,15 +531,20 @@
 
 .tr-settings-heading {
   flex-wrap: wrap;
-  min-height: 38px;
-  gap: 10px;
+  justify-content: flex-start;
+  min-height: 32px;
+  gap: 0 12px;
   margin-bottom: 18px;
-  padding-inline-end: 34px;
 }
 
-.tr-settings-heading .tr-collab-row-text { flex: 1 1 auto; }
-.tr-settings-heading .tr-collab-row-text span { font-size: 12px; }
-.tr-settings-heading .tr-collab-row-text h2,
+.tr-agent-context {
+  flex-basis: 100%;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.tr-settings-heading h2,
 .tr-settings-heading h3.tr-collab-section-title {
   margin: 0;
   color: var(--ink);
@@ -548,16 +553,13 @@
   letter-spacing: normal;
 }
 
-:is(.tr-settings-heading, .tr-grants-heading) .tr-add-button {
-  padding: 6px 10px;
-  color: var(--accent);
-  border-color: transparent;
-  background: var(--accent-soft);
+.tr-collab-btn.tr-add-button {
+  gap: 4px;
   font-weight: 550;
 }
 
 .tr-add-button .project-icon, .tr-current-service .project-icon { color: inherit; }
-.tr-add-button[aria-expanded=true] { background: var(--hover); }
+.tr-add-button[aria-expanded=true] { background: var(--accent-soft); }
 .tr-settings-form {
   padding: 14px 16px;
   margin: 0 0 16px;
@@ -585,6 +587,8 @@
   padding: 10px 6px;
 }
 :is(.tr-service-panel, .tr-agent-panel) .tr-collab-details > summary::after {
+  width: 20px;
+  text-align: center;
   margin-left: auto;
   font-size: 20px;
   line-height: 1;
@@ -645,15 +649,7 @@
 }
 .tr-agent-choice .tr-collab-row-text span { font-size: 12px; }
 .tr-collab-agent-detail { min-width: 0; border-top: 1px solid var(--divider-color, var(--line)); }
-.tr-grants-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-inline: 6px 0;
-  font-size: 13px;
-  font-weight: 500;
-}
-.tr-grants-heading .tr-add-button { margin-inline-start: auto; }
+.tr-agent-grants .tr-add-button { align-self: flex-start; }
 .tr-agent-grants .tr-collab-inline-form { gap: 14px; }
 .tr-agent-grants .tr-collab-check { min-height: 44px; justify-content: center; }
 .tr-grant-table {
@@ -697,19 +693,15 @@
   }
 }
 
-@media (max-width: 680px) {
-  .tr-settings-heading { padding-inline-end: 0; }
-}
-
 @container (max-width: 460px) {
-  .tr-settings-heading { gap: 8px; }
-  .tr-settings-heading .tr-add-button { padding-inline: 8px; }
+  .tr-settings-heading { column-gap: 8px; }
   .tr-settings-form { padding: 12px; }
   .tr-settings-form .tr-collab-tab { padding-inline: 5px; }
   .tr-agent-grants .tr-collab-inline-form .tr-collab-field { flex-basis: 100%; }
   .tr-agent-grants .tr-collab-inline-form { gap: 8px; justify-content: space-between; }
   .tr-grant-table .tr-collab-row-main { gap: 6px; }
   .tr-collab-row-main .tr-collab-row-text strong { white-space: normal; overflow-wrap: anywhere; }
+  .tr-service-setting .tr-collab-row-text { flex-basis: 88px; }
   .tr-service-setting .tr-collab-actions { margin-left: auto; }
   .tr-agent-list { grid-template-columns: minmax(0, 1fr); max-height: 200px; }
   .tr-agent-choice { padding: 8px 10px; }

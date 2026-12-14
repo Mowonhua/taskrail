@@ -490,7 +490,7 @@
   <header class="tr-collab-heading tr-settings-heading">
     <h3 id="tr-collab-service-heading" class="tr-collab-section-title">{$t('服务与连接')}</h3>
     {#if native}
-      <button type="button" class="tr-collab-btn tr-add-button" aria-expanded={connecting}
+      <button type="button" class="tr-collab-btn tr-collab-btn-text tr-add-button" aria-expanded={connecting}
         disabled={working} onclick={() => connecting = !connecting}>
         <ProjectIcon icon={connecting ? 'lucide:minus' : 'lucide:plus'} />{$t('连接远端服务')}
       </button>

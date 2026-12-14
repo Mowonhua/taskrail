@@ -281,6 +281,7 @@
     grantCanManage = false;
     await tick();
     grantInput?.focus();
+    grantInput?.form?.scrollIntoView?.({ block: 'nearest' });
   }
 
   function handleAddGrant(event: SubmitEvent): void {
@@ -313,14 +314,9 @@
 
 <div class="tr-collab-panel tr-agent-panel" role="region" aria-labelledby="tr-agent-heading">
   <header class="tr-collab-heading tr-settings-heading">
-    <div class="tr-collab-row-text">
-      <h2 id="tr-agent-heading">{$t('Agent 管理')}</h2>
-      {#if serviceLabel && !servicePicker}
-        <span>{$t('当前服务：{service}', { service: serviceLabel })}</span>
-      {/if}
-    </div>
+    <h2 id="tr-agent-heading">{$t('Agent 管理')}</h2>
     {#if native}
-      <button type="button" class="tr-collab-btn tr-add-button" disabled={working}
+      <button type="button" class="tr-collab-btn tr-collab-btn-text tr-add-button" disabled={working}
         aria-expanded={creating} onclick={toggleCreate}>
         <ProjectIcon icon={creating ? 'lucide:minus' : 'lucide:plus'} />{$t('新建 Agent')}
       </button>
@@ -329,6 +325,9 @@
       <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={onClose}>
         {$t('关闭面板')}
       </button>
+    {/if}
+    {#if serviceLabel && !servicePicker}
+      <span class="tr-agent-context">{$t('当前服务：{service}', { service: serviceLabel })}</span>
     {/if}
   </header>
 
@@ -462,45 +461,11 @@
                   </div>
                 </details>
 
-                <div class="tr-collab-details">
+                <details class="tr-collab-details" ontoggle={event => {
+                  if (!event.currentTarget.open) pendingRemoval = null;
+                }}>
+                  <summary><ProjectIcon icon="lucide:users" />{$t('成员授权')}</summary>
                   <div class="tr-collab-details-body tr-agent-grants">
-                    <div class="tr-grants-heading">
-                      <ProjectIcon icon="lucide:users" />{$t('成员授权')}
-                      <button type="button" class="tr-collab-btn tr-add-button" disabled={working || grantsLoading}
-                        aria-expanded={addingMember} onclick={toggleAddMember}>
-                        <ProjectIcon icon={addingMember ? 'lucide:minus' : 'lucide:plus'} />
-                        {addingMember ? $t('取消') : $t('添加成员')}
-                      </button>
-                    </div>
-
-                    {#if addingMember}
-                      <form class="tr-collab-inline-form" onsubmit={handleAddGrant}>
-                        <label class="tr-collab-field">
-                          <input
-                            type="text"
-                            aria-label={$t('分配给同服务用户')}
-                            bind:this={grantInput}
-                            bind:value={grantUserName}
-                            placeholder={$t('输入用户姓名')}
-                            disabled={working}
-                          />
-                        </label>
-                        <div class="tr-collab-checks">
-                          <label class="tr-collab-check">
-                            <input type="checkbox" bind:checked={grantCanUse} disabled={working} />
-                            {$t('使用权')}
-                          </label>
-                          <label class="tr-collab-check">
-                            <input type="checkbox" bind:checked={grantCanManage} disabled={working} />
-                            {$t('管理权')}
-                          </label>
-                        </div>
-                        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserName.trim()}>
-                          {$t('授予权限')}
-                        </button>
-                      </form>
-                    {/if}
-
                     {#if grantsLoading && grants.length === 0}
                       <p class="tr-collab-note" role="status">{$t('正在加载…')}</p>
                     {:else if grants.length === 0}
@@ -569,8 +534,41 @@
                         </tbody>
                       </table>
                     {/if}
+
+                    <button type="button" class="tr-collab-btn tr-collab-btn-text tr-add-button" disabled={working || grantsLoading}
+                      aria-expanded={addingMember} onclick={toggleAddMember}>
+                      <ProjectIcon icon={addingMember ? 'lucide:minus' : 'lucide:plus'} />
+                      {addingMember ? $t('取消') : $t('添加成员')}
+                    </button>
+                    {#if addingMember}
+                      <form class="tr-collab-inline-form" onsubmit={handleAddGrant}>
+                        <label class="tr-collab-field">
+                          <input
+                            type="text"
+                            aria-label={$t('分配给同服务用户')}
+                            bind:this={grantInput}
+                            bind:value={grantUserName}
+                            placeholder={$t('输入用户姓名')}
+                            disabled={working}
+                          />
+                        </label>
+                        <div class="tr-collab-checks">
+                          <label class="tr-collab-check">
+                            <input type="checkbox" bind:checked={grantCanUse} disabled={working} />
+                            {$t('使用权')}
+                          </label>
+                          <label class="tr-collab-check">
+                            <input type="checkbox" bind:checked={grantCanManage} disabled={working} />
+                            {$t('管理权')}
+                          </label>
+                        </div>
+                        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserName.trim()}>
+                          {$t('授予权限')}
+                        </button>
+                      </form>
+                    {/if}
                   </div>
-                </div>
+                </details>
               {/if}
             </div>
           {/key}
