@@ -148,8 +148,17 @@ describe('服务与连接', () => {
     expect(onLogout).not.toHaveBeenCalled();
     click('取消');
     expect(target.querySelector('dialog')).toBeNull();
+    const pressBackdrop = () => flushSync(() => {
+      target.querySelector('dialog[open]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    });
+    click('退出登录');
+    pressBackdrop();
+    expect(target.querySelector('dialog')).toBeNull();
+    expect(onLogout).not.toHaveBeenCalled();
     click('退出登录');
     click('确认退出');
+    pressBackdrop();
+    expect(button('确认退出').disabled).toBe(true);
     await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
     expect(requests).toEqual([
       { action: 'pair', params: { code: 'once' }, remote: { url: pair.url, certificate: pair.certificate } },

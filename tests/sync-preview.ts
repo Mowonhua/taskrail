@@ -28,6 +28,7 @@ mockIPC((command, args) => {
 mount(ServicePanel, {
   target: document.getElementById('app')!,
   props: {
+    page: params.has('account') ? 'account' : 'services',
     desktop: !mobile,
     connections: mobile ? ['studio', 'team', 'notes', 'mobile', 'work', 'home', 'lab'].map(name =>
       createRemoteConnection({ url: `https://${name}.test`, token: 'preview' }, {

@@ -51,12 +51,31 @@ try {
             assert.equal(await zoom.count(), 0);
             assert(await image.isVisible(), '关闭放大层后配对面板保持打开');
           }
-          await page.keyboard.press('Escape');
+          if (mode === 'light') await page.mouse.click(10, 10);
+          else await page.keyboard.press('Escape');
           await dialog.locator('dialog').waitFor({ state: 'detached' });
         }
         assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth && document.documentElement.scrollWidth <= innerWidth),
           `${theme}/${mode} 服务面板不得横向溢出`);
       }
+    }
+    if (mobile) {
+      await page.goto(new URL('/tests/sync-preview.html?theme=paper&mobile&account', page.url()).href);
+      await page.getByRole('button', { name: '编辑资料' }).tap();
+      const trigger = page.getByRole('button', { name: '更换头像' });
+      await trigger.tap();
+      const picker = page.getByRole('dialog', { name: '预设头像' });
+      await picker.getByRole('textbox').fill('茶');
+      await page.evaluate(() => {
+        document.addEventListener('click', event => {
+          if (!event.target.closest('dialog')) document.body.dataset.clickThrough = 'true';
+        }, { once: true });
+      });
+      await page.touchscreen.tap(8, 80);
+      await picker.waitFor({ state: 'detached' });
+      assert.equal(await page.locator('body').getAttribute('data-click-through'), null);
+      assert(await trigger.isVisible());
+      assert.equal(await trigger.textContent(), '本');
     }
     await page.close();
   }

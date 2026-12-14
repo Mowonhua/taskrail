@@ -4,6 +4,7 @@
    * 定义范围：仅原生环境挂载；不直接访问 Tauri 或持久化细节，通过控制器执行写入屏障与重载。
    */
   import { onMount, tick } from 'svelte';
+  import { dismissOnOutsidePress } from '../dialog';
   import { errorMessage } from '../errors';
   import { t } from '../i18n';
   import { formatBytes } from '../updater/format-bytes';
@@ -163,7 +164,8 @@
     </div>
 
     {#if pendingRestore}
-      <div class="settings-backup-confirm" role="alertdialog" aria-labelledby="backup-restore-title" aria-describedby="backup-restore-desc" tabindex="-1" onkeydowncapture={handleConfirmKeydown}>
+      <div class="settings-backup-confirm" role="alertdialog" aria-labelledby="backup-restore-title" aria-describedby="backup-restore-desc" tabindex="-1"
+        use:dismissOnOutsidePress={cancelRestore} onkeydowncapture={handleConfirmKeydown}>
         <p id="backup-restore-title" class="settings-backup-confirm-title">
           {$t('恢复到 {time} 的快照？', { time: formatBackupTime(pendingRestore.createdAt) })}
         </p>

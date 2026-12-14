@@ -1,6 +1,7 @@
 <script lang="ts">
   /** 文件职责：组织扁平主题导航、唯一编辑视图、全文检索、聚合待办、迁移导入导出与保存反馈。 */
   import { defaultPreferences } from './lib/config-defaults';
+  import { dismissOnOutsidePress } from './lib/dialog';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
@@ -2445,11 +2446,8 @@
 
   function dismissDialog(event: PointerEvent): void {
     if (!dialog || updateInstalling || topicActionBusy || importBusy || backupBusy) return;
-    if (event.button !== 0) return;
-    if (event.target instanceof Element && !event.target.closest('[role="dialog"]')) {
-      dialog = null;
-      if (mobile) { event.preventDefault(); event.stopPropagation(); suppressFocusPress = performance.now(); }
-    }
+    dialog = null;
+    if (mobile) { event.preventDefault(); event.stopPropagation(); suppressFocusPress = performance.now(); }
   }
 
   function dismissPopovers(event: MouseEvent): void {
@@ -2674,7 +2672,7 @@
   });
 </script>
 
-<svelte:window onkeydown={keydown} onpointerdowncapture={event => { suppressFocusPress = null; dismissDialog(event); dismissPopovers(event); }} onmousedowncapture={suppressDismissFocus} onclick={dismissPopovers} />
+<svelte:window onkeydown={keydown} onpointerdowncapture={event => { suppressFocusPress = null; dismissPopovers(event); }} onmousedowncapture={suppressDismissFocus} onclick={dismissPopovers} />
 
 <input class="canvas-bundle-input" type="file" multiple accept=".md,.markdown,.txt,.zip,application/zip" bind:this={importFileInput} onchange={onImportFileInputChange} tabindex="-1" aria-hidden="true"/>
 <div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={compact} inert={updateInstalling || canvasClosing || cardTransitioning || topicActionBusy || backupBusy || !!canvasSession}>
@@ -2953,7 +2951,8 @@
 
 {#if dialog}
   <div class="modal-backdrop" role="presentation">
-    <div class="modal" class:settings-modal={settingsDialog || dialog === 'share'} class:preferences-modal={settingsDialog} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby={dialog === 'share' ? 'tr-share-heading' : 'dialog-title'} tabindex="-1" use:modalFocus>
+    <div class="modal" class:settings-modal={settingsDialog || dialog === 'share'} class:preferences-modal={settingsDialog} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby={dialog === 'share' ? 'tr-share-heading' : 'dialog-title'} tabindex="-1"
+      use:modalFocus use:dismissOnOutsidePress={dismissDialog}>
       <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || topicActionBusy || importBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'import'}
         <h2 id="dialog-title">{$t("导入文档")}</h2>

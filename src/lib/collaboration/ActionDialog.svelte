@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import { dismissOnOutsidePress } from '../dialog';
   import { t } from '../i18n';
   import ProjectIcon from '../ProjectIcon.svelte';
 
@@ -14,6 +15,12 @@
   } = $props();
 
   let dialog: HTMLDialogElement;
+
+  function cancel(event: Event) {
+    event.preventDefault();
+    if (!busy) close();
+  }
+
   onMount(() => {
     const origin = document.activeElement;
     if (dialog.showModal) dialog.showModal();
@@ -27,7 +34,7 @@
 </script>
 
 <dialog bind:this={dialog} class="tr-action-dialog" aria-label={title}
-  oncancel={event => { event.preventDefault(); if (!busy) close(); }}>
+  use:dismissOnOutsidePress={cancel} oncancel={cancel}>
   <header class="tr-dialog-heading">
     <h3>{title}</h3>
     <button type="button" class="icon-button" data-settings-back aria-label={$t('关闭对话框')} disabled={busy} onclick={close}>
