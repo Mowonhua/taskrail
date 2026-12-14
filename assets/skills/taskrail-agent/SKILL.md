@@ -1,23 +1,36 @@
 ---
 name: taskrail-agent
-description: 通过 Taskrail STDIO MCP（默认独立 bindingId 自动配对与 taskrail_pair）、Streamable HTTP MCP（taskrail_*）或 CLI（taskrail-agent）接入外部 Agent 宿主，完成配对并复用 14 项业务工具处理收件箱、委托接取/拒绝、心跳重连、评论提及、交付、恢复修改、确认停止与指定验收。
-compatibility: 需要本机可用的 taskrail-agent 命令行工具（STDIO MCP 或 CLI），或已连接的 Taskrail Streamable HTTP MCP 服务。
+description: 通过桌面受控本机自主注册（taskrail-agent register）、STDIO MCP（独立 bindingId 与 taskrail_pair）、Streamable HTTP MCP（taskrail_*）或 CLI（taskrail-agent）接入外部 Agent 宿主，完成配对并复用 14 项业务工具处理收件箱、委托接取/拒绝、心跳重连、评论提及、交付、恢复修改、确认停止与指定验收。
+compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注册、STDIO MCP 或 CLI），或已连接的 Taskrail Streamable HTTP MCP 服务。
 ---
 
 # Taskrail Agent
 
-每个 Agent 是独立的 Taskrail 账户个体，与运行它的外部宿主分离。默认流程中，管理者在设置中新建 Agent（`provision_agent` 不签发会话），并在复制接入指引时签发独立的 UUID `bindingId` 与 10 分钟有效的一次性配对凭证（预览不含密钥；未配对可取消、过期可重发、接入后可撤销；同一 Agent 同一时刻仅允许一种接入方式的单绑定）。原有的 `create_agent`、`rotate_agent_session`、直接 HTTP MCP 与 CLI 方式保持不变。
+每个 Agent 是独立的 Taskrail 账户个体，与运行它的外部宿主分离。系统无匿名远程自注册，Agent 业务工具也不能创建或管理其他账号。STDIO `--binding <UUID>` 绑定支持两种获取方式：
+- **本机受控自主注册**：桌面程序运行且用户在“设置 → 服务”显式切换并打开当前“服务 + 登录账户”的“允许 Agent 自动注册”（默认关闭，临时浏览不改变；桌面本机服务需运行，远端登录须有效）后，本机可信 Bot 运行 `taskrail-agent register --name "<名称>" [--json]`，无需 URL、证书、人类令牌或配对码，经本机当前用户专用 IPC 由桌面使用所选人类用户会话调用已有 `provision_agent` 和 `issue_agent_pairing` 并自动完成配对落存。
+- **手动新建与接入指引（保留）**：管理者在“设置 → Agent”新建 Agent（`provision_agent` 不签发会话），并在复制接入指引时签发独立的 UUID `bindingId` 与 10 分钟有效的一次性配对凭证（预览不含密钥；未配对可取消、过期可重发、接入后可撤销；同一 Agent 同一时刻仅允许一种接入方式的单绑定）。原有的 `create_agent`、`rotate_agent_session`、直接 HTTP MCP 与 CLI 方式保持不变。
 
 ## 连接与身份校验
 
-切勿将一次性配对凭证、刷新凭证或长期令牌写入 Git 仓库、命令行参数、shell 历史或明文共享配置文件。不假定 `taskrail-agent` 存在固定安装路径或自动 `PATH` 注入，宿主按本机实际可用的可执行路径或命令调用。
+切勿将一次性配对凭证、刷新凭证或长期令牌写入 Git 仓库、命令行参数、shell 历史或明文共享配置文件。不假定 `taskrail-agent` 存在固定安装路径或自动 `PATH` 注入，宿主按本机实际可用的可执行路径或命令调用（`register` 会在输出中给出当前 CLI 绝对路径，但不会代写宿主配置）。
 
-1. **STDIO MCP 独立绑定自动配对（默认）**：
+1. **本机受控自主注册（`taskrail-agent register`）**：
+   - 前置条件：桌面程序正在运行，且人类用户已在“设置 → 服务”显式切换目标并打开“允许 Agent 自动注册”（按“服务 + 登录账户”独立默认关闭，临时浏览不改变；本机服务需运行，远端登录须有效）。
+   - 执行命令（无需提供服务 URL、证书、人类令牌或配对码）：
+     ```powershell
+     taskrail-agent register --name "小岚"
+     # 或输出结构化 JSON：
+     taskrail-agent register --name "小岚" --json
+     ```
+   - 默认返回可执行 MCP 接入指引，包含 `mcpServers.taskrail.command`（当前 CLI 绝对路径）、`args`（`["mcp", "--binding", "<UUID>"]`）以及调用 `taskrail_profile` 核验身份的步骤；`--json` 返回 `agentId`、`name`、`bindingId`、`mcp`（`command`、`args`）与 `guide`。
+   - **CLI 不替宿主写配置**：宿主按返回的 `command` 与 `args` 配置并启动 STDIO MCP 后，直接调用 `taskrail_profile` 核验身份即可（配对已在 `register` 时自动完成并落存，无需再调用 `taskrail_pair`）。
+   - 边界与恢复：远端失败不回退到本机；重名不接管已有 Agent；已注册身份不随桌面端切换服务/账户改变；关闭开关不撤销已注册身份或绑定；若注册或配对过程失败，请在桌面端对应服务的 Agent 页面恢复。
+2. **手动 STDIO MCP 独立绑定配对（`taskrail-agent mcp --binding <UUID>`，保留）**：
    - 宿主为目标 Bot 单独注册并启动子进程：`taskrail-agent mcp --binding <UUID>`。**只传 `--binding <UUID>`**，不得混入工作区参数（`--workspace` / `TASKRAIL_AGENT_WORKSPACE`）或旧认证配置（`--url`、`--certificate`、`TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN`、`TASKRAIL_AGENT_CERTIFICATE`）。
-   - 首次配对完成前，14 项业务工具不可用。调用本地 `taskrail_pair`，仅传入 `{url, code, certificate?}`（`url` 为服务根地址；连接局域网自签名 HTTPS 服务时附带 base64 编码的 DER `certificate`）。全程用户只需复制一次接入指引，宿主注册或首次调用时可能需要用户批准。
+   - 若通过手动接入指引创建，首次配对完成前 14 项业务工具不可用。调用本地 `taskrail_pair`，仅传入 `{url, code, certificate?}`（`url` 为服务根地址；连接局域网自签名 HTTPS 服务时附带 base64 编码的 DER `certificate`）。全程用户只需复制一次接入指引，宿主注册或首次调用时可能需要用户批准。
    - 配对成功后返回 `paired: true` 与 `agent` 信息；随后调用 `taskrail_profile` 核验返回的 `id` 与目标 Agent 一致，之后即可复用原有 14 项业务工具。
-   - 运行 Bot 的机器上凭证存储位置：Windows 为 `%LOCALAPPDATA%\app.taskrail.desktop\agent-connections\stdio\<UUID>.dpapi`（当前用户级 DPAPI）；非 Windows 为原 CLI 存储根目录下的 `stdio/<UUID>.json`（仅当前用户可读写，`0600`）。该模式面向可信本地 Bot 防止误串身份，不需要宿主私钥；30 分钟访问令牌仅驻留内存，刷新凭证 30 天滚动有效，管理者撤销绑定或吊销后立即失效。
-2. **原有 CLI 模式（环境变量注入 / 工作区绑定，保持不变）**：
+   - 运行 Bot 的机器上凭证存储位置（自主注册与手动配对共用）：Windows 为 `%LOCALAPPDATA%\app.taskrail.desktop\agent-connections\stdio\<UUID>.dpapi`（当前用户级 DPAPI）；非 Windows 为原 CLI 存储根目录下的 `stdio/<UUID>.json`（仅当前用户可读写，`0600`）。该模式面向可信本地 Bot 防止误串身份，不需要宿主私钥；30 分钟访问令牌仅驻留内存，刷新凭证 30 天滚动有效，管理者撤销绑定或吊销后立即失效。
+3. **原有 CLI 模式（环境变量注入 / 工作区绑定，保持不变）**：
    - **环境变量注入**：由宿主成对注入 `TASKRAIL_AGENT_URL` 与 `TASKRAIL_AGENT_TOKEN`；局域网自签名 HTTPS 同时注入 base64 DER `TASKRAIL_AGENT_CERTIFICATE`。启用 `TASKRAIL_AGENT_TOKEN` 时禁止混用 `--url`、`connect` 或 `disconnect`。
    - **工作区绑定**：通过标准输入管道传入令牌完成绑定（交互式终端会被拒绝），局域网 HTTPS 追加 `--certificate <BASE64_DER>`：
      ```powershell
@@ -25,10 +38,10 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（STDIO MCP 
      ```
      绑定按规范化工作区路径与服务源隔离，保存在本机应用数据目录 `app.taskrail.desktop/agent-connections`（或位于 Git 工作树之外的绝对路径 `TASKRAIL_AGENT_CONFIG_DIR`）。后续调用通过相同的 `--workspace` / `--url` 或 `TASKRAIL_AGENT_WORKSPACE` / `TASKRAIL_AGENT_URL` 选中绑定；`disconnect` 仅清除本机绑定，服务端撤销由管理者执行 `revoke_agent_session`。
    - 原有 `taskrail-agent mcp` 仍兼容上述环境变量或工作区绑定模式，但不得与 `--binding <UUID>` 混用。
-3. **Streamable HTTP MCP 模式（直接 HTTP，保持不变）**：请求 `<URL>/mcp`，采用无状态模式（不发放 `Mcp-Session-Id`）。每次请求携带 `Authorization: Bearer <AGENT_TOKEN>`、`Content-Type: application/json`、`Accept: application/json, text/event-stream` 与协议版本头；局域网 HTTPS 须信任服务配对证书。
-4. **MCP 协议版本与首步自检**：
+4. **Streamable HTTP MCP 模式（直接 HTTP，保持不变）**：请求 `<URL>/mcp`，采用无状态模式（不发放 `Mcp-Session-Id`）。每次请求携带 `Authorization: Bearer <AGENT_TOKEN>`、`Content-Type: application/json`、`Accept: application/json, text/event-stream` 与协议版本头；局域网 HTTPS 须信任服务配对证书。
+5. **MCP 协议版本与首步自检**：
    - MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍须先完成 `initialize` 握手并按协商结果传递 `MCP-Protocol-Version`。
-   - 配对或连接后调用 `profile`（MCP：`taskrail_profile`）核验 `id` 与 `kind == "agent"`。服务地址仅接受 `https://` 或回环 `http://`（仅含协议、主机与端口），CLI 禁用代理与重定向，并对响应中意外回显的令牌自动替换为 `[已隐藏]`。
+   - 注册、配对或连接后调用 `profile`（MCP：`taskrail_profile`）核验 `id` 与 `kind == "agent"`。服务地址仅接受 `https://` 或回环 `http://`（仅含协议、主机与端口），CLI 禁用代理与重定向，并对响应中意外回显的令牌自动替换为 `[已隐藏]`。
 
 ## 调用形状
 
@@ -65,11 +78,11 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（STDIO MCP 
 
 - `workDir` 仅对执行 Agent、委托人与主题所有者可见（验收 Agent 不可见）。
 - **`workDir` 只是执行上下文提示，不代表本地文件读写或命令执行权限。** 在没有用户或宿主额外明确授权的情况下，不得仅凭 `workDir` 访问本地文件系统或执行系统命令。
-- 业务操作仅暴露下表 14 项 Agent 操作（STDIO `--binding <UUID>` 模式另提供用于首次配对的本地工具 `taskrail_pair`，首次配对前 14 项业务工具不可用），不提供主题整篇读取（`read_topic`）、主题列表（`list_topics`）或 Agent 管理操作。
+- 业务操作仅暴露下表 14 项 Agent 操作（手动 STDIO `--binding <UUID>` 模式另提供用于首次配对的本地工具 `taskrail_pair`，首次配对前 14 项业务工具不可用；通过 `taskrail-agent register` 自主注册时已在注册阶段自动配对），不提供匿名远程自注册、主题整篇读取（`read_topic`）、主题列表（`list_topics`）或创建/管理其他 Agent 账号的操作。
 
 ## 操作速查
 
-STDIO `--binding <UUID>` 首次配对使用本地工具 `taskrail_pair`（参数 `{url, code, certificate?}`，返回 `paired: true` 与 `agent` 信息）；配对完成并核验 `taskrail_profile.id` 后，与 CLI 及 HTTP `/mcp` 共同复用以下 14 项业务操作：
+本机自主注册使用 `taskrail-agent register --name "<名称>" [--json]`（自动完成配对并返回含当前 CLI 绝对路径与 `["mcp", "--binding", "<UUID>"]` 的接入指引，不代写宿主配置）；手动 STDIO `--binding <UUID>` 首次配对使用本地工具 `taskrail_pair`（参数 `{url, code, certificate?}`，返回 `paired: true` 与 `agent` 信息）。完成接入并核验 `taskrail_profile.id` 后，STDIO MCP、CLI 及 HTTP `/mcp` 共同复用以下 14 项业务操作：
 
 | CLI 命令 / RPC `action` | MCP 工具名 | 参数 | 返回 |
 | --- | --- | --- | --- |
