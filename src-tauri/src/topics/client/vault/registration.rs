@@ -97,6 +97,7 @@ pub(crate) async fn set_agent_registration(
 enum Request {
     Register { name: String },
     LocalEndpoint {},
+    OwnsBinding { binding: String, agent: String },
 }
 
 enum Target {
@@ -185,8 +186,18 @@ async fn local_endpoint(app: &AppHandle) -> Result<String> {
 
 async fn handle(app: AppHandle, input: Value) -> ToolResult {
     let request: Request = serde_json::from_value(input).map_err(|_| invalid())?;
-    let Request::Register { name } = request else {
-        return Ok(json!({"url":local_endpoint(&app).await?}));
+    let name = match request {
+        Request::Register { name } => name,
+        Request::LocalEndpoint {} => return Ok(json!({"url":local_endpoint(&app).await?})),
+        Request::OwnsBinding { binding, agent } => {
+            let store = app.state::<Result<Arc<LocalStore>>>().inner().clone()?;
+            let owned = tokio::task::spawn_blocking(move || {
+                store.repo.owns_agent_binding(&binding, &agent)
+            })
+            .await
+            .map_err(|_| unavailable())??;
+            return Ok(json!(owned));
+        }
     };
     // 注册目标和人类登录会话取自同一份已验证的快照，后续切换不改变本次请求。
     let desktop = app.clone();

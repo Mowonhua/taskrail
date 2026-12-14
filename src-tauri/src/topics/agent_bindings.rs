@@ -128,6 +128,15 @@ impl TopicAccess<'_> {
 }
 
 impl TopicRepository {
+    pub(super) fn owns_agent_binding(&self, binding: &str, agent: &str) -> Result<bool> {
+        Ok(self.connect()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_bindings
+             WHERE id=?1 AND agent_id=?2 AND state='paired')",
+            params![binding, agent],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(super) fn pair_agent(&self, binding_id: &str, code: &str) -> Result<PairedAgent> {
         validate_id(code).map_err(|_| unauthorized())?;
         self.exchange_agent_binding(binding_id, code, "pending")

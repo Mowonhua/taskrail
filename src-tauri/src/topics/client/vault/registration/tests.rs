@@ -105,6 +105,77 @@ async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
 }
 
 #[tokio::test]
+async fn paired_binding_follows_desktop_restart_and_releases_name() {
+    use crate::agent_cli::binding::BoundAgent;
+
+    let dir = tempdir().unwrap();
+    let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+    let mut first = Service::default();
+    first.start(store.clone(), false).await.unwrap();
+    let original = Target::Local {
+        store: store.clone(),
+        url: first.loopback_url().unwrap(),
+    };
+    let mut ticket = original.register("小岚".into()).await.unwrap();
+    ticket["desktopLocal"] = json!(false);
+    let id = ticket["bindingId"].as_str().unwrap();
+    finish(ticket.clone(), "taskrail-agent", dir.path())
+        .await
+        .unwrap();
+    assert!(!store.repo.owns_agent_binding(id, "other").unwrap());
+
+    let mut second = Service::default();
+    second.start(store.clone(), false).await.unwrap();
+    let current = Arc::new(Mutex::new(second.loopback_url().unwrap()));
+    drop(first);
+    let path = PathBuf::from(format!(r"\\.\pipe\taskrail-test-{}", uuid::Uuid::new_v4()));
+    let endpoint = path.clone();
+    let address = current.clone();
+    let database = store.clone();
+    let listener = tokio::spawn(async move {
+        registration_ipc::serve_at(&endpoint, move |input| {
+            let store = database.clone();
+            let url = address.lock().unwrap().clone();
+            async move {
+                match serde_json::from_value(input).unwrap() {
+                    Request::OwnsBinding { binding, agent } => {
+                        json!(store.repo.owns_agent_binding(&binding, &agent).unwrap())
+                    }
+                    Request::LocalEndpoint {} => json!({"url":url}),
+                    Request::Register { .. } => panic!(),
+                }
+            }
+        })
+        .await
+    });
+    tokio::task::yield_now().await;
+    registration_ipc::TEST_ENDPOINT
+        .scope(path, async {
+            let agent = BoundAgent::open_at(id, dir.path()).await.unwrap();
+            let mut third = Service::default();
+            third.start(store.clone(), false).await.unwrap();
+            let url = third.loopback_url().unwrap();
+            *current.lock().unwrap() = url.clone();
+            drop(second);
+            let profile = agent
+                .call(json!({"action":"profile","params":{}}))
+                .await
+                .unwrap();
+            assert_eq!(profile["id"], ticket["agentId"]);
+            let reopened = BoundAgent::open_at(id, dir.path()).await.unwrap();
+            let (removed, cleaned) = reopened.unregister().await.unwrap();
+            assert_eq!(removed, ticket["agentId"]);
+            assert!(cleaned);
+            let target = Target::Local { store, url };
+            let next = target.register("小岚".into()).await.unwrap();
+            assert_ne!(next["agentId"], ticket["agentId"]);
+            finish(next, "taskrail-agent", dir.path()).await.unwrap();
+        })
+        .await;
+    listener.abort();
+}
+
+#[tokio::test]
 async fn local_registration_exchanges_a_private_ticket_over_the_user_pipe() {
     let dir = tempdir().unwrap();
     let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();

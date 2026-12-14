@@ -31,7 +31,16 @@ where
     serve_at(&transport::default_path()?, handler).await
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_ENDPOINT: std::path::PathBuf;
+}
+
 pub(crate) async fn request(request: Value) -> io::Result<Value> {
+    #[cfg(test)]
+    if let Ok(path) = TEST_ENDPOINT.try_with(Clone::clone) {
+        return request_at(&path, request).await;
+    }
     request_at(&transport::default_path()?, request).await
 }
 

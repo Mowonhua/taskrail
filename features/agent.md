@@ -41,7 +41,7 @@
 | S-02 | 正常 | `--help` 展示命令与 `--json` 用法，命令行调用 14 项 Agent 操作（含真实独立服务下的 `inbox`、`ack`、`claim`、`deliver`、`resume`、`heartbeat` 与 `accept`），成功在 stdout 输出原始 RPC 数据；`resume` 后递增 `fence`，使用旧 `fence` 发送心跳返回 `STALE_LEASE` | src-tauri/tests/agent_entrypoints.rs::cli_and_stdio_share_operations_and_bindings_are_scoped, src-tauri/tests/agent_entrypoints.rs::merged_service_preserves_assignment_scope_at_all_entrypoints |
 | S-03 | 约束 | 环境变量模式向非 Agent 会话返回 `FORBIDDEN`；连接局域网 HTTPS 时先校验固定证书 DER 精确匹配与证书链，不匹配者在发出令牌前即以 `CONNECTION_FAILED` 中止，匹配者放行；服务端返回 HTTP 重定向时以 `UNEXPECTED_REDIRECT` 拒绝且不跟随 | src-tauri/tests/agent_entrypoints.rs::http_mcp_revalidates_the_bearer_for_every_request, src-tauri/tests/agent_entrypoints.rs::cli_refuses_redirects_and_validates_the_lan_certificate_before_sending_the_token |
 | S-04 | 边界 | `disconnect` 移除本机绑定并返回 `null`；`TASKRAIL_AGENT_CONFIG_DIR` 拒绝含 `..` 或位于 Git 工作树内的路径；`connect` 拒绝交互式终端输入；设置 `TASKRAIL_AGENT_TOKEN` 时禁止同时使用 `--url`、`connect` 或 `disconnect`；服务端返回与绑定不符的 Agent ID 时返回 `AGENT_IDENTITY_MISMATCH` | - |
-| S-05 | 正常 | `taskrail-agent unregister --binding <UUID>` 仅使用已配对的本机绑定注销自身，不使用环境会话或工作区。成功后清理对应凭证，返回仅移除该绑定 MCP 配置的指引；`--json` 包含 `agentId`、`bindingId`、`unregistered`、`credentialsRemoved`、`guide`。命令不写宿主配置，也不新增 MCP 工具 | src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding |
+| S-05 | 正常 | `taskrail-agent unregister --binding <UUID>` 仅使用已配对的本机绑定注销自身，不使用环境会话或工作区。桌面端更换回环端口后仍可用原绑定注销并释放名称。成功后清理对应凭证，返回仅移除该绑定 MCP 配置的指引；`--json` 包含 `agentId`、`bindingId`、`unregistered`、`credentialsRemoved`、`guide`。命令不写宿主配置，也不新增 MCP 工具 | src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding, src-tauri/src/topics/client/vault/registration/tests.rs::paired_binding_follows_desktop_restart_and_releases_name |
 
 ## F-AGT-002 STDIO MCP 接入
 
@@ -53,7 +53,7 @@
 
 | 类型 | 功能编号 |
 |---|---|
-| 依赖 | F-AGT-001 |
+| 依赖 | F-AGT-001, F-AGT-004 |
 | 依赖 | F-AUTH-003 |
 
 ### 实现
@@ -78,6 +78,7 @@
 | S-04 | 正常 | 全新 UUID 只允许通过本地 `taskrail_pair` 提交根地址、配对码和可选证书。匹配的凭证只能兑换一次，返回 Agent 信息，同一进程可继续调用业务工具。HTTP 和普通 STDIO 不开放配对工具 | src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding |
 | S-05 | 约束 | 每个进程按唯一绑定 ID 选择 `stdio` 下的文件，Windows 以当前用户 DPAPI 加密，其他桌面系统仅所有者可读写。重启后校验身份并自动续期，撤销或异地注销后拒绝调用。刷新遭明确拒绝时清理对应凭证；凭证移除后在持有排他锁时清理锁文件。缺失、损坏或身份不符时禁止回退到其他身份，不向工具返回配对码、访问令牌或刷新凭证 | src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding |
 | S-06 | 正常 | 收件箱和委托列表只返回索引，状态写入返回编号、状态、执行代和更新时间。接取直接返回执行详情，单查可用 `includeTasks`、`includeEvents` 补充任务编号和流水。默认保留最近事件的原因，省略头像、空字段、调度配置及未超时标记。传 `textOnly: true` 只返回文本 JSON | src-tauri/tests/agent_entrypoints.rs::merged_service_preserves_assignment_scope_at_all_entrypoints, src-tauri/tests/agent_entrypoints.rs::cli_and_stdio_share_operations_and_bindings_are_scoped |
+| S-07 | 边界 | 手动配对或恢复未标记的本机回环绑定时，桌面端按绑定 ID 和 Agent ID 核对归属。确认属于内嵌服务后，重启 MCP 和运行中调用均使用桌面端当前端口。其他服务保留原地址和证书 | src-tauri/src/topics/client/vault/registration/tests.rs::paired_binding_follows_desktop_restart_and_releases_name, src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding |
 
 ## F-AGT-003 Streamable HTTP MCP 服务端接入
 

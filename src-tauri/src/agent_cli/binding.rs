@@ -116,7 +116,11 @@ impl BoundAgent {
     }
 
     pub(super) async fn open(id: &str) -> Result<Self, ToolError> {
-        let mut agent = Self::new(id, &stdio_store()?)?;
+        Self::open_at(id, &stdio_store()?).await
+    }
+
+    pub(crate) async fn open_at(id: &str, root: &Path) -> Result<Self, ToolError> {
+        let mut agent = Self::new(id, root)?;
         if agent.file.try_exists().map_err(|_| invalid())? {
             let session = agent.refresh(None).await?;
             *agent.session.get_mut() = Some(session);
@@ -124,7 +128,7 @@ impl BoundAgent {
         Ok(agent)
     }
 
-    pub(super) async fn unregister(&self) -> Result<(String, bool), ToolError> {
+    pub(crate) async fn unregister(&self) -> Result<(String, bool), ToolError> {
         let guard = self.session.lock().await;
         let session = guard
             .as_ref()
@@ -222,7 +226,9 @@ impl BoundAgent {
         if expected.is_some_and(|id| id != record.agent_id) {
             return Err(mismatch());
         }
-        let origin = if record.desktop_local {
+        let desktop_local = record.desktop_local
+            || super::register::owns_binding(&record.origin, &self.id, &record.agent_id).await;
+        let origin = if desktop_local {
             super::register::local_url().await?
         } else {
             record.origin
@@ -237,7 +243,7 @@ impl BoundAgent {
                 origin,
                 record.certificate,
                 Some(&record.agent_id),
-                record.desktop_local,
+                desktop_local,
             )
             .await
         {
@@ -275,6 +281,9 @@ impl BoundAgent {
         {
             return Err(invalid());
         }
+        let desktop_local = desktop_local
+            || (expected.is_none()
+                && super::register::owns_binding(&origin, &self.id, &profile.id).await);
         let local_url = desktop_local.then(|| origin.clone());
         self.save(&Record {
             binding_id: self.id.clone(),

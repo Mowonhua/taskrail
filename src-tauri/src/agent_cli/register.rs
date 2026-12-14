@@ -40,6 +40,17 @@ async fn desktop(request: Value) -> ToolResult {
     Ok(response)
 }
 
+pub(super) async fn owns_binding(origin: &str, binding: &str, agent: &str) -> bool {
+    // 独立服务也可以监听回环地址，只有桌面数据库确认归属后才能切换端口。
+    if !origin.starts_with("http://127.0.0.1:") {
+        return false;
+    }
+    matches!(
+        desktop(json!({"action":"owns_binding","binding":binding,"agent":agent})).await,
+        Ok(Value::Bool(true))
+    )
+}
+
 pub(super) async fn local_url() -> Result<String, ToolError> {
     let result = desktop(json!({"action":"local_endpoint"})).await?;
     result["url"]
