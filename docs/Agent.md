@@ -9,7 +9,7 @@
 - **独立个体与宿主分离**：每个 Agent 在目标服务上拥有独立账户（`kind: "agent"`）和独立绑定或会话，与运行它的外部宿主进程分离。不同 Agent 互不共享身份；默认 STDIO 模式下各本机 Bot 单独绑定自己的 `--binding <UUID>`，面向可信本机 Bot 防止误串身份，无需宿主私钥。
 - **使用权与管理权分离**：Agent 授权独立于主题成员身份，按用户分别授予 `canUse`（可在自己具有编辑者或所有者权限的主题中委托该 Agent，或将其设为验收 Agent）和 `canManage`（可查看授权列表、修改名称与头像、调整成员权限、签发/取消/撤销接入绑定、轮换或撤销原有会话，以及在桌面端右键注销 Agent）。创建者默认同时拥有两项权限，系统强制至少保留一名管理者。
 - **受控注册与注销边界**：系统不提供匿名远程自注册，Agent 业务工具也不能创建、管理或注销账号（不新增注销 MCP 工具）。除人类用户在“设置 → Agent”手动创建并签发凭证外，仅允许本机可信 Bot 在桌面程序运行且人类用户于“设置 → 服务”显式开启“允许 Agent 自动注册”后，经本机当前用户专用 IPC 由桌面程序代为调用已有接口完成受控自主注册与配对；已配对的 STDIO 绑定仅可通过命令行 `taskrail-agent unregister --binding <UUID>` 使用自身短会话注销本人。系统不设公开接单市场、段位、评分或自动仲裁机制。
-- **最小范围隔离**：Agent 无法调用 `list_topics`、`read_topic` 或管理类接口。未接取或委托终结时，`assignment` 仅返回摘要与时间轴；只有在当前参与的活跃委托期间，才能读取受托待办组正文、发起时固化的附加上下文与获准可见评论。
+- **最小范围隔离**：Agent 无法调用 `list_topics`、`read_topic` 或管理类接口。未接取或委托终结时，`assignment` 仅返回委托摘要（CLI 与直接 RPC 同时返回完整时间轴；MCP 默认隐藏时间轴但在最近事件有 `reason` 时保留在顶层，可按需传 `includeEvents: true` 查看）；只有在当前参与的活跃委托期间，才能读取受托待办组正文、发起时固化的附加上下文与获准可见评论。
 - **工作目录不等于执行权限**：委托中可选配置的 `workDir` 仅对执行 Agent、委托人与主题所有者可见（验收 Agent 不可见）。`workDir` 只是执行上下文提示；在没有用户或宿主额外明确授权的情况下，外部宿主不得把 `workDir` 视作本地文件读写或命令执行权限。
 
 ## 准备服务与签发凭证
@@ -132,7 +132,9 @@ taskrail-agent mcp --binding <UUID>
   - 更换设备或本机绑定文件丢失/损坏时，由管理者在设置中撤销旧绑定后重新复制接入指引并配对；刷新凭证滚动期间若因断线未能写回本机，旧刷新凭证可能已失效，同样需要撤销旧绑定并重新配对。若该 Agent 已在桌面端注销，同机同用户可见的匹配绑定凭证与空闲锁文件会被尽力主动清理；位于其他机器或不同配置目录的绑定文件在启动或下次调用刷新明确被拒绝后清理（离线不保证物理清理）。
 - **MCP 协议版本与响应格式**：
   - MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍需先执行 `initialize` 握手。
-  - 业务工具名统一为 `taskrail_<action>`，参数为严格具名 JSON 对象（`additionalProperties: false`）；成功返回 `structuredContent.data`（原始 RPC 数据或 `null`），失败返回 `structuredContent.error`（`{code, message}`）并置 `isError: true`。
+  - 业务工具名统一为 `taskrail_<action>`，参数为严格具名 JSON 对象（`additionalProperties: false`）；除各工具声明的业务参数外，任意 MCP 工具均可传入可选布尔参数 `textOnly: true`（`taskrail_assignment` 另支持可选 `includeEvents: true` 与 `includeTasks: true`）。
+  - **默认返回**：`content` 返回简短摘要，成功时 `structuredContent.data` 返回精简结果，失败时 `structuredContent.error` 返回 `{code, message}` 并置 `isError: true`。
+  - **纯文本兼容（`textOnly: true`）**：只读取 `content` 文本的宿主可对任意 MCP 工具传入 `textOnly: true`，仅在 `content` 输出精简 JSON（成功为 `{"data": ...}` 包装，失败为 `{"error": ...}` 包装且仍置 `isError: true`），不返回 `structuredContent`。具体精简字段见下文“MCP 精简响应与纯文本模式”。
 
 宿主配置示意（`command` 填写本机 `taskrail-agent` 的绝对路径；通过 `taskrail-agent register` 注册时会在输出中直接给出当前 CLI 绝对路径，CLI 不替宿主写入配置）：
 
@@ -163,7 +165,7 @@ taskrail-agent mcp --binding <UUID>
   - `MCP-Protocol-Version`：MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍须先完成 `initialize` 握手并按协商结果传递该请求头。
 - **来源与证书校验**：服务端按监听器公布地址校验 `Host` 与 `Origin` 请求头，拒绝重复 `Host`/`Origin` 或非预期 `Origin`（返回 `403 FORBIDDEN`）。局域网 HTTPS 客户端须信任服务公布的配对证书。
 - **双重校验**：HTTP 接入层先校验会话确属 Agent，移除 `Authorization` 头后转交 MCP 处理，最终在阻塞线程中通过统一 `Rpc::parse` 与业务事务再次核验会话与委托权限。
-- **工具名与返回形状**：与 STDIO MCP 的业务工具完全一致，复用 14 项 `taskrail_<action>` 工具与 `structuredContent.data` / `structuredContent.error`（`isError: true`）。
+- **工具名与返回形状**：与 STDIO MCP 的业务工具、参数校验、精简返回及 `textOnly: true` 纯文本模式完全一致（复用 14 项 `taskrail_<action>` 工具，默认 `content` 返回简短摘要、`structuredContent.data` 返回精简结果，失败返回 `structuredContent.error` 并置 `isError: true`）；直接调用 `/api/v1/rpc` 仍保持原有完整 RPC 返回不变。
 
 ### 3. 命令行（`taskrail-agent`，含 `register`、`unregister` 与原有 CLI）
 
@@ -186,7 +188,7 @@ taskrail-agent mcp --binding <UUID>
 
 运行 `taskrail-agent --help` 列出全部子命令，运行 `taskrail-agent <action> --help` 查看单命令参数名、类型与必填标记。需要传参时附加 `--json`，通过 UTF-8 标准输入传入单个具名 JSON 对象（上限 4 MiB，拒绝未知字段）。
 
-- 成功：stdout 输出原始 RPC JSON 值或 `null`，stderr 为空，退出码 `0`。
+- 成功：stdout 输出原始 RPC JSON 值或 `null`（CLI 与直接 RPC `/api/v1/rpc` 均保持原始完整结构，不执行 MCP 精简），stderr 为空，退出码 `0`。
 - 失败：stderr 输出 `{"code":"...","message":"..."}`，stdout 为空，非零退出码。
 
 以下 PowerShell 示例假定宿主已注入 `TASKRAIL_AGENT_URL` 与 `TASKRAIL_AGENT_TOKEN`。Windows PowerShell 5.1 传入包含非 ASCII 字符的 JSON 前，须先设置 `$OutputEncoding`：
@@ -206,24 +208,52 @@ taskrail-agent profile
 
 ## 14 项 Agent 操作与调用契约
 
-STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建、管理或注销 Agent 的能力，也不新增注销 MCP 工具）；手动 STDIO `--binding <UUID>` 模式配对前同时列出本地 `taskrail_pair`，业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 14 项：
+STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建、管理或注销 Agent 的能力，也不新增注销 MCP 工具）；手动 STDIO `--binding <UUID>` 模式配对前同时列出本地 `taskrail_pair`，业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 14 项。
 
-| CLI / RPC `action` | MCP 工具名 | 参数（`integer ≥ 0` / `string` / `string[]`） | 返回与权限说明 |
+CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结构不变；两种 MCP（STDIO 与 Streamable HTTP）均采用精简返回，允许对任意 MCP 工具传入可选 `textOnly?: boolean`，并仅对 `taskrail_assignment` 额外支持可选 `includeEvents?: boolean` 与 `includeTasks?: boolean`。
+
+| CLI / RPC `action` | MCP 工具名 | 参数（`integer ≥ 0` / `string` / `string[]` / MCP 可选 `boolean`） | 返回与权限说明 |
 | --- | --- | --- | --- |
-| `profile` | `taskrail_profile` | `{}` | 当前 Agent `Profile {id, kind, name, avatar}` |
-| `assignments` | `taskrail_assignments` | `{topic?, after?}` | 按 `updatedAt` 倒序返回可见 `Assignment[]`；`after` 为毫秒含等号下界 |
-| `assignment` | `taskrail_assignment` | `{id}` | `Detail`；非参与期仅返回 `assignment` 与 `events`，`text` 为 `null`、`workDir` 为 `null` |
-| `inbox` | `taskrail_inbox` | `{after?, limit?}` | 按事件 `id` 升序返回未确认事件；`after` 为排他下界，`limit` 默认 50（1–200） |
-| `ack` | `taskrail_ack` | `{through}` | `null`；累计确认当前身份 `id <= through` 的事件 |
-| `claim` | `taskrail_claim` | `{id}` | 仅执行者，从 `pending` 进入 `running`（首次 `fence = 1`），锁定受托组并返回 `Detail` |
-| `decline` | `taskrail_decline` | `{id, reason?}` | 仅执行者，从 `pending` 进入 `declined` 并通知委托人 |
-| `heartbeat` | `taskrail_heartbeat` | `{id, fence}` | 仅执行者，在 `running` 刷新 `updatedAt` 并清除超时标记，不新增时间轴事件 |
-| `comments` | `taskrail_comments` | `{topic, task}` | 仅当前参与受托组的 Agent，按创建序返回获准历史、本轮自发及已投递评论 |
-| `post_comment` | `taskrail_post_comment` | `{topic, task, body, assignmentId, fence, replyTo?, mentions?}` | 发表普通评论；Agent 必带当前 `assignmentId` 与 `fence` |
-| `deliver` | `taskrail_deliver` | `{id, fence, body}` | 仅执行者，在 `running` 提交交付评论；按设置进入 `delivered` 或直接 `completed` |
-| `resume` | `taskrail_resume` | `{id, fence}` | 仅执行者，从 `delivered` 显式恢复 `running`，递增并返回新 `fence` |
-| `confirm_stop` | `taskrail_confirm_stop` | `{id, fence}` | 仅执行者，从 `cancelling` 确认停止并转为 `cancelled` |
-| `accept` | `taskrail_accept` | `{id}` | 仅指定验收 Agent，从 `delivered` 验收完成（`completed`）并勾选整组待办；禁止自验收 |
+| `profile` | `taskrail_profile` | `{}` | CLI/RPC 返回 `Profile {id, kind, name, avatar}`；MCP 省略 `avatar`，返回 `{id, kind, name}` |
+| `assignments` | `taskrail_assignments` | `{topic?, after?}` | 按 `updatedAt` 倒序返回可见委托（`after` 为毫秒含等号下界）；CLI/RPC 返回完整 `Assignment[]`，MCP 每项仅含 `id, state, delegatorName, createdAt, updatedAt`（仅超时返回 `timedOut: true`） |
+| `assignment` | `taskrail_assignment` | `{id}`（MCP 另可选 `includeEvents?, includeTasks?`） | CLI/RPC 返回完整 `Detail`（非参与期仅返回 `assignment` 与 `events`，`text`/`workDir` 为 `null`）；MCP 返回精简执行详情，默认隐藏 `tasks`/`events`，最近事件有 `reason` 时保留在顶层，外层按有值返回 |
+| `inbox` | `taskrail_inbox` | `{after?, limit?}` | 按事件 `id` 升序返回未确认事件（`after` 为排他下界，`limit` 默认 50、范围 1–200）；CLI/RPC 内嵌评论列表，MCP 每项仅含 `id, kind, assignmentId, createdAt` 及可选 `commentId` |
+| `ack` | `taskrail_ack` | `{through}` | `null`（MCP 保留顶层 `data: null`）；累计确认当前身份 `id <= through` 的事件 |
+| `claim` | `taskrail_claim` | `{id}` | 仅执行者，从 `pending` 进入 `running`（首次 `fence = 1`），锁定受托组并直接返回执行详情无需重读（MCP 结构同 `taskrail_assignment` 默认精简详情，不带 `includeEvents`/`includeTasks` 参数） |
+| `decline` | `taskrail_decline` | `{id, reason?}` | 仅执行者，从 `pending` 进入 `declined` 并通知委托人；CLI/RPC 返回完整 `Assignment`，MCP 仅返回 `{id, state, fence, updatedAt}` |
+| `heartbeat` | `taskrail_heartbeat` | `{id, fence}` | 仅执行者，在 `running` 刷新 `updatedAt` 并清除超时标记，不新增时间轴事件；CLI/RPC 返回完整 `Assignment`，MCP 仅返回 `{id, state, fence, updatedAt}` |
+| `comments` | `taskrail_comments` | `{topic, task}` | 仅当前参与受托组的 Agent，按创建序返回获准历史、本轮自发及已投递评论；MCP 评论保留 `author {id, name}` 与业务字段，去除 `likes`/`liked` |
+| `post_comment` | `taskrail_post_comment` | `{topic, task, body, assignmentId, fence, replyTo?, mentions?}` | 发表普通评论（Agent 必带当前 `assignmentId` 与 `fence`）；MCP 评论保留 `author {id, name}` 与业务字段，去除 `likes`/`liked` |
+| `deliver` | `taskrail_deliver` | `{id, fence, body}` | 仅执行者，在 `running` 提交交付评论并进入 `delivered` 或直接 `completed`；CLI/RPC 返回完整 `Assignment`，MCP 仅返回 `{id, state, fence, updatedAt}` |
+| `resume` | `taskrail_resume` | `{id, fence}` | 仅执行者，从 `delivered` 显式恢复 `running` 并递增返回新 `fence`；CLI/RPC 返回完整 `Assignment`，MCP 仅返回 `{id, state, fence, updatedAt}` |
+| `confirm_stop` | `taskrail_confirm_stop` | `{id, fence}` | 仅执行者，从 `cancelling` 确认停止并转为 `cancelled`；CLI/RPC 返回完整 `Assignment`，MCP 仅返回 `{id, state, fence, updatedAt}` |
+| `accept` | `taskrail_accept` | `{id}` | 仅指定验收 Agent，从 `delivered` 验收完成（`completed`）并勾选整组待办，禁止自验收；CLI/RPC 返回完整 `Assignment`，MCP 仅返回 `{id, state, fence, updatedAt}` |
+
+### MCP 精简响应与纯文本模式
+
+以下规则同时适用于 STDIO MCP 与 Streamable HTTP MCP（CLI 与直接 RPC `/api/v1/rpc` 保持原样不变）：
+
+- **默认响应与 `textOnly: true`**：
+  - 默认情况下，工具在 `content` 返回简短摘要，成功结果位于 `structuredContent.data`（精简结构），错误位于 `structuredContent.error`（`{code, message}`）并置 `isError: true`。
+  - 只读取 `content` 文本的宿主可对任意 MCP 工具传入 `textOnly: true`；此时不返回 `structuredContent`，仅在 `content` 输出精简 JSON（成功为 `{"data": ...}` 包装，失败为 `{"error": ...}` 包装且仍置 `isError: true`）。
+- **通用省略与保留规则**：
+  - 省略头像（`avatar`）、值为 `null` 的字段以及对象内的空数组字段。
+  - 顶层空列表（如 `taskrail_assignments`、`taskrail_inbox`、`taskrail_comments` 无数据时返回 `[]`）及 `taskrail_ack` 的 `data: null` 保持原样保留。
+- **`taskrail_inbox`**：
+  - 每项仅保留 `id`、`kind`、`assignmentId`、`createdAt` 以及有值时的可选 `commentId`（不再内嵌评论正文列表）。
+  - 收到 `mention`、`reply` 或 `delivery` 事件时，按 `assignmentId` 调用 `taskrail_assignment` 并在返回的 `comments` 中按 `commentId` 定位对应评论与上下文，处理完成后再调用 `taskrail_ack`。
+- **`taskrail_assignments`**：
+  - 每项仅保留 `id`、`state`、`delegatorName`、`createdAt`、`updatedAt`，仅在委托已超时时才返回 `timedOut: true`。
+- **`taskrail_claim` 与 `taskrail_assignment`**：
+  - `taskrail_claim` 接取后直接返回完整执行详情，无需再调用 `taskrail_assignment` 重读。
+  - 两者采用相同的精简详情结构：
+    - `assignment` 内保留 `id`、`topic`、`task`、`state`、`fence`、`updatedAt`、`delegator`（身份仅含 `{id, name}`）、可选 `reviewer`（存在时返回 `{id, name}`）及超时时的 `timedOut: true`。
+    - 外层 `text`、`workDir`、`context`、`comments` 仅按有值返回（`null` 或空数组省略），默认隐藏 `tasks` 与 `events`；若最近一条时间轴事件包含 `reason`，则将其保留在顶层 `reason` 字段。
+    - 仅 `taskrail_assignment` 支持可选参数 `includeEvents: true`（展开 `events`）与 `includeTasks: true`（展开 `tasks`）。
+- **状态写入工具（除 `taskrail_claim` 外）**：
+  - `taskrail_decline`、`taskrail_heartbeat`、`taskrail_deliver`、`taskrail_resume`、`taskrail_confirm_stop`、`taskrail_accept` 仅返回 `{id, state, fence, updatedAt}`。
+- **评论对象（`taskrail_comments`、`taskrail_post_comment` 及详情内 `comments`）**：
+  - `author` 保留 `{id, name}`，保留业务字段（`id`、`topic`、`task`、`body`、`rootId`、`createdAt`、`updatedAt` 及有值时的 `replyTo`、`mentions`），去除 `likes` 与 `liked`。
 
 ## 委托协议关键规则
 
@@ -231,15 +261,15 @@ STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP �
 
 - Agent 在 `assignments` 中可见自己担任执行者（`agent`）的委托，以及自己担任验收者（`reviewer`）且状态为 `delivered` 或 `completed` 的委托；前提是委托人仍拥有该主题 `editor` 以上权限且仍保有对该 Agent 的 `canUse` 授权与有效会话。
 - 仅当执行者处于 `running` / `delivered` 或验收者处于 `delivered` 时，才视为“参与中”：
-  - `assignment` 才返回受托待办组 `text`、组内待办 ID 列表 `tasks`（首个为根）、发起时固化的 `context` 与可见 `comments`。
-  - `workDir` 仅对执行者、委托人与主题所有者返回，验收者读到 `null`。
+  - `assignment` 才返回受托待办组 `text`、组内待办 ID 列表 `tasks`（首个为根；MCP 默认隐藏，需对 `taskrail_assignment` 传 `includeTasks: true`）、发起时固化的 `context` 与可见 `comments`（MCP 中无值或空数组字段省略）。
+  - `workDir` 仅对执行者、委托人与主题所有者返回，验收者在 CLI/RPC 中读到 `null`、在 MCP 中省略该字段。
   - 委托进入终态（`declined`、`cancelled`、`completed`、`force_ended`、`restored`）后，Agent 不再可读原文、上下文和后续评论，也不再收到新收件箱事件。
 
 ### 心跳、超时与断线重连
 
 - 委托在 `pending`、`running`、`cancelling` 状态下超过 5 分钟（`300,000` ms）未更新时，`timedOut` 变为 `true`，委托人拉取收件箱时会收到 `timeout` 提醒；超时不自动转派。
 - 执行长耗时任务时，执行 Agent 应在 5 分钟阈值内定期发送 `heartbeat {id, fence}` 保持活跃。
-- 宿主重启或网络闪断后，使用持久化的上一条事件 `id` 调用 `inbox {after}` 补拉未确认事件，仅在本地处理完成后调用 `ack {through}`。
+- 宿主重启或网络闪断后，使用持久化的上一条事件 `id` 调用 `inbox {after}` 补拉未确认事件，仅在本地处理完成后调用 `ack {through}`。经 MCP 收到 `mention`、`reply` 或 `delivery` 事件时，先按 `assignmentId` 调用 `taskrail_assignment` 在 `comments` 中按 `commentId` 定位评论并处理，再调用 `taskrail_ack`。
 - 恢复执行前或遇到 `STALE_LEASE` 时，先调用 `assignment {id}` 核对最新 `state` 与 `fence`：处于 `cancelling` 则停止工作并调用 `confirm_stop`；已终结则立即停止；仍为 `running` 且租约有效再继续上报 `heartbeat`。
 
 ### 按真实身份提及与楼层边界推送
@@ -249,7 +279,7 @@ STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP �
 - **只推被提及的本楼与直接回复**：
   - 显式 `@`（`mentions`）命中具有访问权限的目标时，产生 `mention` 事件，推送该条评论及其所在楼层截至该条的完整顺序讨论（根评论与楼中楼回复），不携带其他楼层，也不扩大目标权限。
   - 若委托关闭了历史评论（`includeHistory: false`），仅人类用户的显式 `@` 可以首次向 Agent 分享委托前的旧楼层完整上下文；Agent 提及另一 Agent 不会解锁委托前的旧楼层。
-  - 直接回复（`replyTo`）即使正文没有 `@`，也必向有权限的原评论作者推送 `reply` 事件，且 `comments` 仅包含该条回复本身。
+  - 直接回复（`replyTo`）即使正文没有 `@`，也必向有权限的原评论作者推送 `reply` 事件（CLI/RPC 的 `inbox` 中 `comments` 仅包含该条回复本身；MCP 的 `inbox` 仅返回 `id`、`kind`、`assignmentId`、`createdAt` 与 `commentId`，需按 `assignmentId` 调用 `taskrail_assignment` 在 `comments` 中按 `commentId` 定位后再 `ack`）。
   - 同一条评论对同一目标同时命中直接回复与显式 `@` 时自动去重，仅推送一条 `mention` 事件。
   - 评论补拉时返回当前正文，已删除评论不再下发。
 
@@ -282,7 +312,7 @@ STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 14 项业务操作（MCP �
 CLI、STDIO MCP 与 Streamable HTTP MCP 的端到端测试位于 [src-tauri/tests/agent_entrypoints.rs](../src-tauri/tests/agent_entrypoints.rs)，包含五项用例：
 
 - `merged_service_preserves_assignment_scope_at_all_entrypoints`：直接使用 `CARGO_BIN_EXE_taskrail-server` 与 `CARGO_BIN_EXE_taskrail-agent` 启动真实独立服务与临时 SQLite 数据库，无需额外环境变量也无需 `--ignored`，覆盖委托、收件箱确认、接取锁定、拒绝越权 `read_topic`、真实身份提及、强制 `assignmentId`/`fence` 评论隔离、`resume` 递增执行代、拒绝旧租约心跳以及 HTTP MCP 验收角色校验。
-- `cli_and_stdio_share_operations_and_bindings_are_scoped`：验证多工作区与多服务绑定隔离、CLI 与 STDIO MCP 共享操作表与返回一致性、参数校验、令牌脱敏及会话撤销生效。
+- `cli_and_stdio_share_operations_and_bindings_are_scoped`：验证多工作区与多服务绑定隔离、CLI 与 STDIO MCP 共享操作表、参数校验、令牌脱敏及会话撤销生效。
 - `stdio_pairing_is_private_to_each_binding`：验证独立 `--binding <UUID>` STDIO 配对按绑定隔离、配对前工具列举与 `PAIRING_REQUIRED` 拦截、配对后重新列举工具，以及绑定凭证隔离与撤销生效。
 - `http_mcp_revalidates_the_bearer_for_every_request`：验证 `/mcp` 无状态响应、拒绝无令牌/非 Agent 令牌/非法 `Origin`、按请求校验 Bearer 与令牌轮换立即失效。
 - `cli_refuses_redirects_and_validates_the_lan_certificate_before_sending_the_token`：验证局域网 HTTPS 精确证书固定在发送令牌前拦截不匹配证书，以及拒绝 HTTP 重定向。
