@@ -3,12 +3,13 @@
   import { t } from '../i18n';
   import ProjectIcon from '../ProjectIcon.svelte';
 
-  let { title, busy, back, home, detail }: {
+  let { title, busy, back, home, detail, headingEnd }: {
     title: string;
     busy: boolean;
     back: () => void;
     home: Snippet;
     detail: Snippet;
+    headingEnd?: Snippet;
   } = $props();
 
   let root: HTMLDivElement;
@@ -60,6 +61,7 @@
           <ProjectIcon icon="lucide:arrow-left" />
         </button>
         <h3>{title}</h3>
+        {@render headingEnd?.()}
       </header>
       <div class="tr-settings-form">
         {@render detail()}

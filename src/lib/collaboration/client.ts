@@ -62,6 +62,18 @@ export interface AgentGrant {
   rights: AgentRights;
 }
 
+export interface AgentBinding {
+  state: 'none' | 'pending' | 'paired' | 'http';
+  bindingId: string | null;
+  expires: number | null;
+}
+
+export interface AgentPairing {
+  bindingId: string;
+  code: string;
+  expires: number;
+}
+
 export interface ServiceInfo {
   running: boolean;
   lan: boolean;
@@ -98,6 +110,10 @@ export type TopicRpcAction =
   | 'role'
   | 'set_member'
   | 'create_agent'
+  | 'provision_agent'
+  | 'agent_binding'
+  | 'issue_agent_pairing'
+  | 'cancel_agent_pairing'
   | 'agents'
   | 'agent_grants'
   | 'set_agent_rights'
@@ -331,6 +347,30 @@ export function createAgent(
 
 export function listAgents(remote?: RemoteService | null): Promise<AgentGrant[]> {
   return rpc<AgentGrant[]>('agents', {}, remote);
+}
+
+export function provisionAgent(
+  params: { name: string; avatar: string | null },
+  remote?: RemoteService | null,
+): Promise<Profile> {
+  return rpc<Profile>('provision_agent', {
+    name: params.name.trim(),
+    avatar: normalizeAvatarInput(params.avatar),
+  }, remote);
+}
+
+export function getAgentBinding(agent: string, remote?: RemoteService | null): Promise<AgentBinding> {
+  return rpc<AgentBinding>('agent_binding', { agent }, remote);
+}
+
+export function issueAgentPairing(agent: string, remote?: RemoteService | null): Promise<AgentPairing> {
+  return rpc<AgentPairing>('issue_agent_pairing', { agent }, remote);
+}
+
+export async function cancelAgentPairing(
+  agent: string, bindingId: string, remote?: RemoteService | null,
+): Promise<void> {
+  await rpc<null>('cancel_agent_pairing', { agent, bindingId }, remote);
 }
 
 export function listAgentGrants(agent: string, remote?: RemoteService | null): Promise<AgentGrant[]> {

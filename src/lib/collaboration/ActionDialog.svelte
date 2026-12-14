@@ -5,12 +5,13 @@
   import { t } from '../i18n';
   import ProjectIcon from '../ProjectIcon.svelte';
 
-  let { title, busy, close, children, dismissible = true, error = '', confirm, onConfirm }: {
+  let { title, busy, close, children, dismissible = true, showCloseButton = true, error = '', confirm, onConfirm }: {
     title: string;
     busy: boolean;
     close: () => void;
     children: Snippet;
     dismissible?: boolean;
+    showCloseButton?: boolean;
     error?: string;
     confirm?: string;
     onConfirm?: () => void;
@@ -39,7 +40,7 @@
   use:dismissOnOutsidePress={cancel} oncancel={cancel}>
   <header class="tr-dialog-heading">
     <h3>{title}</h3>
-    {#if dismissible}
+    {#if dismissible && showCloseButton}
       <button type="button" class="icon-button" data-settings-back aria-label={$t('关闭对话框')} disabled={busy} onclick={close}>
         <ProjectIcon icon="lucide:x" />
       </button>
