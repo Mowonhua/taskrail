@@ -1,3 +1,4 @@
+import { parseAvatarPreset, presetUrl } from '../avatar-presets';
 import type { TaskAnchor } from '../topics/types';
 import { message } from './messages';
 import type { AssignmentPreferences } from './preferences';
@@ -51,6 +52,8 @@ export async function changeAssignment(
 }
 
 export function avatarUrl(avatar: string | null) {
+  const preset = parseAvatarPreset(avatar);
+  if (preset) return presetUrl(preset);
   return avatar && avatar.length <= 256 * 1024 && /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(avatar)
     ? avatar : null;
 }

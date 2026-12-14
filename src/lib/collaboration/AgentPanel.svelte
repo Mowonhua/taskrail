@@ -299,7 +299,7 @@
 
 {#snippet detail()}
   <form class="tr-collab-details-body" onsubmit={saveAgent}>
-    <AvatarEditor name={draftName || 'A'} bind:avatar={draftAvatar} bind:busy={readingAvatar} disabled={working} />
+    <AvatarEditor kind="agent" name={draftName || 'A'} bind:avatar={draftAvatar} bind:busy={readingAvatar} disabled={working} />
     <label class="tr-collab-field">
       <span>{$t('Agent 名称')}</span>
       <input type="text" data-first-field bind:value={draftName} placeholder={$t('例如：小墨、整理助手')}

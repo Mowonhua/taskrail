@@ -1,6 +1,7 @@
 <script lang="ts">
   import ProjectIcon from '../ProjectIcon.svelte';
   import { normalizeProjectEmoji, parseProjectIcon } from '../project-icons';
+  import { parseAvatarPreset, presetUrl } from '../avatar-presets';
   import { isSafeAvatarDataUrl } from './connections';
 
   interface Props {
@@ -11,7 +12,11 @@
 
   let { name, avatar = null, size = 'md' }: Props = $props();
 
-  const imageUrl = $derived(isSafeAvatarDataUrl(avatar) ? avatar : null);
+  const imageUrl = $derived.by(() => {
+    if (isSafeAvatarDataUrl(avatar)) return avatar;
+    const preset = parseAvatarPreset(avatar);
+    return preset ? presetUrl(preset) : null;
+  });
   const icon = $derived(avatar && avatar.length <= 128 ? avatar : null);
   const projectIcon = $derived(parseProjectIcon(icon));
   const glyph = $derived(normalizeProjectEmoji(icon));

@@ -170,8 +170,42 @@ describe('服务与连接', () => {
     click('编辑资料');
     fill('input[maxlength="64"]', updated.name);
     flushSync(() => target.querySelector<HTMLButtonElement>('[aria-label="更换头像"]')!.click());
+    expect(target.querySelector('dialog[open]')).not.toBeNull();
+    expect(target.querySelector('dialog [title="樱花发夹"]')).not.toBeNull();
+    expect(target.querySelector('dialog [title="花朵"]')).toBeNull();
+    for (const [category, option] of [
+      ['发型', '樱花发夹'], ['眼睛', '笑眼'], ['嘴巴', '大笑'], ['肤色', '暖沙'], ['背景', '湖蓝'],
+    ]) {
+      click(category);
+      const selected = target.querySelector<HTMLButtonElement>(`dialog [title="${option}"]`)!;
+      flushSync(() => selected.click());
+      expect(selected.getAttribute('aria-pressed')).toBe('true');
+    }
+    click('使用头像');
+    const image = target.querySelector<HTMLImageElement>('.tr-avatar-trigger img')!;
+    const svg = new DOMParser().parseFromString(decodeURIComponent(image.src.split(',')[1]), 'image/svg+xml');
+    expect(svg.documentElement.getAttribute('shape-rendering')).toBe('crispEdges');
+    const [left, top, size] = svg.documentElement.getAttribute('viewBox')!.split(' ').map(Number);
+    const radius = size / 2;
+    const pixels = svg.querySelectorAll('rect[width="1"][height="1"]');
+    expect(pixels.length).toBeGreaterThan(0);
+    for (const pixel of pixels) {
+      const x = Number(pixel.getAttribute('x'));
+      const y = Number(pixel.getAttribute('y'));
+      expect(Number.isInteger(x) && Number.isInteger(y)).toBe(true);
+      const dx = Math.abs(x + 0.5 - left - radius) + 0.5;
+      const dy = Math.abs(y + 0.5 - top - radius) + 0.5;
+      expect(Math.hypot(dx, dy)).toBeLessThanOrEqual(radius - 1);
+    }
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-avatar-trigger')!.click());
+    expect(target.querySelector<HTMLImageElement>('dialog .preview img')?.src).toBe(image.src);
     fill('input[aria-label="头像"]', '茶');
-    click('使用此图标');
+    click('使用头像');
+    const fileInput = target.querySelector<HTMLInputElement>('.tr-avatar-editor input[type=file]')!;
+    const chooseFile = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-avatar-camera')!.click());
+    expect(chooseFile).toHaveBeenCalledOnce();
+    expect(target.querySelector('dialog')).toBeNull();
     click('保存资料');
     await displayed('资料已更新');
     expect(onProfileUpdated).toHaveBeenCalledWith({ remote: null, connectionId: 'local', profile: updated });
@@ -291,8 +325,18 @@ describe('Agent 管理', () => {
     replies.agents = [grant];
     click('新建 Agent');
     fill('input[placeholder*="小墨"]', '小墨');
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-avatar-trigger')!.click());
+    expect(target.querySelector('dialog [title="樱花发夹"]')).toBeNull();
+    for (const [category, label] of [['形状', '云朵'], ['眼睛', '眨眼'], ['颜色', '湖蓝']]) {
+      click(category);
+      flushSync(() => target.querySelector<HTMLButtonElement>(`dialog [title="${label}"]`)!.click());
+    }
+    click('使用头像');
+    expect(target.querySelector('.tr-avatar-trigger img')?.getAttribute('src')).toMatch(/^data:image\/svg\+xml,/);
     click('创建 Agent');
     await displayed('轮换登录凭证');
+    expect(requests.find(request => request.action === 'create_agent')?.params)
+      .toMatchObject({ avatar: 'avatar:agent:cloud:wink:blue' });
     expect(target.textContent).toContain('session');
     expect(target.querySelector('.tr-subpage')).toBeNull();
     expect(target.querySelector('.tr-agent-choice')?.getAttribute('aria-pressed')).toBe('true');

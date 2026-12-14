@@ -8,6 +8,7 @@
   import { locale, t } from '../i18n';
   import SettingsFlow from './SettingsFlow.svelte';
   import ActionDialog from './ActionDialog.svelte';
+  import { focusTab } from './tabs';
   import AvatarEditor from './AvatarEditor.svelte';
   import { isTopicError } from '../topics/errors';
   import AccountAvatar from './AccountAvatar.svelte';
@@ -322,23 +323,6 @@
     });
   }
 
-  function focusConnectionTab(event: KeyboardEvent) {
-    const group = event.currentTarget as HTMLElement;
-    const tabs = [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    const index = tabs.indexOf(event.target as HTMLButtonElement);
-    if (index < 0) return;
-    let next: number;
-    switch (event.key) {
-      case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
-      case 'ArrowRight': next = (index + 1) % tabs.length; break;
-      case 'Home': next = 0; break;
-      case 'End': next = tabs.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    tabs[next].focus();
-  }
-
   function switchMode(mode: typeof connectMode): void {
     if (mode === connectMode) return;
     connectMode = mode;
@@ -536,7 +520,7 @@
 {#snippet detail()}
   {#if subpage === 'profile'}
     <form class="tr-collab-details-body" onsubmit={handleSaveProfile}>
-      <AvatarEditor name={profileName || activeConnection?.profile.name || '?'} bind:avatar={profileAvatar}
+      <AvatarEditor kind="user" name={profileName || activeConnection?.profile.name || '?'} bind:avatar={profileAvatar}
         disabled={working} bind:busy={readingAvatar} />
       <label class="tr-collab-field">
         <span>{$t('账户姓名')}</span>
@@ -551,7 +535,7 @@
   {:else}
     <p class="tr-collab-note">{$t('连接远端不会自动上传本机主题。')}</p>
     {#if page === 'account'}
-      <div class="tr-collab-tabs" role="tablist" tabindex="-1" onkeydown={focusConnectionTab} aria-label={$t('添加账户')}>
+      <div class="tr-collab-tabs" role="tablist" tabindex="-1" onkeydown={focusTab} aria-label={$t('添加账户')}>
         <button
           type="button"
           role="tab"

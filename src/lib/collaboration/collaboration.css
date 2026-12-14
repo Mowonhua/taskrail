@@ -329,6 +329,18 @@
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
+.tr-action-dialog[open]:has(> .avatar-designer) {
+  display: flex;
+  flex-direction: column;
+  width: min(576px, calc(100vw - 32px));
+}
+@media (max-height: 510px) {
+  .tr-action-dialog[open]:has(> .avatar-designer) {
+    max-height: calc(100dvh - 16px);
+    padding-block: 10px;
+  }
+  .tr-action-dialog:has(> .avatar-designer) .tr-dialog-heading { margin-bottom: 4px; }
+}
 .tr-action-dialog::backdrop { background: var(--backdrop); }
 .tr-dialog-heading, .tr-subpage-heading {
   display: flex;
@@ -472,7 +484,8 @@
   gap: 16px;
   margin-block: 6px 12px;
 }
-.tr-avatar-trigger { position: relative; padding: 0; border-radius: 50%; }
+.tr-avatar-buttons { position: relative; display: flex; }
+.tr-avatar-trigger { display: flex; padding: 0; border-radius: 50%; }
 .tr-avatar-trigger .tr-collab-avatar { width: 84px; height: 84px; font-size: 32px; }
 .tr-avatar-trigger .tr-collab-avatar .project-icon { width: 40px; height: 40px; flex-basis: 40px; }
 .tr-avatar-trigger .project-icon-glyph { font-size: 40px; }
@@ -485,30 +498,17 @@
   place-items: center;
   width: 30px;
   height: 30px;
+  padding: 0;
   border: 2px solid var(--surface);
   border-radius: 50%;
   background: var(--sidebar);
   color: var(--ink);
 }
-.tr-avatar-trigger:is(:hover, :focus-visible, [aria-expanded=true]) .tr-avatar-camera {
+.tr-avatar-camera:is(:hover, :focus-visible) {
   background: var(--accent);
   color: var(--canvas);
 }
 .tr-avatar-camera .project-icon { color: inherit; }
-.tr-avatar-glyph {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  width: 100%;
-}
-.tr-collab-avatar-controls {
-  justify-content: center;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 
 .tr-collab-avatar-input {
   min-width: 0;
@@ -782,7 +782,7 @@
   .tr-subpage { animation: tr-detail-in 180ms ease-out; }
   .tr-page-return { animation: tr-return 170ms ease-out; }
   .tr-collab-check input { transition: background-color 120ms, border-color 120ms; }
-  .tr-grant-confirm, .tr-collab-avatar-controls, .tr-action-dialog[open],
+  .tr-grant-confirm, .tr-action-dialog[open],
   .tr-service-actions:not([hidden]), .tr-collab-agent-detail,
   :is(.tr-service-panel, .tr-agent-panel) details[open] > .tr-collab-details-body {
     animation: surface-in 140ms ease-out;

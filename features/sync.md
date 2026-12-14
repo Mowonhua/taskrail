@@ -113,16 +113,19 @@
 | 关键实现 | src/lib/collaboration/AvatarEditor.svelte::<module> |
 | 主入口 | src/App.svelte::resolveConflict |
 | 关键实现 | src/lib/collaboration/AccountAvatar.svelte::<module> |
-| 关键实现 | src/lib/collaboration/AvatarEditor.svelte::<module> |
+| 关键实现 | src/lib/collaboration/AvatarDialog.svelte::<module> |
+| 关键实现 | src/lib/avatar-presets.ts::parseAvatarPreset |
+| 关键实现 | src/lib/avatar-presets.ts::presetUrl |
+| 关键实现 | src/lib/pixel-avatar.ts::pixelAvatarSvg |
 | 关键实现 | src/lib/SettingsPanel.svelte::<module> |
 
 ### 行为场景
 
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
-| S-01 | 正常 | 点击侧栏头像直达“账户”，显示当前账户和所属服务，可编辑资料、切换账户、退出登录、管理设备会话和邀请码。添加账户、编辑资料和配对设备使用设置右侧二级页面，保留分类导航，点击返回或按 Esc 恢复上级列表位置和焦点。登录和受邀注册切换地址时清除旧密码、证书与邀请码。“服务”支持管理本机服务、查看地址与复制证书、刷新或断开远端连接、扫码和粘贴配对。两页切换保留所选账户，连接或保存成功后返回上级页面。断开不上传主题，退出登录和撤销凭证需在弹窗中确认。桌面与手机全主题明暗模式均不横向溢出，浏览器预览不伪造本机账户 | scripts/test-sync-ui.mjs::<module>, src/lib/collaboration/panels.spec.ts::服务与连接 > 手动开启局域网后二维码只包含 HTTPS 地址、证书和一次性配对码, src/lib/session/app-integration.test.ts::主界面多服务接线 > 头像直达账户\，登录和配对分别在账户与服务页, src/lib/collaboration/panels.spec.ts::服务与连接 > 预览不伪造本机账户, src/lib/collaboration/panels.spec.ts::服务与连接 > 扫码和粘贴并列连接\，切换与断开不上传主题\，注销只撤销所选会话, src/lib/collaboration/panels.spec.ts::服务与连接 > 修改本机资料并签发独立邀请\，撤销后清除邀请码, src/lib/collaboration/panels.spec.ts::服务与连接 > 受邀注册清除上个地址的密码和邀请码\，撤销当前会话后回到本机 |
+| S-01 | 正常 | 点击侧栏头像直达“账户”，显示当前账户和所属服务，可编辑资料、切换账户、退出登录、管理设备会话和邀请码。编辑资料时点击头像打开预设弹窗，按发型、眼睛、嘴巴、肤色和背景分类组合 24×24 像素的正面方脸头像。背景铺满圆形，人物头部、发型和配饰完整显示并与圆边留有间距。切换分类保留其他选择，重新打开可继续调整。输入表情或选择预设时实时预览，统一点击“使用头像”确认，也可清除头像。Esc 只关闭弹窗。点击右下角相机直接选择图片，页面内不展开控件。添加账户、编辑资料和配对设备使用设置右侧二级页面，保留分类导航，点击返回或按 Esc 恢复上级列表位置和焦点。登录和受邀注册切换地址时清除旧密码、证书与邀请码。“服务”支持管理本机服务、查看地址与复制证书、刷新或断开远端连接、扫码和粘贴配对。两页切换保留所选账户，连接或保存成功后返回上级页面。断开不上传主题，退出登录和撤销凭证需在弹窗中确认。桌面与手机全主题明暗模式均不横向溢出，浏览器预览不伪造本机账户 | scripts/test-sync-ui.mjs::<module>, src/lib/collaboration/panels.spec.ts::服务与连接 > 手动开启局域网后二维码只包含 HTTPS 地址、证书和一次性配对码, src/lib/session/app-integration.test.ts::主界面多服务接线 > 头像直达账户\，登录和配对分别在账户与服务页, src/lib/collaboration/panels.spec.ts::服务与连接 > 预览不伪造本机账户, src/lib/collaboration/panels.spec.ts::服务与连接 > 扫码和粘贴并列连接\，切换与断开不上传主题\，注销只撤销所选会话, src/lib/collaboration/panels.spec.ts::服务与连接 > 修改本机资料并签发独立邀请\，撤销后清除邀请码, src/lib/collaboration/panels.spec.ts::服务与连接 > 受邀注册清除上个地址的密码和邀请码\，撤销当前会话后回到本机 |
 | S-02 | 正常 | 共享成员面板按绑定服务与账户读取成员，非所有者隐藏授权操作；所有者可添加成员、修改角色（失败还原并保留错误）及显式传 `null` 移除成员，切换主题忽略前一主题迟到的账户查询结果 | src/lib/collaboration/panels.spec.ts::共享成员 > 错误服务或账户不读取成员\，非所有者不显示授权操作, src/lib/collaboration/panels.spec.ts::共享成员 > 添加评论者\，修改失败时还原权限并保留错误\，移除显式发送 null, src/lib/collaboration/panels.spec.ts::共享成员 > 切换主题后不使用前一主题迟到的账户查询结果 |
-| S-03 | 正常 | Agent 管理面板按名称与权限列出可选个体，点击切换管理对象。新建和编辑 Agent 在二级页面填写名称、点击头像选择图片或输入表情，提交成功返回列表，新建后选中新 Agent。登录凭证和成员授权默认折叠，吊销登录凭证须在弹窗中确认。展开成员授权后按列显示使用权与管理权，点击“添加成员”在弹窗中填写姓名和权限，提交成功后保持成员授权展开。已有成员逐项勾选即保存，取消最后一项或点击“移除”需在行内确认，唯一管理者的管理权与移除操作不可用；仅持使用权时隐藏管理操作，管理权被服务端收回或切换服务时立即清除凭证显示与迟到响应 | src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建个体\，轮换并吊销凭证\，为用户单独授予管理权, src/lib/collaboration/panels.spec.ts::Agent 管理 > 取消最后一项权限先确认移除\，唯一管理者保留管理权, src/lib/collaboration/panels.spec.ts::Agent 管理 > 管理权被服务端收回时立即清除之前显示的凭证和授权操作, src/lib/collaboration/panels.spec.ts::Agent 管理 > 切换服务后丢弃迟到的凭证\，只有使用权时隐藏管理操作 |
+| S-03 | 正常 | Agent 管理面板按名称与权限列出可选个体，点击切换管理对象。新建和编辑 Agent 在二级页面填写名称、点击头像在弹窗中按形状、眼睛和颜色分类组合几何图形、白色双眼和主体色。背景铺满圆形，图形轮廓与圆边留有间距。切换分类时保留预览，也可输入表情、清除头像或通过相机按钮直接选择图片，提交成功返回列表，新建后选中新 Agent。登录凭证和成员授权默认折叠，吊销登录凭证须在弹窗中确认。展开成员授权后按列显示使用权与管理权，点击“添加成员”在弹窗中填写姓名和权限，提交成功后保持成员授权展开。已有成员逐项勾选即保存，取消最后一项或点击“移除”需在行内确认，唯一管理者的管理权与移除操作不可用；仅持使用权时隐藏管理操作，管理权被服务端收回或切换服务时立即清除凭证显示与迟到响应 | src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建个体\，轮换并吊销凭证\，为用户单独授予管理权, src/lib/collaboration/panels.spec.ts::Agent 管理 > 取消最后一项权限先确认移除\，唯一管理者保留管理权, src/lib/collaboration/panels.spec.ts::Agent 管理 > 管理权被服务端收回时立即清除之前显示的凭证和授权操作, src/lib/collaboration/panels.spec.ts::Agent 管理 > 切换服务后丢弃迟到的凭证\，只有使用权时隐藏管理操作 |
 | S-04 | 正常 | 断网编辑时界面提示等待同步，恢复联网自动合并异段修改；同处冲突或离线期间权限恢复时呈现比较并处理入口，对照展示双方正文并由用户明确选择保留当前编辑或选用最新版本 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 断网自动保存为待同步草稿\，上线重放并保留远端非重叠编辑, src/lib/session/app-integration.test.ts::主界面多服务接线 > 断网期间同处改动保留双方\，经明确选择采用远端, src/lib/session/app-integration.test.ts::主界面多服务接线 > 离线编辑期间权限恢复\，重开后显示两份异段修改\，确认保留当前编辑才提交 |
 
 ## F-SYN-004 活动主题实时协作与选区光标
