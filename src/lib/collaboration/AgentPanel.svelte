@@ -298,7 +298,7 @@
   busy={working} {error} back={() => { agentForm = null; clearFeedback(); }} {home} {detail} />
 
 {#snippet detail()}
-  <form class="tr-collab-details-body" onsubmit={saveAgent}>
+  <form class="tr-profile-form" onsubmit={saveAgent}>
     <AvatarEditor kind="agent" name={draftName || 'A'} bind:avatar={draftAvatar} bind:busy={readingAvatar} disabled={working} />
     <label class="tr-collab-field">
       <span>{$t('Agent 名称')}</span>

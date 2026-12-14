@@ -519,7 +519,7 @@
 
 {#snippet detail()}
   {#if subpage === 'profile'}
-    <form class="tr-collab-details-body" onsubmit={handleSaveProfile}>
+    <form class="tr-profile-form" onsubmit={handleSaveProfile}>
       <AvatarEditor kind="user" name={profileName || activeConnection?.profile.name || '?'} bind:avatar={profileAvatar}
         disabled={working} bind:busy={readingAvatar} />
       <label class="tr-collab-field">
@@ -533,7 +533,7 @@
       </div>
     </form>
   {:else}
-    <p class="tr-collab-note">{$t('连接远端不会自动上传本机主题。')}</p>
+    {@const connectionNote = $t('连接远端不会自动上传本机主题。')}
     {#if page === 'account'}
       <div class="tr-collab-tabs" role="tablist" tabindex="-1" onkeydown={focusTab} aria-label={$t('添加账户')}>
         <button
@@ -559,7 +559,7 @@
           {$t('受邀注册')}
         </button>
       </div>
-      <form class="tr-collab-details-body" onsubmit={handleAuth} autocomplete="off">
+      <form class="tr-auth-form" onsubmit={handleAuth} autocomplete="off">
         <label class="tr-collab-field">
           <span>{$t('服务地址')}</span>
           <input
@@ -601,45 +601,52 @@
             />
           </label>
         {/if}
-        <label class="tr-collab-field">
-          <span>{$t('账户姓名')}</span>
-          <input type="text" bind:value={authName} disabled={working} placeholder={$t('输入姓名')} autocomplete="off" />
-        </label>
-        <label class="tr-collab-field">
-          <span>{$t('密码')}</span>
-          <input
-            type="password"
-            bind:value={authPassword}
-            disabled={working}
-            placeholder={connectMode === 'register' ? $t('至少 12 个字符') : ''}
-            autocomplete="off"
-          />
-        </label>
+        <div class="tr-auth-credentials">
+          <label class="tr-collab-field">
+            <span>{$t('账户姓名')}</span>
+            <input type="text" bind:value={authName} disabled={working} placeholder={$t('输入姓名')} autocomplete="off" />
+          </label>
+          <label class="tr-collab-field">
+            <span>{$t('密码')}</span>
+            <input
+              type="password"
+              bind:value={authPassword}
+              disabled={working}
+              placeholder={connectMode === 'register' ? $t('至少 12 个字符') : ''}
+              autocomplete="off"
+            />
+          </label>
+        </div>
         <div class="tr-collab-actions">
+          <p class="tr-collab-note">{connectionNote}</p>
           <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working}>
             {connectMode === 'register' ? $t('注册并登录') : $t('登录')}
           </button>
         </div>
       </form>
     {:else}
-      {#if canScan}
-        <button type="button" class="tr-collab-btn tr-collab-btn-primary tr-scan" data-first-field disabled={working}
-          onclick={() => handlePair(true)}>
-          <ProjectIcon icon="lucide:scan-line" />{$t('扫描二维码')}
-        </button>
-      {/if}
-      <label class="tr-collab-field">
-        <span>{$t('配对信息')}</span>
+      <div class="tr-collab-field">
+        <div class="tr-collab-heading">
+          <label class="tr-collab-field" for="tr-pair-input">{$t('配对信息')}</label>
+          {#if canScan}
+            <button type="button" class="tr-collab-btn tr-collab-btn-text tr-scan" data-first-field disabled={working}
+              onclick={() => handlePair(true)}>
+              <ProjectIcon icon="lucide:scan-line" />{$t('扫描二维码')}
+            </button>
+          {/if}
+        </div>
         <textarea
+          id="tr-pair-input"
           disabled={working}
           bind:value={pairInput}
           placeholder={$t('粘贴配对信息 JSON')}
           autocapitalize="off"
           spellcheck={false}
         ></textarea>
-      </label>
+      </div>
       <div class="tr-collab-actions">
-        <button type="button" class="tr-collab-btn" class:tr-collab-btn-primary={!canScan}
+        <p class="tr-collab-note">{connectionNote}</p>
+        <button type="button" class="tr-collab-btn tr-collab-btn-primary"
           disabled={working || !pairInput.trim()} onclick={() => handlePair(false)}>
           {$t('连接')}
         </button>

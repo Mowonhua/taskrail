@@ -19,6 +19,11 @@ try {
         if (mobile) url.searchParams.set('mobile', '');
         await page.goto(url.href);
         await dialog.getByRole('button', { name: '配对设备', exact: true }).click();
+        const pairing = dialog.getByRole('textbox', { name: '配对信息' });
+        assert(await pairing.evaluate(input => {
+          const pane = input.closest('.tr-subpage');
+          return input.offsetWidth === pane.clientWidth && pane.scrollWidth === pane.clientWidth;
+        }), `${theme}/${mode} 配对输入框应占满二级页面内容宽度且不横向溢出`);
         if (mobile) {
           assert.equal(await dialog.getByText('编辑资料', { exact: true }).count(), 0);
           await dialog.getByRole('button', { name: '扫描二维码' }).click();

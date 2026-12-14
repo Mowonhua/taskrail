@@ -21,7 +21,6 @@
     onOpenLink: (url: string) => void;
   }
   let { supported, mobile = false, currentVersion, status, autoCheck, autoDownload, onCheck, onDownload, onInstall, onRetry, onPreferences, onOpenLink }: Props = $props();
-  const busy = $derived(['checking', 'downloading', 'installing'].includes(status.kind));
   const progress = $derived(status.totalBytes ? Math.min(100, Math.floor((status.downloadedBytes ?? 0) / status.totalBytes * 100)) : undefined);
   const downloadSize = $derived(status.downloadedBytes === undefined ? '' : status.totalBytes ? `${formatBytes(status.downloadedBytes)} / ${formatBytes(status.totalBytes)}` : formatBytes(status.downloadedBytes));
   const downloadSpeed = $derived(status.bytesPerSecond === undefined ? '' : `${formatBytes(status.bytesPerSecond)}/s`);
@@ -43,79 +42,112 @@
   };
 </script>
 
-<p class="update-version">{$t('当前版本')} <span>{currentVersion}</span></p>
-{#if supported}
-  <div class="update-preferences">
-    <label class="check-label update-option">
-      {$t('启动时检查更新')}
-      <span class="update-control">
-        <input type="checkbox" role="switch" aria-label={$t('启动时检查更新')} checked={autoCheck} disabled={status.kind === 'installing'} onchange={event => onPreferences(event.currentTarget.checked, autoDownload)}/>
-        <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
-      </span>
-    </label>
-    <label class="check-label update-option">
-      {$t('自动下载更新')}
-      <span class="update-control">
-        <input type="checkbox" role="switch" aria-label={$t('自动下载更新')} checked={autoDownload} disabled={status.kind === 'installing'} onchange={event => onPreferences(autoCheck, event.currentTarget.checked)}/>
-        <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
-      </span>
-    </label>
-  </div>
-  <div class="update-status" role="status" aria-live="polite">
-    {#if status.kind === 'checking'}<p>{$t('正在检查更新…')}</p>
-    {:else if status.kind === 'current'}<p>{$t('当前已是最新版本。')}</p>
-    {:else if status.kind === 'available'}<p>{$t('发现新版本 {version}', { version: status.version ?? '' })}</p>
-    {:else if status.kind === 'downloading'}
-      <div class="download-progress">
-        <div class="download-stats">
-          <span class="download-label">{$t('正在下载 {version}…', { version: status.version ?? '' })}</span>
-          {#if downloadSize}<span class="download-size">{downloadSize}</span>{/if}
-          {#if downloadSpeed}<span class="download-speed">{downloadSpeed}</span>{/if}
-        </div>
-        <div class="download-bar" role="progressbar" aria-label={$t('更新下载进度')} aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress ?? 0}>
-          <span class="download-bar-fill" class:download-bar-pending={progress === undefined} style:width={progress === undefined ? '40%' : `${progress}%`}></span>
-        </div>
+<div class="update-overview">
+  <div class="update-info">
+    <p class="update-version">{$t('当前版本')} <span>{currentVersion}</span></p>
+    {#if supported}
+      <div class="update-status" role="status" aria-live="polite">
+        {#if status.kind === 'checking'}<p>{$t('正在检查更新…')}</p>
+        {:else if status.kind === 'current'}<p>{$t('当前已是最新版本。')}</p>
+        {:else if status.kind === 'available'}<p>{$t('发现新版本 {version}', { version: status.version ?? '' })}</p>
+        {:else if status.kind === 'downloading'}
+          <div class="download-stats">
+            <span>{$t('正在下载 {version}…', { version: status.version ?? '' })}</span>
+            {#if downloadSize || downloadSpeed}
+              <span class="download-metrics">
+                {#if downloadSize}<span class="download-size">{downloadSize}</span>{/if}
+                {#if downloadSpeed}<span class="download-speed">{downloadSpeed}</span>{/if}
+              </span>
+            {/if}
+          </div>
+          <div class="download-bar" role="progressbar" aria-label={$t('更新下载进度')} aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress}>
+            <span class="download-bar-fill" class:download-bar-pending={progress === undefined} style:width={progress === undefined ? '40%' : `${progress}%`}></span>
+          </div>
+        {:else if status.kind === 'ready'}<p>{$t('新版本 {version} 已准备好安装。', { version: status.version ?? '' })}</p>
+        {:else if status.kind === 'installing'}<p>{$t('正在保存文档并安装更新，请稍候…')}</p>
+        {:else if status.kind === 'error'}<p class="update-error">{$t('更新未完成：{message}', { message: status.message ?? '' })}</p>{/if}
       </div>
-    {:else if status.kind === 'ready'}<p>{$t('新版本 {version} 已准备好安装。', { version: status.version ?? '' })}</p>
-    {:else if status.kind === 'installing'}<p>{$t('正在保存文档并安装更新，请稍候…')}</p>
-    {:else if status.kind === 'error'}<p class="dialog-error">{$t('更新未完成：{message}', { message: status.message ?? '' })}</p>{/if}
+    {:else}
+      <p class="update-status">{$t('检测与自动更新仅在应用中可用。')}</p>
+    {/if}
   </div>
+  {#if supported}
+    {#if ['idle', 'current', 'checking'].includes(status.kind)}
+      <button class="primary" disabled={status.kind === 'checking'} onclick={onCheck}>{$t('检查更新')}</button>
+    {:else if status.kind === 'available'}
+      <button class="primary" onclick={onDownload}>{$t('下载更新')}</button>
+    {:else if status.kind === 'ready'}
+      <button class="primary" onclick={onInstall}>{$t(mobile ? '安装更新' : '安装并重启')}</button>
+    {:else if status.kind === 'error'}
+      <button class="primary" onclick={onRetry}>{$t('重试')}</button>
+    {/if}
+  {/if}
+</div>
+
+{#if supported}
+  <label class="settings-row check-label update-option">
+    {$t('启动时检查更新')}
+    <span class="update-control">
+      <input type="checkbox" role="switch" aria-label={$t('启动时检查更新')} checked={autoCheck} disabled={status.kind === 'installing'} onchange={event => onPreferences(event.currentTarget.checked, autoDownload)}/>
+      <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
+    </span>
+  </label>
+  <label class="settings-row check-label update-option">
+    {$t('自动下载更新')}
+    <span class="update-control">
+      <input type="checkbox" role="switch" aria-label={$t('自动下载更新')} checked={autoDownload} disabled={status.kind === 'installing'} onchange={event => onPreferences(autoCheck, event.currentTarget.checked)}/>
+      <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
+    </span>
+  </label>
   {#if status.body}
     <details class="release-notes">
-      <summary class="release-notes-summary"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>{$t('更新说明')}</summary>
+      <summary class="release-notes-summary">{$t('更新说明')}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></summary>
       <div class="release-notes-body" use:renderMarkdown={status.body}></div>
     </details>
   {/if}
-  <div class="modal-actions update-actions">
-    {#if ['idle', 'current', 'checking'].includes(status.kind)}<button class="primary" disabled={busy} onclick={onCheck}>{$t('检查更新')}</button>{/if}
-    {#if status.kind === 'available'}<button class="primary" onclick={onDownload}>{$t('下载更新')}</button>{/if}
-    {#if status.kind === 'ready'}<button class="primary" onclick={onInstall}>{$t(mobile ? '安装更新' : '安装并重启')}</button>{/if}
-    {#if status.kind === 'error'}<button class="primary" onclick={onRetry}>{$t('重试')}</button>{/if}
-  </div>
-{:else}
-  <p class="update-status">{$t('检测与自动更新仅在应用中可用。')}</p>
 {/if}
 
 <style>
-  .update-version {margin:0;color:var(--muted);font-size:12px;line-height:1.6}
-  .update-version span {margin-left:6px;font-variant-numeric:tabular-nums}
-  .update-preferences {display:grid;margin:24px 0 18px}
-  .update-option {display:flex;align-items:center;justify-content:space-between;gap:24px;min-height:46px;margin:0;padding:10px 0;color:var(--ink);font-size:13px;cursor:pointer}
-  .update-option + .update-option {border-top:1px solid var(--divider-color,var(--line))}
+  .update-overview {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 4px 0 16px;
+  }
+  .update-info { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+  .update-version { margin: 0; font-size: 13px; line-height: 1.6; }
+  .update-version span { margin-left: 6px; font-variant-numeric: tabular-nums; font-weight: 550; }
+  .update-overview button { min-height: 38px; margin-left: auto; padding-inline: 16px; }
+  @media (max-width: 680px) {
+    .update-overview button { min-height: 44px; }
+  }
+  .update-option {
+    grid-template-columns: minmax(0, 1fr) auto;
+    color: var(--ink);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .update-overview + .update-option { border-top: 1px solid var(--divider-color, var(--line)); }
   .update-option:has(input:disabled) {cursor:default;color:var(--muted)}
-  .update-control {position:relative;display:inline-flex;flex-shrink:0}
+  .update-control {position:relative;display:inline-flex}
   /* 原生复选框保留焦点与 Space/整行点击语义；轨道只负责视觉，不另建交互状态。 */
   .update-control input {position:absolute;width:1px;height:1px;margin:0;padding:0;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
   .update-option:hover input:not(:disabled) + :global(.settings-switch-track) {border-color:var(--accent)}
-  .update-status {color:var(--muted);font-size:12px;line-height:1.65}
+  .update-status {margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.65}
   .update-status p {margin:0}
   .update-status:empty {display:none}
-  .update-actions {margin-top:20px}
-  /* 下载区：首行标签与体积/速度两端对齐，数值等宽避免进度跳动时宽度抖动。 */
-  .download-stats {display:flex;align-items:baseline;gap:8px;margin-bottom:8px}
-  .download-label {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .download-size {color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
-  .download-speed {color:var(--accent);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .update-error { color: var(--danger); }
+  .download-stats, .download-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 10px;
+  }
+  .download-stats { margin-bottom: 8px; }
+  .download-metrics { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .download-size { color: var(--ink); }
+  .download-speed { color: var(--accent); }
   .download-bar {height:6px;border-radius:var(--control-radius,6px);background:var(--field-background,var(--surface-alt));box-shadow:var(--field-shadow,none);overflow:hidden}
   .download-bar-fill {display:block;height:100%;border-radius:inherit;background:var(--accent);transition:width .2s ease}
   /* 服务器未给出总大小时进度不可定量，用往返滑动表达进行中状态。 */
@@ -123,15 +155,14 @@
   @keyframes download-pending {from {transform:translateX(-40%)}to {transform:translateX(190%)}}
   @media (prefers-reduced-motion:reduce) {.download-bar-pending {animation:none}}
   /* 折叠行沿用设置面板的摘要模式：箭头随展开旋转，悬停与展开态转强调色。 */
-  .release-notes {margin-top:18px;border-top:1px solid var(--divider-color,var(--line))}
-  .release-notes-summary {display:flex;align-items:center;gap:8px;min-height:40px;cursor:pointer;list-style:none;font-size:12px;color:var(--muted);user-select:none;transition:color .15s}
+  .release-notes {margin-top:10px;border-top:1px solid var(--divider-color,var(--line))}
+  .release-notes-summary {display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:52px;cursor:pointer;list-style:none;font-size:13px;user-select:none;transition:color .15s}
   .release-notes-summary::-webkit-details-marker {display:none}
   .release-notes-summary:hover,.release-notes[open] .release-notes-summary {color:var(--accent)}
   .release-notes-summary:focus-visible {outline:2px solid var(--accent);outline-offset:3px;border-radius:var(--control-radius,5px)}
-  .release-notes-summary>svg {flex-shrink:0;transition:transform .15s}
+  .release-notes-summary>svg {flex-shrink:0;color:var(--muted);transition:transform .15s}
   .release-notes[open] .release-notes-summary>svg {transform:rotate(90deg)}
-  /* 说明区按输入框容器呈现，限高滚动，排版消费通用语义变量。 */
-  .release-notes-body {margin:0 0 16px;padding:12px 14px;border:1px solid var(--field-border,var(--line));border-radius:var(--field-radius,8px);background:var(--field-background,var(--surface));box-shadow:var(--field-shadow,none);max-height:260px;overflow:auto;overscroll-behavior:contain;color:var(--muted);font-size:12px;line-height:1.7}
+  .release-notes-body {padding-bottom:6px;overflow-x:auto;overflow-wrap:anywhere;color:var(--muted);font-size:12px;line-height:1.7}
   .release-notes-body :global(:is(h1,h2,h3,h4,h5,h6)) {margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--ink);line-height:1.5}
   .release-notes-body :global(h1) {font-size:13px}
   .release-notes-body :global(:is(h1,h2,h3,h4,h5,h6):first-child) {margin-top:0}

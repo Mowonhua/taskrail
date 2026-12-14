@@ -481,8 +481,6 @@
 .tr-avatar-editor {
   display: grid;
   justify-items: center;
-  gap: 16px;
-  margin-block: 6px 12px;
 }
 .tr-avatar-buttons { position: relative; display: flex; }
 .tr-avatar-trigger { display: flex; padding: 0; border-radius: 50%; }
@@ -622,29 +620,76 @@
 
 .tr-add-button .project-icon, .tr-current-service .project-icon { color: inherit; }
 .tr-subpage { container-type: inline-size; }
-.tr-subpage-heading { padding-inline-end: 30px; }
+.tr-subpage-heading {
+  padding: 0 30px 14px 0;
+  border-bottom: 1px solid var(--divider-color, var(--line));
+}
 .tr-subpage-heading .icon-button { margin-inline-start: -6px; }
-.tr-settings-form {
-  display: flex;
-  flex-direction: column;
-  width: min(388px, 100%);
-  margin: 32px auto 0;
+.tr-settings-form, .tr-auth-form, .tr-auth-credentials, .tr-profile-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
-.tr-settings-form > .tr-collab-details-body { padding: 0; gap: 18px; }
-.tr-settings-form .tr-collab-actions { justify-content: flex-end; margin-top: 6px; }
-.tr-settings-form .tr-collab-field input { min-height: 40px; }
-.tr-settings-form .tr-collab-field textarea { min-height: 160px; resize: vertical; }
+.tr-settings-form { margin-top: 22px; }
+.tr-settings-form .tr-collab-field > span,
+.tr-settings-form .tr-collab-heading label {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+.tr-settings-form .tr-collab-field input, .tr-auth-certificate input { min-height: 40px; }
+.tr-settings-form textarea {
+  height: clamp(160px, 34dvh, 288px);
+  line-height: 1.6;
+  padding: 12px;
+}
 .tr-settings-form .tr-scan { min-height: 44px; }
 .tr-scan .project-icon { color: inherit; }
-.tr-settings-form .tr-collab-error { margin: 0; }
-.tr-settings-form .tr-collab-tabs { align-self: stretch; background: var(--field-background, var(--surface)); }
-.tr-settings-form .tr-collab-tab { flex: 1; min-height: 34px; }
-.tr-settings-form .tr-collab-note { overflow-wrap: anywhere; }
+.tr-settings-form > .tr-collab-tabs {
+  justify-self: start;
+  background: var(--field-background, var(--surface));
+}
+.tr-settings-form > .tr-collab-tabs .tr-collab-tab { flex: 1 0 auto; min-height: 34px; padding-inline: 18px; }
+.tr-auth-credentials { grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
+.tr-auth-certificate { margin-top: -10px; }
 .tr-auth-certificate summary { font-size: 12px; color: var(--muted); cursor: pointer; }
 .tr-auth-certificate input { width: 100%; margin-top: 8px; }
-.tr-settings-form .tr-collab-actions > .tr-collab-btn { min-height: 38px; }
-.tr-settings-form .tr-collab-actions > .tr-collab-btn-primary { padding-inline: 18px; }
+.tr-settings-form .tr-collab-actions {
+  justify-content: flex-end;
+  gap: 12px;
+}
+.tr-settings-form .tr-collab-actions .tr-collab-note { flex: 1 1 180px; overflow-wrap: anywhere; }
+.tr-settings-form .tr-collab-actions > .tr-collab-btn {
+  min-height: 38px;
+  min-width: 88px;
+  padding-inline: 18px;
+}
+
+@container (min-width: 420px) {
+  .tr-profile-form {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 24px;
+  }
+  .tr-profile-form > .tr-collab-field { grid-area: 1 / 2; }
+  .tr-profile-form > :is(.tr-collab-error, .tr-collab-actions) { grid-column: 1 / -1; }
+}
+
+@container (width < 420px) {
+  .tr-settings-form { margin-top: 14px; }
+  .tr-settings-form, .tr-auth-form, .tr-auth-credentials { gap: 14px; }
+  .tr-settings-form > .tr-collab-tabs { justify-self: stretch; }
+  .tr-settings-form textarea { height: clamp(128px, 25dvh, 220px); }
+}
+
+@media (max-width: 680px) {
+  .tr-subpage-heading { padding: 0 0 8px; }
+  .tr-settings-form .tr-collab-actions > .tr-collab-btn { min-height: 44px; }
+  .tr-auth-certificate summary { line-height: 44px; }
+  .tr-auth-certificate { margin-block: -6px; }
+  .tr-auth-certificate[open] { margin-bottom: 0; }
+  .tr-auth-certificate input { margin-top: 0; }
+}
 
 :is(.tr-service-panel, .tr-agent-panel) :is(.tr-collab-note, .tr-collab-error, .tr-collab-status, .tr-collab-secret-box)[role] {
   margin-block: 8px;
@@ -791,8 +836,6 @@
 
 @container (max-width: 460px) {
   .tr-settings-heading { column-gap: 8px; }
-  .tr-settings-form { margin-top: 22px; }
-  .tr-settings-form .tr-collab-tab { padding-inline: 5px; }
   .tr-grant-table .tr-collab-row-main { gap: 6px; }
   .tr-collab-row-main .tr-collab-row-text strong { white-space: normal; overflow-wrap: anywhere; }
   .tr-service-setting .tr-collab-row-text { flex-basis: 88px; }
@@ -811,7 +854,7 @@
   .tr-subpage-heading .icon-button, .tr-dialog-heading .icon-button { min-width: 44px; min-height: 44px; }
   .tr-subpage-heading .icon-button { margin-inline-start: -12px; }
   .tr-dialog-heading .icon-button { margin-inline-end: -8px; }
-  .tr-action-dialog .tr-collab-btn, .tr-settings-form .tr-collab-btn { min-height: 44px; }
+  .tr-action-dialog .tr-collab-btn { min-height: 44px; }
   .tr-collab-row:not(.tr-service-setting) > .tr-collab-row-main,
   .tr-collab-row:not(.tr-service-setting) > .tr-collab-row-text {
     flex-basis: min(135px, 100%);
