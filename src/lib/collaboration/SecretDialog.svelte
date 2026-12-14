@@ -31,7 +31,7 @@
   }
 </script>
 
-<ActionDialog {title} {close} {error} busy={copying} hideCloseButton>
+<ActionDialog {title} {close} {error} busy={copying} dismissible={false}>
   <p>{description}</p>
   <code class="tr-collab-secret-code">{token}</code>
   <div class="tr-dialog-actions">

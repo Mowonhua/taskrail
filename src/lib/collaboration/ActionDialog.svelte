@@ -5,12 +5,12 @@
   import { t } from '../i18n';
   import ProjectIcon from '../ProjectIcon.svelte';
 
-  let { title, busy, close, children, hideCloseButton = false, error = '', confirm, onConfirm }: {
+  let { title, busy, close, children, dismissible = true, error = '', confirm, onConfirm }: {
     title: string;
     busy: boolean;
     close: () => void;
     children: Snippet;
-    hideCloseButton?: boolean;
+    dismissible?: boolean;
     error?: string;
     confirm?: string;
     onConfirm?: () => void;
@@ -20,7 +20,7 @@
 
   function cancel(event: Event) {
     event.preventDefault();
-    if (!busy) close();
+    if (dismissible && !busy) close();
   }
 
   onMount(() => {
@@ -35,11 +35,11 @@
   });
 </script>
 
-<dialog bind:this={dialog} class="tr-action-dialog" aria-label={title}
+<dialog bind:this={dialog} class="tr-action-dialog" aria-label={title} data-block-back={!dismissible || undefined}
   use:dismissOnOutsidePress={cancel} oncancel={cancel}>
   <header class="tr-dialog-heading">
     <h3>{title}</h3>
-    {#if !hideCloseButton}
+    {#if dismissible}
       <button type="button" class="icon-button" data-settings-back aria-label={$t('关闭对话框')} disabled={busy} onclick={close}>
         <ProjectIcon icon="lucide:x" />
       </button>

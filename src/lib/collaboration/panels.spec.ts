@@ -58,9 +58,14 @@ function click(text: string): void {
 
 async function copyAndClose(token: string) {
   await displayed(token);
-  const dialog = target.querySelector('dialog');
-  expect(dialog?.querySelector('code')?.textContent).toBe(token);
-  expect(dialog?.querySelectorAll('button')).toHaveLength(1);
+  const dialog = target.querySelector('dialog')!;
+  flushSync(() => dialog.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })));
+  const cancel = new Event('cancel', { cancelable: true });
+  flushSync(() => dialog.dispatchEvent(cancel));
+  expect(cancel.defaultPrevented).toBe(true);
+  expect(target.querySelector('dialog[open][data-block-back]')).toBe(dialog);
+  expect(dialog.querySelector('code')?.textContent).toBe(token);
+  expect(dialog.querySelectorAll('button')).toHaveLength(1);
   click('复制并关闭');
   await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
   expect(clipboard.writeText).toHaveBeenLastCalledWith(token);

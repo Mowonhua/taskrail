@@ -2574,6 +2574,7 @@
         if (android) {
           const { onBackButtonPress, exit } = await import('@tauri-apps/api/app');
           const back = await onBackButtonPress(() => {
+            if (document.querySelector('dialog[open][data-block-back]')) return;
             if (backupBusy || backupController?.writebackBlocked) return;
             if (canvasSession) { void canvasPanel?.close(); return; }
             if (settingsDialog) {
