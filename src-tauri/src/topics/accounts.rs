@@ -3,7 +3,7 @@ use argon2::{
     password_hash::{PasswordHash, SaltString},
     Argon2, PasswordHasher, PasswordVerifier,
 };
-use rand::rngs::OsRng;
+use rand::{rngs::OsRng, seq::SliceRandom};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -92,6 +92,42 @@ fn validate_avatar(avatar: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn random_avatar(kind: AccountKind) -> String {
+    fn pick(options: &[&'static str]) -> &'static str {
+        options.choose(&mut rand::thread_rng()).unwrap()
+    }
+
+    let color = pick(&[
+        "red", "orange", "gold", "mint", "blue", "purple", "pink", "slate",
+    ]);
+    match kind {
+        AccountKind::Agent => {
+            let shape = pick(&[
+                "bloom", "square", "bean", "peak", "cloud", "star", "hex", "drop",
+            ]);
+            let eyes = pick(&[
+                "pill", "dots", "happy", "wink", "sleep", "tilt", "wide", "look",
+            ]);
+            format!("avatar:agent:{shape}:{eyes}:{color}")
+        }
+        AccountKind::User => {
+            let hair = pick(&[
+                "bob", "tuft", "buns", "curl", "part", "tails", "crop", "wave",
+            ]);
+            let eyes = pick(&[
+                "dots", "blue", "purple", "pill", "happy", "wink", "spark", "cool",
+            ]);
+            let mouth = pick(&[
+                "flat", "smile", "laugh", "open", "grin", "beard", "mask", "tongue",
+            ]);
+            let skin = pick(&[
+                "ivory", "peach", "sand", "honey", "amber", "caramel", "chestnut", "cocoa",
+            ]);
+            format!("avatar:user:{hair}:{eyes}:{color}:{mouth}:{skin}")
+        }
+    }
+}
+
 fn password_hash(password: &str) -> Result<String> {
     if !(12..=128).contains(&password.chars().count()) {
         return Err(TopicError::invalid("密码须为 12 至 128 字符。"));
@@ -142,8 +178,8 @@ pub(super) fn initialize_owner(tx: &Transaction<'_>, owner: Option<(&str, &str)>
         tx.execute("UPDATE accounts SET service_owner=1 WHERE id=?1", [id])?;
     } else {
         tx.execute(
-            "INSERT INTO accounts(id,kind,name,service_owner) VALUES ('local','user','本机用户',1)",
-            [],
+            "INSERT INTO accounts(id,kind,name,service_owner,avatar) VALUES ('local','user','本机用户',1,?1)",
+            [random_avatar(AccountKind::User)],
         )?;
     }
     Ok(())
@@ -161,6 +197,8 @@ pub(super) fn insert_account(
 ) -> Result<String> {
     let name = valid_name(name)?;
     validate_avatar(avatar)?;
+    let default_avatar = avatar.is_none().then(|| random_avatar(kind));
+    let avatar = avatar.or(default_avatar.as_deref());
     let id = Uuid::new_v4().to_string();
     let kind = match kind {
         AccountKind::User => "user",

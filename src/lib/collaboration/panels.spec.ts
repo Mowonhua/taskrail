@@ -402,7 +402,13 @@ describe('Agent 管理', () => {
     await displayed('当前服务下暂无 Agent');
     replies.agents = [grant];
     click('新建 Agent');
+    const preview = target.querySelector('.tr-avatar-trigger img')?.getAttribute('src');
+    expect(preview).toMatch(/^data:image\/svg\+xml,/);
     fill('input[placeholder*="小墨"]', '小墨');
+    expect(target.querySelector('.tr-avatar-trigger img')?.getAttribute('src')).toBe(preview);
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-avatar-trigger')!.click());
+    click('清除头像');
+    expect(target.querySelector('.tr-avatar-trigger img')).not.toBeNull();
     flushSync(() => target.querySelector<HTMLButtonElement>('.tr-avatar-trigger')!.click());
     expect(target.querySelector('dialog [title="樱花发夹"]')).toBeNull();
     for (const [category, label] of [['形状', '云朵'], ['眼睛', '眨眼'], ['颜色', '湖蓝']]) {

@@ -70,6 +70,19 @@ export function parseAvatarPreset(value?: string | null): AvatarPreset | null {
   return hair && eyes && mouth && skin ? { kind, hair, eyes, mouth, skin, color } : null;
 }
 
+export function randomAgentAvatar(): string {
+  function pick<T>(options: readonly T[]): T {
+    return options[Math.floor(Math.random() * options.length)];
+  }
+
+  return serializeAvatarPreset({
+    kind: 'agent',
+    shape: pick(shapes),
+    eyes: pick(agentEyes),
+    color: pick(colors),
+  });
+}
+
 export function initialPreset(kind: AccountKind, avatar: string | null): AvatarPreset {
   const saved = parseAvatarPreset(avatar);
   if (saved?.kind === kind) return saved;

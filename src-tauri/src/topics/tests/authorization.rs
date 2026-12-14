@@ -12,6 +12,33 @@ fn denied<T>(result: Result<T>) {
 }
 
 #[test]
+fn default_avatars_are_stored_once_per_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let local = repo.local().profile().unwrap();
+    let user = register(&repo, "小林");
+    let agent = repo.local().create_agent("小墨", None).unwrap();
+    for profile in [&local, &user.profile] {
+        assert!(profile.avatar.as_ref().unwrap().starts_with("avatar:user:"));
+    }
+    assert!(agent
+        .profile
+        .avatar
+        .as_ref()
+        .unwrap()
+        .starts_with("avatar:agent:"));
+    drop(repo);
+    let repo = open(&dir);
+    assert_eq!(repo.local().profile().unwrap(), local);
+    for account in [user, agent] {
+        assert_eq!(
+            repo.session(&account.session.token).profile().unwrap(),
+            account.profile
+        );
+    }
+}
+
+#[test]
 fn invited_accounts_keep_identity_and_sessions_expire_independently() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir);
@@ -81,6 +108,12 @@ fn standalone_bootstrap_does_not_grant_the_first_request_or_reset_the_owner() {
     denied(repo.local().invite());
     assert!(repo.register("", "他人", PASSWORD, None).is_err());
     let owner = repo.login("远端", PASSWORD).unwrap();
+    assert!(owner
+        .profile
+        .avatar
+        .as_ref()
+        .unwrap()
+        .starts_with("avatar:user:"));
     assert_ne!(owner.profile.id, LOCAL_ACTOR);
     let invite = repo.session(&owner.session.token).invite().unwrap();
     assert!(repo

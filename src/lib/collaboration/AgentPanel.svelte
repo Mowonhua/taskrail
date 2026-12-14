@@ -11,6 +11,7 @@
   import SecretDialog from './SecretDialog.svelte';
   import ActionDialog from './ActionDialog.svelte';
   import AvatarEditor from './AvatarEditor.svelte';
+  import { randomAgentAvatar } from '../avatar-presets';
   import AccountAvatar from './AccountAvatar.svelte';
   import './collaboration.css';
   import {
@@ -186,9 +187,13 @@
   function openAgentForm(mode: 'create' | 'edit'): void {
     const profile = mode === 'edit' ? selectedAgent?.profile : null;
     draftName = profile?.name ?? '';
-    draftAvatar = profile?.avatar ?? null;
+    draftAvatar = mode === 'create' ? randomAgentAvatar() : profile?.avatar ?? null;
     notice = null;
     agentForm = mode;
+  }
+
+  function setDraftAvatar(avatar: string | null): void {
+    draftAvatar = avatar === null && agentForm === 'create' ? randomAgentAvatar() : avatar;
   }
 
   function saveAgent(event: SubmitEvent): void {
@@ -343,7 +348,8 @@
 
 {#snippet detail()}
   <form class="tr-profile-form" onsubmit={saveAgent}>
-    <AvatarEditor kind="agent" onError={notify} name={draftName || 'A'} bind:avatar={draftAvatar} bind:busy={readingAvatar} disabled={working} />
+    <AvatarEditor kind="agent" onError={notify} name={draftName || 'A'}
+      bind:avatar={() => draftAvatar, setDraftAvatar} bind:busy={readingAvatar} disabled={working} />
     <label class="tr-collab-field">
       <span>{$t('Agent 名称')}</span>
       <input type="text" data-first-field bind:value={draftName} placeholder={$t('例如：小墨、整理助手')}
