@@ -54,8 +54,13 @@
 
   let agents = $state<AgentGrant[]>([]);
   let selectedAgentId = $state<string | null>(null);
-  let grants = $state<AgentGrant[]>([]);
+  let grantList = $state<{ agentId: string; members: AgentGrant[] } | null>(null);
+  const grants = $derived(grantList?.agentId === selectedAgentId ? grantList.members : []);
   let grantsLoading = $state(false);
+  const managerCount = $derived(grants.filter(grant => grant.rights.canManage).length);
+  let pendingRemoval = $state<string | null>(null);
+  let addingMember = $state(false);
+  let grantInput = $state<HTMLInputElement>();
 
   let creating = $state(false);
   let createInput = $state<HTMLInputElement>();
@@ -120,6 +125,7 @@
     scope = signal;
     void serviceKey;
     agents = [];
+    grantList = null;
     selectedAgentId = null;
     issuedSecret = null;
     copiedSecret = false;
@@ -138,16 +144,20 @@
     editName = current?.profile.name ?? '';
     editAvatar = current?.profile.avatar ?? null;
     editingAvatar = false;
-    grantUserName = '';
-    grantCanUse = true;
-    grantCanManage = false;
-    grants = [];
+    addingMember = false;
+    pendingRemoval = null;
     grantsLoading = !!current?.rights.canManage;
-    if (!current?.rights.canManage) return;
+    if (!current?.rights.canManage) {
+      grantList = null;
+      return;
+    }
     void listAgentGrants(current.profile.id, remote).then(list => {
-      if (!signal.aborted) grants = list;
+      if (!signal.aborted) grantList = { agentId: current.profile.id, members: list };
     }).catch(cause => {
-      if (!signal.aborted) showError(cause);
+      if (!signal.aborted) {
+        grantList = null;
+        showError(cause);
+      }
     }).finally(() => {
       if (!signal.aborted) grantsLoading = false;
     });
@@ -262,6 +272,17 @@
     });
   }
 
+  async function toggleAddMember(): Promise<void> {
+    addingMember = !addingMember;
+    if (!addingMember) return;
+    pendingRemoval = null;
+    grantUserName = '';
+    grantCanUse = true;
+    grantCanManage = false;
+    await tick();
+    grantInput?.focus();
+  }
+
   function handleAddGrant(event: SubmitEvent): void {
     event.preventDefault();
     if (!grantUserName.trim()) return;
@@ -275,7 +296,13 @@
   function toggleRight(grant: AgentGrant, key: keyof AgentRights, input: HTMLInputElement): void {
     const checked = input.checked;
     input.checked = grant.rights[key];
-    applyUserRights(grant.profile.id, { ...grant.rights, [key]: checked });
+    const rights = { ...grant.rights, [key]: checked };
+    if (!rights.canManage && !rights.canUse) {
+      pendingRemoval = grant.profile.id;
+      return;
+    }
+    pendingRemoval = null;
+    applyUserRights(grant.profile.id, rights);
   }
 
   function rightsSummary(rights: AgentRights): string {
@@ -360,7 +387,7 @@
       </button>
     {/if}
 
-    {#if loading}
+    {#if loading && agents.length === 0}
       <p class="tr-collab-note" role="status">{$t('正在加载…')}</p>
     {:else if agents.length === 0 && !error}
       {#if !creating}
@@ -437,80 +464,110 @@
 
                 <div class="tr-collab-details">
                   <div class="tr-collab-details-body tr-agent-grants">
-                    <p class="tr-grants-heading"><ProjectIcon icon="lucide:users" />{$t('成员授权')}</p>
-
-                    <form class="tr-collab-inline-form" onsubmit={handleAddGrant}>
-                      <label class="tr-collab-field">
-                        <input
-                          type="text"
-                          aria-label={$t('分配给同服务用户')}
-                          bind:value={grantUserName}
-                          placeholder={$t('输入用户姓名')}
-                          disabled={working}
-                        />
-                      </label>
-                      <div class="tr-collab-checks">
-                        <label class="tr-collab-check">
-                          <input type="checkbox" bind:checked={grantCanUse} disabled={working} />
-                          <span>{$t('使用权')}</span>
-                        </label>
-                        <label class="tr-collab-check">
-                          <input type="checkbox" bind:checked={grantCanManage} disabled={working} />
-                          <span>{$t('管理权')}</span>
-                        </label>
-                      </div>
-                      <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserName.trim()}>
-                        {$t('授予权限')}
+                    <div class="tr-grants-heading">
+                      <ProjectIcon icon="lucide:users" />{$t('成员授权')}
+                      <button type="button" class="tr-collab-btn tr-add-button" disabled={working || grantsLoading}
+                        aria-expanded={addingMember} onclick={toggleAddMember}>
+                        <ProjectIcon icon={addingMember ? 'lucide:minus' : 'lucide:plus'} />
+                        {addingMember ? $t('取消') : $t('添加成员')}
                       </button>
-                    </form>
+                    </div>
 
-                    {#if grantsLoading}
+                    {#if addingMember}
+                      <form class="tr-collab-inline-form" onsubmit={handleAddGrant}>
+                        <label class="tr-collab-field">
+                          <input
+                            type="text"
+                            aria-label={$t('分配给同服务用户')}
+                            bind:this={grantInput}
+                            bind:value={grantUserName}
+                            placeholder={$t('输入用户姓名')}
+                            disabled={working}
+                          />
+                        </label>
+                        <div class="tr-collab-checks">
+                          <label class="tr-collab-check">
+                            <input type="checkbox" bind:checked={grantCanUse} disabled={working} />
+                            {$t('使用权')}
+                          </label>
+                          <label class="tr-collab-check">
+                            <input type="checkbox" bind:checked={grantCanManage} disabled={working} />
+                            {$t('管理权')}
+                          </label>
+                        </div>
+                        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserName.trim()}>
+                          {$t('授予权限')}
+                        </button>
+                      </form>
+                    {/if}
+
+                    {#if grantsLoading && grants.length === 0}
                       <p class="tr-collab-note" role="status">{$t('正在加载…')}</p>
                     {:else if grants.length === 0}
                       <p class="tr-collab-note">{$t('暂无成员授权记录')}</p>
                     {:else}
-                      <div class="tr-collab-list" role="list" aria-label={$t('成员授权')}>
-                        {#each grants as grant (grant.profile.id)}
-                          <div class="tr-collab-row" role="listitem">
-                            <div class="tr-collab-row-main">
-                              <AccountAvatar name={grant.profile.name} avatar={grant.profile.avatar} size="sm" />
-                              <div class="tr-collab-row-text">
-                                <strong>{grant.profile.name}</strong>
-                              </div>
-                            </div>
-                            <div class="tr-collab-actions">
-                              <div class="tr-collab-checks">
+                      <table class="tr-grant-table" aria-label={$t('成员授权')} aria-busy={grantsLoading}>
+                        <thead>
+                          <tr>
+                            <th scope="col">{$t('成员')}</th>
+                            <th scope="col">{$t('使用权')}</th>
+                            <th scope="col">{$t('管理权')}</th>
+                            <th scope="col" aria-label={$t('移除')}></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {#each grants as grant (grant.profile.id)}
+                            {@const member = grant.profile}
+                            {@const onlyManager = grant.rights.canManage && managerCount === 1}
+                            {@const managerHint = onlyManager ? $t('请至少保留一名 Agent 管理者。') : undefined}
+                            <tr>
+                              <th scope="row">
+                                <div class="tr-collab-row-main">
+                                  <AccountAvatar name={member.name} avatar={member.avatar} size="sm" />
+                                  <span title={member.name}>{member.name}</span>
+                                </div>
+                              </th>
+                              <td>
                                 <label class="tr-collab-check">
-                                  <input
-                                    type="checkbox"
-                                    checked={grant.rights.canUse}
-                                    disabled={working}
-                                    onchange={event => toggleRight(grant, 'canUse', event.currentTarget)}
-                                  />
-                                  <span>{$t('使用权')}</span>
+                                  <input type="checkbox" checked={grant.rights.canUse} disabled={working || grantsLoading}
+                                    aria-label={member.name + ' ' + $t('使用权')}
+                                    onchange={event => toggleRight(grant, 'canUse', event.currentTarget)} />
                                 </label>
-                                <label class="tr-collab-check">
-                                  <input
-                                    type="checkbox"
-                                    checked={grant.rights.canManage}
-                                    disabled={working}
-                                    onchange={event => toggleRight(grant, 'canManage', event.currentTarget)}
-                                  />
-                                  <span>{$t('管理权')}</span>
+                              </td>
+                              <td>
+                                <label class="tr-collab-check" title={managerHint}>
+                                  <input type="checkbox" checked={grant.rights.canManage} disabled={working || grantsLoading || onlyManager}
+                                    aria-label={member.name + ' ' + $t('管理权')}
+                                    onchange={event => toggleRight(grant, 'canManage', event.currentTarget)} />
                                 </label>
-                              </div>
-                              <button
-                                type="button"
-                                class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
-                                disabled={working}
-                                onclick={() => applyUserRights(grant.profile.id, { canUse: false, canManage: false })}
-                              >
-                                {$t('移除')}
-                              </button>
-                            </div>
-                          </div>
-                        {/each}
-                      </div>
+                              </td>
+                              <td>
+                                <button type="button" class="tr-collab-btn tr-collab-btn-text tr-remove-grant"
+                                  disabled={working || grantsLoading || onlyManager} title={managerHint}
+                                  aria-expanded={pendingRemoval === member.id}
+                                  onclick={() => pendingRemoval = pendingRemoval === member.id ? null : member.id}>
+                                  {$t('移除')}
+                                </button>
+                              </td>
+                            </tr>
+                            {#if pendingRemoval === member.id}
+                              <tr>
+                                <td colspan="4">
+                                  <div class="tr-grant-confirm">
+                                    <span>{$t('移除「{name}」的全部授权？', { name: member.name })}</span>
+                                    <button type="button" class="tr-collab-btn tr-collab-btn-text"
+                                      disabled={working} onclick={() => pendingRemoval = null}>{$t('取消')}</button>
+                                    <button type="button" class="tr-collab-btn tr-collab-btn-danger" disabled={working}
+                                      onclick={() => applyUserRights(member.id, { canUse: false, canManage: false })}>
+                                      {$t('确认移除')}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            {/if}
+                          {/each}
+                        </tbody>
+                      </table>
                     {/if}
                   </div>
                 </div>

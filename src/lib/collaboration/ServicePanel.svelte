@@ -262,10 +262,18 @@
       if (mode === 'refresh') serviceInfo = await getTopicServiceInfo();
       else if (mode === 'stop') serviceInfo = await stopTopicService();
       else serviceInfo = await startTopicService(mode === 'lan');
+      if (!serviceInfo.running && expandedService === LOCAL_CONNECTION_ID) expandedService = null;
       if (!signal.aborted && activeConnection?.kind === 'local') {
         pairing = null;
         pairingZoom = false;
       }
+    });
+  }
+
+  function copyConnectionInfo(value: string): void {
+    void runTask(async signal => {
+      await clipboard.writeText(value);
+      if (!signal.aborted) status = $t('已复制');
     });
   }
 
@@ -643,7 +651,7 @@
                 {$t('切换')}
               </button>
             {/if}
-            {#if item.kind === 'remote'}
+            {#if item.kind === 'remote' || (desktop && serviceInfo?.running)}
               <button type="button" class="icon-button" disabled={working} aria-expanded={expandedService === item.id}
                 aria-label={item.label + ' ' + $t('更多操作')} title={$t('更多操作')}
                 onclick={() => expandedService = expandedService === item.id ? null : item.id}>
@@ -651,7 +659,24 @@
               </button>
             {/if}
           </div>
-          {#if item.kind === 'remote' && expandedService === item.id}
+          {#if item.kind === 'local' && expandedService === item.id && desktop && serviceInfo?.running}
+            <div class="tr-service-actions">
+              {#each serviceInfo.urls as url}
+                <div class="tr-service-address">
+                  <code class="tr-collab-secret-code">{url}</code>
+                  <button type="button" class="icon-button" disabled={working} onclick={() => copyConnectionInfo(url)}
+                    aria-label={$t('复制地址') + ' ' + url} title={$t('复制地址')}>
+                    <ProjectIcon icon="lucide:copy" />
+                  </button>
+                </div>
+              {/each}
+              {#if serviceInfo.certificate}
+                {@const certificate = serviceInfo.certificate}
+                <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working}
+                  onclick={() => copyConnectionInfo(certificate)}>{$t('复制证书')}</button>
+              {/if}
+            </div>
+          {:else if item.kind === 'remote' && expandedService === item.id}
             <div class="tr-service-actions">
               {#if onRefresh}
                 <button type="button" class="tr-collab-btn" disabled={working}
@@ -719,23 +744,6 @@
           </button>
         </div>
       </div>
-      {#if serviceInfo?.running}
-        <details class="tr-collab-details">
-          <summary><ProjectIcon icon="lucide:link" />{$t('服务地址')}</summary>
-          <div class="tr-collab-details-body">
-            {#each serviceInfo.urls as url}
-              <code class="tr-collab-secret-code">{url}</code>
-            {/each}
-            {#if serviceInfo.certificate}
-              {@const certificate = serviceInfo.certificate}
-              <button type="button" class="tr-collab-btn" disabled={working} onclick={() => runTask(async signal => {
-                await clipboard.writeText(certificate);
-                if (!signal.aborted) status = $t('已复制');
-              })}>{$t('复制证书')}</button>
-            {/if}
-          </div>
-        </details>
-      {/if}
     {/if}
 
     {#if activeConnection && pairingTarget}

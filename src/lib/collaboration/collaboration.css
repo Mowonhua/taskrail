@@ -471,11 +471,41 @@
   cursor: pointer;
 }
 
-.tr-collab-check input[type='checkbox'] {
-  width: auto;
+.tr-agent-grants .tr-collab-check input[type=checkbox] {
+  appearance: none;
+  display: grid;
+  place-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
   margin: 0;
-  accent-color: var(--accent);
+  border-radius: min(5px, var(--control-radius, 5px));
+  border: 1px solid var(--task-checkbox-border, var(--muted));
+  background: var(--field-background, var(--surface));
+  box-shadow: var(--task-checkbox-shadow, none);
+  cursor: inherit;
 }
+
+.tr-collab-check:hover input:not(:disabled) { border-color: var(--accent); }
+.tr-agent-grants .tr-collab-check input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: none;
+  color: var(--canvas);
+}
+
+.tr-agent-panel .tr-agent-grants .tr-collab-check input[type=checkbox]:checked::after {
+  content: '';
+  width: 5px;
+  height: 9px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.tr-collab-check:has(:disabled) { cursor: default; }
+.tr-collab-check input:disabled { opacity: .55; }
+.tr-collab-check input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .tr-collab-panel {
   display: flex;
@@ -518,7 +548,7 @@
   letter-spacing: normal;
 }
 
-.tr-settings-heading .tr-add-button {
+:is(.tr-settings-heading, .tr-grants-heading) .tr-add-button {
   padding: 6px 10px;
   color: var(--accent);
   border-color: transparent;
@@ -575,6 +605,13 @@
 .tr-current-service { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: 12px; }
 .tr-service-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; flex-basis: 100%; }
 .tr-service-actions .tr-collab-btn:first-child:not(.tr-collab-btn-text) { margin-right: auto; }
+.tr-service-address {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
 .tr-service-setting { border-top: 1px solid var(--divider-color, var(--line)); border-bottom: none; padding: 14px 6px; gap: 10px; }
 .tr-service-setting + .tr-collab-details { border-top: 1px solid var(--divider-color, var(--line)); }
 .tr-service-setting .tr-collab-row-text span, .tr-connections .tr-collab-row-text span { font-size: 12px; }
@@ -608,26 +645,52 @@
 }
 .tr-agent-choice .tr-collab-row-text span { font-size: 12px; }
 .tr-collab-agent-detail { min-width: 0; border-top: 1px solid var(--divider-color, var(--line)); }
-.tr-agent-grants .tr-collab-inline-form { gap: 14px; }
-.tr-agent-grants .tr-collab-checks { gap: 14px; }
-.tr-agent-grants .tr-collab-check { min-height: 32px; }
 .tr-grants-heading {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 6px 0;
-  margin: 0;
+  padding-inline: 6px 0;
   font-size: 13px;
   font-weight: 500;
 }
-.tr-agent-grants .tr-collab-row { padding: 8px 0; }
-.tr-agent-grants .tr-collab-row:last-child { border: none; }
-.tr-agent-grants .tr-collab-actions { gap: 14px; }
-.tr-agent-grants .tr-collab-btn { min-height: 36px; min-width: 76px; }
-.tr-agent-grants .tr-collab-btn-text { justify-content: flex-end; padding-inline-end: 4px; }
-.tr-agent-grants input[type=checkbox] { width: 15px; height: 15px; cursor: pointer; }
+.tr-grants-heading .tr-add-button { margin-inline-start: auto; }
+.tr-agent-grants .tr-collab-inline-form { gap: 14px; }
+.tr-agent-grants .tr-collab-check { min-height: 44px; justify-content: center; }
+.tr-grant-table {
+  table-layout: fixed;
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+.tr-grant-table :is(th, td) {
+  border-bottom: 1px solid var(--divider-color, var(--line));
+  padding: 2px 0;
+  text-align: center;
+  font-weight: 400;
+}
+.tr-grant-table thead th { font-size: 12px; color: var(--muted); padding-block: 0 8px; }
+.tr-grant-table thead th:not(:first-child) { width: clamp(54px, 15cqi, 84px); }
+.tr-grant-table th:first-child { text-align: start; padding-inline: 6px; }
+.tr-grant-table tbody tr:last-child > * { border: none; }
+.tr-grant-table .tr-collab-row-main > span:last-child { overflow-wrap: anywhere; }
+.tr-grant-table .tr-collab-check { width: 100%; }
+.tr-grant-table .tr-remove-grant { color: var(--muted); min-width: 44px; min-height: 40px; padding: 4px; }
+.tr-grant-table .tr-remove-grant:is(:hover, [aria-expanded=true]):enabled { color: var(--danger); }
+.tr-grant-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 6px;
+  text-align: start;
+  font-size: 12px;
+}
+.tr-grant-confirm span { flex: 1 1 140px; overflow-wrap: anywhere; }
+.tr-grant-confirm button:first-of-type { margin-inline-start: auto; }
 
 @media (prefers-reduced-motion: no-preference) {
+  .tr-collab-check input { transition: background-color 120ms, border-color 120ms; }
+  .tr-grant-confirm, .tr-agent-grants form,
   .tr-settings-form:not([hidden]), .tr-service-actions:not([hidden]), .tr-collab-agent-detail,
   :is(.tr-service-panel, .tr-agent-panel) details[open] > .tr-collab-details-body {
     animation: surface-in 140ms ease-out;
@@ -645,14 +708,14 @@
   .tr-settings-form .tr-collab-tab { padding-inline: 5px; }
   .tr-agent-grants .tr-collab-inline-form .tr-collab-field { flex-basis: 100%; }
   .tr-agent-grants .tr-collab-inline-form { gap: 8px; justify-content: space-between; }
-  .tr-agent-grants .tr-collab-actions { gap: 8px; }
+  .tr-grant-table .tr-collab-row-main { gap: 6px; }
   .tr-collab-row-main .tr-collab-row-text strong { white-space: normal; overflow-wrap: anywhere; }
   .tr-service-setting .tr-collab-actions { margin-left: auto; }
   .tr-agent-list { grid-template-columns: minmax(0, 1fr); max-height: 200px; }
   .tr-agent-choice { padding: 8px 10px; }
   .tr-agent-choice .tr-collab-row-text { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
   .tr-agent-choice .tr-collab-row-text span { flex: none; }
-  .tr-agent-grants .tr-collab-btn-text { min-width: auto; }
+  .tr-grant-table thead th:last-child { width: 56px; }
   .tr-service-panel .tr-collab-actions { gap: 4px; }
   .tr-add-button { min-height: 40px; }
 }

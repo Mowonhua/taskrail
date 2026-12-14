@@ -85,6 +85,15 @@ describe('服务与连接', () => {
     expect(target.textContent).not.toContain('生成配对二维码');
     click('开启局域网');
     await displayed('生成配对二维码');
+    expect(target.textContent).not.toContain(pair.url);
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click());
+    expect(target.textContent).toContain(pair.url);
+    target.querySelector<HTMLButtonElement>('.tr-service-address button')!.click();
+    await displayed('已复制');
+    expect(clipboard.writeText).toHaveBeenCalledWith(pair.url);
+    click('复制证书');
+    await vi.waitFor(() => expect(button('生成配对二维码').disabled).toBe(false));
+    expect(clipboard.writeText).toHaveBeenCalledWith(pair.certificate);
     click('生成配对二维码');
     await displayed('复制配对信息');
     click('复制配对信息');
@@ -92,6 +101,7 @@ describe('服务与连接', () => {
     expect(clipboard.writeText).toHaveBeenCalledWith(JSON.stringify(pair));
     click('停用');
     await displayed('已停用');
+    expect(target.querySelector('.tr-service-address')).toBeNull();
     expect(target.querySelector('img')).toBeNull();
   });
 
@@ -271,6 +281,7 @@ describe('Agent 管理', () => {
     click('吊销登录凭证');
     await displayed('已吊销');
     expect(target.textContent).not.toContain('rotated');
+    click('添加成员');
     fill('input[placeholder="输入用户姓名"]', guest.name);
     const [use, manage] = target.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
     use.click();
@@ -278,8 +289,30 @@ describe('Agent 管理', () => {
     replies.agent_grants = [{ profile: guest, rights: { canManage: true, canUse: false } }];
     click('授予权限');
     await displayed('小林');
+    expect(button('添加成员').getAttribute('aria-expanded')).toBe('false');
     expect(requests).toContainEqual({ action: 'set_agent_rights', remote, params: {
       agent: 'a', user: 'v', rights: { canManage: true, canUse: false },
+    } });
+  });
+
+  it('取消最后一项权限先确认移除，唯一管理者保留管理权', async () => {
+    const manager = { profile: owner, rights: grant.rights };
+    replies.agent_grants = [manager, { profile: guest, rights: { canManage: false, canUse: true } }];
+    component = mount(AgentPanel, { target, props: { remote } });
+    await displayed(guest.name);
+    const lastRight = target.querySelector<HTMLInputElement>('[aria-label="小林 使用权"]')!;
+    expect(target.querySelector<HTMLInputElement>('[aria-label="小满 管理权"]')!.disabled).toBe(true);
+    expect(button('移除').disabled).toBe(true);
+    flushSync(() => lastRight.click());
+    expect(lastRight.checked).toBe(true);
+    click('取消');
+    expect(requests.some(request => request.action === 'set_agent_rights')).toBe(false);
+    flushSync(() => lastRight.click());
+    replies.agent_grants = [manager];
+    click('确认移除');
+    await vi.waitFor(() => expect(target.textContent).not.toContain(guest.name));
+    expect(requests).toContainEqual({ action: 'set_agent_rights', remote, params: {
+      agent: 'a', user: 'v', rights: { canManage: false, canUse: false },
     } });
   });
 
@@ -293,7 +326,7 @@ describe('Agent 管理', () => {
     click('吊销登录凭证');
     await displayed('无权执行此操作');
     expect(target.textContent).not.toContain('secret');
-    expect(target.textContent).not.toContain('授予权限');
+    expect(target.textContent).not.toContain('成员授权');
   });
 
   it('切换服务后丢弃迟到的凭证，只有使用权时隐藏管理操作', async () => {
