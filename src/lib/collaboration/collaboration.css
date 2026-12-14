@@ -819,6 +819,8 @@
   width: 100%;
 }
 .tr-service-setting { border-top: 1px solid var(--divider-color, var(--line)); border-bottom: none; padding: 14px 6px; gap: 10px; }
+.tr-service-setting > label.tr-collab-row-text { margin: 0; }
+.tr-service-setting .settings-switch-control { min-height: 34px; }
 .tr-service-modes {
   display: flex;
   padding: 2px;

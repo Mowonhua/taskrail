@@ -98,3 +98,36 @@
 | S-02 | 约束 | 每次请求前置校验 `Authorization: Bearer` 会话：缺失、格式非法或已轮换令牌返回 `401 UNAUTHORIZED` 并带 `WWW-Authenticate: Bearer`；人类用户会话返回 `403 FORBIDDEN`；单个 Agent 令牌轮换不影响其他 Agent 会话 | src-tauri/tests/agent_entrypoints.rs::http_mcp_revalidates_the_bearer_for_every_request |
 | S-03 | 约束 | 拒绝非公布源的 `Origin` 请求并返回 `403 FORBIDDEN`；拒绝工具未知参数返回 `INVALID_ARGUMENT`；越权读取或执行者自验收返回 `TOPIC_FORBIDDEN`，指定验收 Agent 经 `/mcp` 调用 `taskrail_accept` 成功将已交付委托转为 `completed` | src-tauri/tests/agent_entrypoints.rs::http_mcp_revalidates_the_bearer_for_every_request, src-tauri/tests/agent_entrypoints.rs::merged_service_preserves_assignment_scope_at_all_entrypoints |
 | S-04 | 边界 | `/mcp` 与 `/api/v1/rpc` 共享监听器 32 并发连接、30 秒超时与 8 并发任务信号量（满载返回 `503 TOPIC_LOCKED`），拒绝重复 `Host` 或 `Origin` 头（`403 FORBIDDEN`），响应附带 `Cache-Control: no-store` 且对响应体中的会话令牌脱敏为 `[已隐藏]` | - |
+
+## F-AGT-004 桌面代理的 Agent 自动注册
+
+运行在同一系统用户下的 Bot 可执行 `taskrail-agent register --name <名称>`，由桌面程序使用用户明确选中的服务和账户创建 Agent。注册成功后自动建立独立的 STDIO 身份绑定并返回 MCP 接入指引。
+
+创建提交：70ad5d3
+
+### 功能关系
+
+| 类型 | 功能编号 |
+|---|---|
+| 依赖 | F-AUTH-003, F-SYN-002, F-AGT-002 |
+
+### 实现
+
+| 角色 | 代码符号 |
+|---|---|
+| 主入口 | src-tauri/src/agent_cli/register.rs::register |
+| 关键实现 | src-tauri/src/agent_cli/register.rs::finish |
+| 关键实现 | src-tauri/src/registration_ipc.rs::serve |
+| 关键实现 | src-tauri/src/registration_ipc.rs::request |
+| 关键实现 | src-tauri/src/topics/client/vault/registration.rs::handle |
+| 关键实现 | src-tauri/src/topics/client/vault/registration.rs::Target.register |
+| 关键实现 | src-tauri/src/topics/client/vault/registration.rs::Vault.set_registration |
+| 关键实现 | src-tauri/src/topics/client/vault.rs::Snapshot.replace_connections |
+
+### 行为场景
+
+| 编号 | 类型 | 场景与预期 | 测试 |
+|---|---|---|---|
+| S-01 | 约束 | 同一系统用户通过本机专用通道注册，CLI 只提供名称，不可指定服务地址、工作区或人类账户。Windows 仅使用本地命名管道，Unix 使用私有目录下的域套接字。拒绝超长、无效或超时请求，不开放远端匿名注册接口 | src-tauri/src/registration_ipc/windows.rs::accepts_only_local_named_pipe_paths, src-tauri/src/registration_ipc/unix.rs::rejects_shared_and_symlinked_socket_directories, src-tauri/src/registration_ipc.rs::rejects_oversized_and_invalid_frames_without_passing_them_to_the_handler, src-tauri/src/registration_ipc.rs::times_out_partial_frames_and_stalled_handlers, src-tauri/src/topics/client/vault/registration/tests.rs::local_registration_exchanges_a_private_ticket_over_the_user_pipe |
+| S-02 | 约束 | 授权按服务地址、证书与登录账户隔离，初始关闭。注册开始时固定目标和会话，切换服务不影响在途注册。未授权、重名或远端会话失效时拒绝注册，不接管已有身份或回退到本机。移除连接时清除其授权，移除当前连接时关闭自动注册。新账号的管理权和使用权授予目标服务上的创建者 | src-tauri/src/topics/client/vault/registration/tests.rs::desktop_scope_is_persistent_and_never_falls_back_on_remote_failure |
+| S-03 | 正常 | 桌面代理建号、签发一次性配对码，CLI 兑换并核对 Agent 身份，沿用独立绑定的本机凭证保管与刷新方式。默认输出带可执行文件绝对路径和身份核对步骤的接入指引，`--json` 输出 `agentId`、`name`、`bindingId`、`mcp`、`guide`，不含人类会话、配对码或刷新凭证。已绑定身份不随开关或服务选择改变，自动注册的本机绑定重新向桌面程序解析回环端口 | src-tauri/src/topics/client/vault/registration/tests.rs::local_registration_exchanges_a_private_ticket_over_the_user_pipe, src-tauri/src/topics/client/vault/registration/tests.rs::desktop_scope_is_persistent_and_never_falls_back_on_remote_failure |

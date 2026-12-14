@@ -89,7 +89,7 @@
 | S-03 | 正常 | 扫码与粘贴配对信息完整保留证书全部字节，拒绝缺少地址或配对码的非法载荷；桌面端在居中弹窗中展示 320px 二维码、有效期和复制入口，点击可放大，按 `Escape` 或点击放大图返回弹窗，再按 `Escape` 或点击弹窗外部关闭弹窗。配对信息输入框占满二级页面的内容宽度。手机端在输入框上方的标签旁显示扫码入口，进入时优先聚焦扫码按钮，拒绝相机权限时显示可读提示 | src/lib/sync/pairing-code.test.ts::扫码和粘贴配对信息保留证书全部字节\，拒绝缺少地址或配对码的内容, src/lib/collaboration/panels.spec.ts::服务与连接 > 扫码和粘贴并列连接\，切换与断开不上传主题\，注销只撤销所选会话, scripts/test-sync-ui.mjs::<module> |
 | S-04 | 正常 | 扫码界面竖屏全屏取景，取景框只作引导，整幅画面由 ML Kit 连续识别，命中二维码后返回原文，关闭或取消返回空 | - |
 | S-05 | 正常 | 原生远端用户连接快照独立加密持久化（不写入应用配置、`localStorage` 或备份），重启后按顺序恢复并在断开或注销后显式清除；密文损坏时拒绝覆盖直至用户显式清空，且仅主窗口可保存经认证的远端用户会话（拒绝 Agent、本机连接、地址/证书错配或敏感字段） | src-tauri/src/topics/client/vault/tests.rs::encrypted_snapshot_survives_restart_removal_and_clear, src-tauri/src/topics/client/vault/tests.rs::corrupted_ciphertext_blocks_replacement_until_explicit_clear, src-tauri/src/topics/client/vault/tests.rs::only_main_can_store_authenticated_remote_user_sessions, src/lib/collaboration/client.test.ts::原生连接快照 > 读取失败禁止以空快照覆盖凭据\，成功后按调用顺序写回不可变快照, src/lib/collaboration/client.test.ts::协作服务 IPC > 服务、固定证书或账户变化隔离数据\，轮换会话保持同一作用域 |
-| S-06 | 状态 | 桌面显式切换服务或完成登录、受邀注册、配对后保存当前使用的服务，重启后恢复。新远端会话写入凭据库成功后才切换。当前远端断开、注销或会话失效后，凭据库成功移除该连接时清除其自动注册授权，回到本机并关闭本机授权。其他连接的授权按服务地址、固定证书和登录账户分别保存 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 自动注册按当前服务持久化\，凭据落盘后切换\，断开后恢复本机关闭 |
+| S-06 | 状态 | 桌面显式切换服务或完成登录、受邀注册、配对后保存当前使用的服务，Windows 重启后恢复。没有原生加密凭据库的 Unix 桌面仅在当前进程内保留远端会话和授权。新远端会话写入凭据库成功后才切换。当前远端断开、注销或会话失效后，凭据库成功移除该连接时清除其自动注册授权，回到本机并关闭本机授权。其他连接的授权按服务地址、固定证书和登录账户分别保存 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 自动注册按当前服务持久化\，凭据落盘后切换\，断开后恢复本机关闭 |
 | S-07 | 异常 | 启动无法读取桌面自动注册状态时禁用开关且不写入替代配置。连接或设置保存失败时保留已确认的配置，注销写入失败后重新连接前先清除旧授权。远端不可用时保留当前服务选择，已取消的连接请求不提交迟到的结果 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 自动注册读取失败时不覆盖\，连接和开关保存失败时保留原先状态, src/lib/session/app-integration.test.ts::主界面多服务接线 > 取消配对忽略迟到响应\，注销保存失败后重连先清除旧授权, src/lib/session/app-integration.test.ts::主界面多服务接线 > 断网自动保存为待同步草稿\，上线重放并保留远端非重叠编辑 |
 
 ## F-SYN-003 服务连接、成员共享与离线冲突界面
@@ -102,7 +102,7 @@
 
 | 类型 | 功能编号 |
 |---|---|
-| 依赖 | F-SYN-001, F-SYN-002, F-AUTH-002, F-AUTH-003, F-AGT-002, F-AGT-003 |
+| 依赖 | F-SYN-001, F-SYN-002, F-AUTH-002, F-AUTH-003, F-AGT-002, F-AGT-003, F-AGT-004 |
 
 ### 实现
 
