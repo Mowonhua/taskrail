@@ -130,7 +130,7 @@
   close();
   if (!composing && !busy && draft.body.trim()) submit();
 }}>
-  <div class="editor">
+  <div class="editor" class:colored={draft.mentions.length > 0 && !composing}>
     <div bind:this={mirror} class="mirror" aria-hidden="true"><MentionText body={draft.body} spans={draft.mentions} />{'\n'}</div>
     <textarea
       bind:this={input}
@@ -210,6 +210,7 @@
     white-space: pre-wrap;
     overflow-wrap: break-word;
     word-break: normal;
+    scrollbar-gutter: stable;
     font-family: inherit;
     letter-spacing: inherit;
     min-width: 0;
@@ -228,10 +229,12 @@
     height: 100%;
     overflow: hidden;
     pointer-events: none;
-    color: transparent;
+    visibility: hidden;
     user-select: none;
   }
-  .mirror :global(mark) { color: transparent; }
+  .colored .mirror { visibility: visible; }
+  .colored textarea { color: transparent; caret-color: var(--ink); }
+  .colored textarea::selection { color: var(--selection-ink); background: var(--selection); }
   form textarea { position: relative; resize: none; field-sizing: content; }
   form textarea::placeholder { color: var(--muted); }
   .actions { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
@@ -253,7 +256,7 @@
     .actions button, button[type=submit] { min-height: 36px; min-width: 36px; }
   }
   .actions .mention { font-size: 16px; }
-  .mention:hover, .mention[aria-expanded=true] { background: var(--hover); color: var(--accent); }
+  .mention:hover, .mention[aria-expanded=true] { color: var(--accent); }
   .theme-select-popup.dropdown { max-width: min(260px, 100vw - 16px); }
   .theme-select-popup .theme-select-option { justify-content: flex-start; gap: 8px; }
   .theme-select-option small { overflow-wrap: anywhere; font-weight: 400; }

@@ -12,7 +12,6 @@
 <style>
   mark {
     color: var(--accent);
-    background: var(--accent-soft);
-    border-radius: var(--control-radius, 4px);
+    background: transparent;
   }
 </style>

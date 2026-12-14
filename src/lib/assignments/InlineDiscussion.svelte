@@ -335,7 +335,8 @@
     margin: 14px 0 6px;
   }
   .detail-subreply-item { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px; font-size: 13.5px; }
-  .mention, button[aria-pressed=true] { color: var(--accent); font-weight: 600; }
+  .mention { color: var(--accent); }
+  button[aria-pressed=true] { color: var(--accent); font-weight: 600; }
   .entry { position: relative; min-width: 0; isolation: isolate; scroll-margin-block: 20px; }
   .entry::before {
     content: '';
