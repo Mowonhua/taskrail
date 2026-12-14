@@ -101,7 +101,8 @@ export type TopicRpcAction =
   | 'set_agent_rights'
   | 'update_agent'
   | 'rotate_agent_session'
-  | 'revoke_agent_session';
+  | 'revoke_agent_session'
+  | 'delete_agent';
 
 export const NATIVE_REQUIRED_CODE = 'NATIVE_REQUIRED';
 
@@ -358,6 +359,10 @@ export function updateAgent(
 
 export function rotateAgentSession(agent: string, remote?: RemoteService | null): Promise<SignedIn> {
   return rpc<SignedIn>('rotate_agent_session', { agent }, remote);
+}
+
+export async function deleteAgent(agent: string, remote?: RemoteService | null): Promise<void> {
+  await rpc<null>('delete_agent', { agent }, remote);
 }
 
 export async function revokeAgentSession(agent: string, remote?: RemoteService | null): Promise<void> {

@@ -117,6 +117,9 @@ pub(super) enum Rpc {
     RevokeAgentSession {
         agent: String,
     },
+    DeleteAgent {
+        agent: String,
+    },
     Delegate(Delegate),
     Assignments {
         topic: Option<String>,
@@ -324,6 +327,7 @@ impl Rpc {
                 avatar,
             } => data(access.update_agent(&agent, &name, avatar.as_deref())?),
             Self::RotateAgentSession { agent } => data(access.rotate_agent_session(&agent)?),
+            Self::DeleteAgent { agent } => data(access.delete_agent(&agent)?),
             Self::RevokeAgentSession { agent } => data(access.revoke_agent_session(&agent)?),
             action => {
                 let read_only = matches!(

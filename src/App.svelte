@@ -29,6 +29,7 @@
   import WindowControls from './lib/WindowControls.svelte';
   import UpdatePanel from './lib/UpdatePanel.svelte';
   import ThemeSelect from './lib/ThemeSelect.svelte';
+  import Toast from './lib/Toast.svelte';
   import SettingsPanel from './lib/SettingsPanel.svelte';
   import ProjectIcon from './lib/ProjectIcon.svelte';
   import ProjectIconPicker from './lib/ProjectIconPicker.svelte';
@@ -2964,7 +2965,12 @@
   </div>
 {/if}
 
-{#if toast}<div class="toast" role="status" inert={updateInstalling || topicActionBusy || backupBusy}><span>{toast}</span>{#if toastUndo}<button onclick={() => { if (!updateInstalling && !topicActionBusy && !backupBusy) { editor?.undo(); toast = ''; } }}>{$t("撤销")}</button>{/if}<button aria-label={$t("关闭提示")} onclick={() => toast = ''}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>{/if}
+{#if toast}
+  <Toast message={toast} close={() => toast = ''} inert={updateInstalling || topicActionBusy || backupBusy}
+    undo={toastUndo ? () => {
+      if (!updateInstalling && !topicActionBusy && !backupBusy) { editor?.undo(); toast = ''; }
+    } : undefined} />
+{/if}
 
 {#if dialog}
   <div class="modal-backdrop" role="presentation">

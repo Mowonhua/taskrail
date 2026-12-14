@@ -207,14 +207,27 @@ pub(super) fn profile_row(row: &Row<'_>) -> rusqlite::Result<Profile> {
     })
 }
 
+fn lookup_profile(tx: &Transaction<'_>, id: &str) -> Result<Option<Profile>> {
+    Ok(tx
+        .query_row(
+            "SELECT id,kind,name,avatar FROM accounts WHERE id=?1",
+            [id],
+            profile_row,
+        )
+        .optional()?)
+}
+
 pub(super) fn profile(tx: &Transaction<'_>, id: &str) -> Result<Profile> {
-    tx.query_row(
-        "SELECT id,kind,name,avatar FROM accounts WHERE id=?1",
-        [id],
-        profile_row,
-    )
-    .optional()?
-    .ok_or_else(unauthorized)
+    lookup_profile(tx, id)?.ok_or_else(unauthorized)
+}
+
+pub(super) fn historical_profile(tx: &Transaction<'_>, id: &str) -> Result<Profile> {
+    Ok(lookup_profile(tx, id)?.unwrap_or_else(|| Profile {
+        id: id.to_owned(),
+        kind: AccountKind::Agent,
+        name: "已注销 Agent".to_owned(),
+        avatar: None,
+    }))
 }
 
 pub(super) fn set_profile(

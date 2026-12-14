@@ -728,3 +728,52 @@ fn reviewer_discussion_only_reaches_executor_on_explicit_contact_and_rechecks_se
     );
     assert_eq!(inbox(&repo, LOCAL), notices);
 }
+
+#[test]
+fn delete_agent_preserves_history_and_releases_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "执行");
+    let token = &agent.session.token;
+    let id = delegate(&repo, SECOND, &agent);
+    let params = json!({"agent":agent.profile.id});
+    assert!(rpc(&repo, LOCAL, "delete_agent", params.clone()).is_err());
+    call(&repo, token, "claim", json!({"id":id}));
+    call(
+        &repo,
+        token,
+        "post_comment",
+        json!({"topic":TOPIC,"task":SECOND,"body":"记录","assignmentId":id,"fence":1}),
+    );
+    call(&repo, LOCAL, "restore_todo", json!({"id":id}));
+    let invite = repo.local().invite().unwrap();
+    let guest = repo
+        .register(&invite.token, "成员", "temporary-example-pass", None)
+        .unwrap();
+    repo.local()
+        .set_agent_rights(
+            &agent.profile.id,
+            &guest.profile.id,
+            AgentRights {
+                can_use: true,
+                can_manage: false,
+            },
+        )
+        .unwrap();
+    assert!(rpc(&repo, &guest.session.token, "delete_agent", params.clone()).is_err());
+    call(&repo, LOCAL, "delete_agent", params);
+    assert!(repo.local().agents().unwrap().is_empty());
+    assert!(repo.session(token).profile().is_err());
+    assert_ne!(new_agent(&repo, "执行").profile.id, agent.profile.id);
+    let history = call(&repo, LOCAL, "assignment", json!({"id":id}));
+    assert_eq!(history["assignment"]["agent"]["name"], "已注销 Agent");
+    let comments = call(
+        &repo,
+        LOCAL,
+        "comments",
+        json!({"topic":TOPIC,"task":SECOND}),
+    );
+    assert_eq!(comments[0]["body"], "记录");
+    assert_eq!(comments[0]["author"]["name"], "已注销 Agent");
+}

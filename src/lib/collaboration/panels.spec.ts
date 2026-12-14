@@ -324,6 +324,44 @@ describe('共享成员', () => {
 });
 
 describe('Agent 管理', () => {
+  it('仅在确认后注销所选 Agent 并切换到相邻个体', async () => {
+    const next = { profile: { ...agent, id: 'b', name: '小青' }, rights: { canUse: true, canManage: false } };
+    replies.agents = [grant, next];
+    const onAgentsChange = vi.fn();
+    component = mount(AgentPanel, { target, props: { remote, onAgentsChange } });
+    await displayed('小青');
+    expect(target.textContent).not.toContain('可使用和管理');
+    expect(target.querySelector<HTMLButtonElement>('.tr-agent-choice')?.title).toContain('可使用和管理');
+    const choices = target.querySelectorAll<HTMLButtonElement>('.tr-agent-choice');
+    const openMenu = (index: number) => flushSync(() => {
+      choices[index].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    });
+    expect(target.textContent).not.toContain('注销 Agent');
+    openMenu(1);
+    expect(target.querySelector('[role=menu]')).toBeNull();
+    flushSync(() => choices[1].click());
+    expect(target.querySelector('.tr-collab-agent-detail')).toBeNull();
+    openMenu(0);
+    click('注销 Agent');
+    expect(target.querySelector('dialog')?.textContent).toContain('「小墨」');
+    click('取消');
+    expect(requests.some(item => item.action === 'delete_agent')).toBe(false);
+    expect(choices[1].getAttribute('aria-pressed')).toBe('true');
+    flushSync(() => choices[0].click());
+    openMenu(0);
+    click('注销 Agent');
+    replies.delete_agent = () => { throw new Error('请先结束委托'); };
+    click('确认注销');
+    await vi.waitFor(() => expect(target.querySelector('dialog .toast > span')?.textContent).toBe('请先结束委托'));
+    expect(target.querySelector('dialog [role=alert]')).toBeNull();
+    delete replies.delete_agent;
+    click('确认注销');
+    await vi.waitFor(() => expect(target.querySelectorAll('.tr-agent-choice')).toHaveLength(1));
+    expect(requests).toContainEqual({ action: 'delete_agent', params: { agent: 'a' }, remote });
+    expect(onAgentsChange).toHaveBeenLastCalledWith([next]);
+    expect(target.textContent).not.toContain('注销 Agent');
+  });
+
   it('新建个体，轮换并吊销凭证，为用户单独授予管理权', async () => {
     replies.agents = [];
     replies.create_agent = { profile: agent, session };
@@ -354,14 +392,15 @@ describe('Agent 管理', () => {
     await displayed('rotated');
     click('吊销登录凭证');
     click('确认吊销');
-    await displayed('已吊销');
-    expect(target.textContent).not.toContain('rotated');
+    await vi.waitFor(() => expect(target.textContent).not.toContain('rotated'));
+    expect(target.querySelector('.tr-collab-status')).toBeNull();
     click('更改名称或头像');
     fill('.tr-subpage input[type=text]', '文档助手');
     replies.update_agent = { ...agent, name: '文档助手' };
     click('保存资料');
-    await displayed('资料已更新');
+    await displayed('文档助手');
     expect(target.querySelector('.tr-subpage')).toBeNull();
+    expect(target.querySelector('.tr-collab-status')).toBeNull();
     expect(target.querySelector('.tr-agent-choice')?.textContent).toContain('文档助手');
     const permissions = button('添加成员').closest('details')!;
     expect(permissions.open).toBe(false);
@@ -412,7 +451,8 @@ describe('Agent 管理', () => {
     await displayed('secret');
     click('吊销登录凭证');
     click('确认吊销');
-    await displayed('无权执行此操作');
+    await vi.waitFor(() => expect(target.querySelector('.toast > span')?.textContent).toBe('无权执行此操作'));
+    expect(target.querySelector('.tr-collab-error')).toBeNull();
     expect(target.textContent).not.toContain('secret');
     expect(target.textContent).not.toContain('成员授权');
   });
@@ -427,7 +467,7 @@ describe('Agent 管理', () => {
     replies.agents = [{ ...grant, rights: { canUse: true, canManage: false } }];
     flushSync(() => { connection.current = other; });
     resolveRotation({ profile: agent, session: { ...session, token: 'late' } });
-    await displayed('无管理权限');
+    await vi.waitFor(() => expect(target.querySelector('.tr-agent-choice')?.getAttribute('title')).toContain('可使用）'));
     expect(target.textContent).not.toContain('late');
     expect(target.textContent).not.toContain('轮换登录凭证');
     expect(requests.filter(item => item.action === 'agent_grants').map(item => item.remote)).toEqual([remote]);

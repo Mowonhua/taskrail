@@ -1,5 +1,5 @@
 use super::{
-    accounts::{forbidden, profile},
+    accounts::{forbidden, historical_profile},
     delegation::{can_read, now, Assignment, Work, REMINDER_MS},
     repository,
     scope::Document,
@@ -65,7 +65,7 @@ impl Work<'_> {
             id: row.get("id")?,
             topic: row.get("topic_id")?,
             task: row.get("task")?,
-            author: profile(self.tx, &row.get::<_, String>("author")?)?,
+            author: historical_profile(self.tx, &row.get::<_, String>("author")?)?,
             body: row.get("body")?,
             root_id: row.get("root_id")?,
             reply_to: row.get("reply_to")?,

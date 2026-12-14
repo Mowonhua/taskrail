@@ -8,8 +8,9 @@
   import ProjectIcon from '../ProjectIcon.svelte';
   import { readAvatarImageFile } from './connections';
 
-  let { kind, name, avatar = $bindable(), disabled, busy = $bindable(false) }: {
+  let { kind, name, onError, avatar = $bindable(), disabled, busy = $bindable(false) }: {
     kind: AccountKind;
+    onError?: (message: string) => void;
     name: string;
     avatar: string | null;
     disabled: boolean;
@@ -35,7 +36,9 @@
       const result = await readAvatarImageFile(file);
       if (!scope.aborted) avatar = result;
     } catch (cause) {
-      if (!scope.aborted) error = errorMessage(cause);
+      if (scope.aborted) return;
+      if (onError) onError(errorMessage(cause));
+      else error = errorMessage(cause);
     } finally {
       if (!scope.aborted) busy = false;
     }

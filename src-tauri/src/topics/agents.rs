@@ -138,4 +138,29 @@ impl TopicAccess<'_> {
             Ok(())
         })
     }
+
+    pub fn delete_agent(&self, agent: &str) -> Result<()> {
+        self.write_user(|tx, actor| {
+            require_manager(tx, actor, agent)?;
+            if tx
+                .prepare(
+                    "SELECT 1 FROM topic_delegations WHERE (agent=?1 OR reviewer=?1)
+                 AND state IN ('pending','running','delivered','cancelling')",
+                )?
+                .exists([agent])?
+            {
+                return Err(TopicError::invalid(
+                    "请先结束该 Agent 参与执行或验收的委托。",
+                ));
+            }
+            tx.execute("DELETE FROM topic_inbox WHERE recipient=?1", [agent])?;
+            tx.execute("DELETE FROM topic_comment_likes WHERE actor=?1", [agent])?;
+            tx.execute("DELETE FROM agent_grants WHERE agent_id=?1", [agent])?;
+            tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
+            if tx.execute("DELETE FROM accounts WHERE id=?1 AND kind='agent'", [agent])? != 1 {
+                return Err(forbidden());
+            }
+            Ok(())
+        })
+    }
 }

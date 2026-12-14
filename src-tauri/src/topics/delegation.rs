@@ -1,5 +1,5 @@
 use super::{
-    accounts::{forbidden, profile},
+    accounts::{forbidden, historical_profile, profile},
     agents, repository,
     scope::{self, Document},
     AccountKind, Profile, Result, TopicError, TopicRole,
@@ -120,11 +120,11 @@ impl Assignment {
             id: r.get("id")?,
             topic: r.get("topic_id")?,
             task: r.get("task")?,
-            agent: profile(tx, &r.get::<_, String>("agent")?)?,
+            agent: historical_profile(tx, &r.get::<_, String>("agent")?)?,
             delegator: profile(tx, &r.get::<_, String>("delegator")?)?,
             reviewer: r
                 .get::<_, Option<String>>("reviewer")?
-                .map(|id| profile(tx, &id))
+                .map(|id| historical_profile(tx, &id))
                 .transpose()?,
             auto_complete: r.get("auto_complete")?,
             include_history: r.get("include_history")?,
@@ -329,7 +329,7 @@ impl Work<'_> {
         while let Some(row) = rows.next()? {
             events.push(json!({
                 "state": row.get::<_, String>(0)?,
-                "actor": profile(self.tx, &row.get::<_, String>(1)?)?,
+                "actor": historical_profile(self.tx, &row.get::<_, String>(1)?)?,
                 "createdAt": row.get::<_, i64>(2)?,
                 "reason": row.get::<_, Option<String>>(3)?,
                 "commentId": row.get::<_, Option<String>>(4)?

@@ -6,7 +6,7 @@
   let { title, busy, error, back, home, detail }: {
     title: string;
     busy: boolean;
-    error: string;
+    error?: string;
     back: () => void;
     home: Snippet;
     detail: Snippet;
