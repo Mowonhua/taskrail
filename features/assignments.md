@@ -36,7 +36,7 @@
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
 | S-01 | 正常 | 仅主题 `editor` 或 `owner` 可向同服务下持有使用权（`can_use`）且会话未过期的执行与验收 Agent 发起定向委托；支持委托父待办整组或单独子树且禁止与既有活跃委托范围重叠，默认仅移交受托组与历史评论（可取消历史并按 UTF-16 区间主动附加正文上下文），工作目录仅执行者、委托人与所有者可读 | src-tauri/src/topics/tests/assignments.rs::latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings, src/lib/assignments/assignment.test.ts::受托范围排除祖先与后代\，兄弟待办仍可委托\，状态只标根行 |
-| S-02 | 并发 | Agent 接取前允许编辑受托待办但禁止在未撤回时删除或勾选受托根；接取（`claim`）进入 `running`（首次 `fence=1`）时拉取最新正文并锁定整个受托组及其祖先位置，防止并发修改或移动受托组，同时允许主题内其余正文与同级未锁定兄弟待办继续编辑及按原章节跨锁归档与恢复 | src-tauri/src/topics/tests/assignments.rs::latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings, src-tauri/src/topics/tests/assignments.rs::claimed_task_allows_archiving_and_restoring_the_preceding_tree, src-tauri/src/topics/tests/assignments.rs::only_a_complete_tree_in_the_matching_archive_section_can_cross_a_lock |
+| S-02 | 并发 | Agent 接取前允许编辑受托待办但禁止在未撤回时删除或勾选受托根；接取（`claim`）进入 `running`（首次 `fence=1`）时按同一事务读取最新正文、确定历史评论截止序号并锁定整个受托组及其祖先位置，防止并发修改或移动受托组，同时允许主题内其余正文与同级未锁定兄弟待办继续编辑及按原章节跨锁归档与恢复 | src-tauri/src/topics/tests/assignments.rs::latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings, src-tauri/src/topics/tests/assignments.rs::claimed_task_allows_archiving_and_restoring_the_preceding_tree, src-tauri/src/topics/tests/assignments.rs::only_a_complete_tree_in_the_matching_archive_section_can_cross_a_lock |
 | S-03 | 正常 | 交付（`deliver`）与继续修改（`resume`，递增 `fence` 代次）均由明确执行动作驱动，普通评论或回复“谢谢”等不得改变委托状态；交付后自动完成默认关闭且与验收 Agent 互斥，开启自动完成时交付在同一事务内直接勾选整组并推进主题版本；未开启时仅委托人、主题所有者与指定验收 Agent 可通过 `accept` 勾选验收，执行 Agent 不可自行验收 | src-tauri/src/topics/tests/assignments.rs::review_is_explicit_and_only_the_delegator_owner_or_reviewer_can_accept, src/lib/assignments/assignment.test.ts::委托权限按身份、角色和状态判断\，执行者不能自验, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 交付验收发给准确的委托\，重读正文并归档\，任务身份保持不变 |
 | S-04 | 正常 | 接取前支持撤回（`cancel` 直接转 `cancelled`）或拒绝（`decline` 退回未委托）；运行中或已交付发起取消进入 `cancelling`，执行者确认停止（`confirm_stop`）转 `cancelled`，失联时由委托人或所有者强制结束（`force_end`）解锁并标注未确认停止；任意活跃委托可由委托人或所有者恢复为普通待办（`restore_todo` 转 `restored`，根保持未完成、保留原记录与评论）；存在活跃委托时禁止归档或删除主题 | src-tauri/src/topics/tests/assignments.rs::late_actions_cannot_cross_stop_reassignment_or_backup_restore, src-tauri/src/topics/tests/assignments.rs::review_is_explicit_and_only_the_delegator_owner_or_reviewer_can_accept |
 | S-05 | 异常 | 已取消、改派、强制结束或经备份恢复收束的旧委托，其迟到的心跳、交付、继续修改、确认停止或评论写请求均被租约 `fence` 与委托状态隔离，不得影响当前待办、后续新建委托或已恢复主题；委托结束后执行 Agent 不再读取原文、上下文或后续评论 | src-tauri/src/topics/tests/assignments.rs::late_actions_cannot_cross_stop_reassignment_or_backup_restore |
@@ -75,8 +75,9 @@
 |---|---|---|---|
 | S-01 | 正常 | 系统统一使用普通楼中楼评论（无提问类型或唤醒按钮），按楼层根评论（`rootId`）与回复组织，支持编辑正文、点赞与删除（删除根评论同时删除整楼）；仅 `commenter` 及以上成员或处于活跃受托期的授权 Agent 可发表评论，且仅作者本人可修改或删除自己的评论，Agent 写评论必须携带当前 `assignmentId` 与 `fence` 防止跨改派写入 | src-tauri/src/topics/tests/assignments.rs::only_commenters_can_post_and_only_authors_can_change_their_comments |
 | S-02 | 约束 | 仅当评论显式 `@` 提及对应 Agent 或直接回复该 Agent 时才向其投递收件箱事件；显式 `@` 推送该条所在楼层截至目标评论的完整有序讨论（不携带其他楼层），直接回复即使不含 `@` 也必推且仅推送该条评论，同时命中多个条件对同一目标去重；`@` 绑定真实账户 ID 而非文本名字猜测，删掉已选标签后不借用其他同名文本，且不借由 `@` 扩大权限 | src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message, src/lib/assignments/mentions.test.ts::同名账户只提及所选身份\，删掉对应标签后不借用其他同名文本 |
-| S-03 | 约束 | 历史评论默认随委托附带并可在发起前取消，取消历史后仅在用户显式提及时首次提供该旧楼完整上下文；非执行 Agent 之间或验收者内部的讨论不打扰当前执行 Agent，仅在显式接触且重验会话有效时投递；取消或结束委托后停止向原执行 Agent 推送新增评论 | src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message, src-tauri/src/topics/tests/assignments.rs::reviewer_discussion_only_reaches_executor_on_explicit_contact_and_rechecks_session |
+| S-03 | 约束 | 默认附带首次接取时受托组已有的评论，包含等待接取期间新增的评论，继续修改不扩大范围。发起前可取消附带，取消历史后仅在用户显式提及时首次提供该旧楼完整上下文；非执行 Agent 之间或验收者内部的讨论不打扰当前执行 Agent，仅在显式接触且重验会话有效时投递；取消或结束委托后停止向原执行 Agent 推送新增评论 | src-tauri/src/topics/tests/assignments.rs::latest_claim_locks_content_members_ancestors_and_moves_but_not_siblings, src-tauri/src/topics/tests/assignments.rs::edited_mentions_notify_added_accounts_once_and_keep_the_claim_boundary, src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message, src-tauri/src/topics/tests/assignments.rs::reviewer_discussion_only_reaches_executor_on_explicit_contact_and_rechecks_session |
 | S-04 | 正常 | 收件箱按事件 ID 升序分页返回经授权的提及、直接回复、交付、验收回退、拒绝、取消、完成与超时通知，已删除评论不再下发；各主体按 `ack(through)` 累计确认已处理事件，乱序处理时不越过未读项并兼容服务端 ID 间隔 | src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message, src/lib/assignments/panels.test.ts::收件箱累计确认不越过未读项\，允许服务端 ID 有间隔 |
+| S-05 | 正常 | 作者编辑评论时按真实身份对比提及变化，仅为新增且仍获授权的对象投递一次提及，不重复投递直接回复。编辑旧楼时按当前委托投递，楼层范围截止被编辑评论 | src-tauri/src/topics/tests/assignments.rs::edited_mentions_notify_added_accounts_once_and_keep_the_claim_boundary |
 
 ## F-ASN-003 待办行委托交互与原位评论时间轴
 
@@ -97,6 +98,8 @@
 | 主入口 | src/lib/editor/task-rows.ts::setTaskRows |
 | 主入口 | src/lib/editor/task-rows.ts::setTaskComments |
 | 主入口 | src/lib/assignments/InlineDiscussion.svelte::<module> |
+| 关键实现 | src/lib/assignments/Composer.svelte::<module> |
+| 关键实现 | src/lib/assignments/MentionText.svelte::<module> |
 | 主入口 | src/lib/session/topic-discussion.ts::bindDiscussion |
 | 关键实现 | src/lib/editor/task-rows.ts::changesLockedTasks |
 | 关键实现 | src/lib/editor/task-rows.ts::interceptTaskToggle |
@@ -119,6 +122,7 @@
 | S-03 | 并发 | 待接取状态仍可编辑待办；进入 `running`、`delivered` 或 `cancelling` 后按待办身份锁定整棵受托子树，拒绝本地编辑、同名交换、通过撤销将受托任务移过普通列表项及无正文身份替换，保留草稿与历史且允许可信远端同步与未锁定兄弟待办归档；交付后仅授权角色勾选复选框发出一次验收意图，验收完成后重读正文并归档且待办身份不变 | src/lib/editor/task-rows.test.ts::接取只锁定整棵受托子树\，保留草稿和历史\，可信同步可更新, src/lib/editor/task-rows.test.ts::待接取仍可编辑\，交付后仅授权勾选发出一次验收意图, src/lib/editor/task-rows.test.ts::同名交换、撤销和无正文身份替换不能移动锁组\，兄弟仍可归档, src/lib/editor/task-rows.test.ts::接取后不能通过撤销将受托任务移过普通列表项\，解锁后仍能撤销, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 交付验收发给准确的委托\，重读正文并归档\，任务身份保持不变 |
 | S-04 | 边界 | 同名待办评论按真实待办 UUID 跟随移动、归档与回到正文；活动刷新不丢失正在输入的评论草稿，切换主题或退出账户释放挂载并按服务、身份、主题与待办隔离草稿 | src/lib/editor/task-rows.test.ts::折叠箭头与评论独立\，刷新活动不丢评论输入\，切换主题释放挂载, src/lib/editor/task-rows.test.ts::单行同名待办评论随真实身份移动、归档和回到正文\，源码不展示挂载内容 |
 | S-05 | 正常 | 评论区内嵌在待办下方，回复以缩进和头像区分层级。定位到具体评论后用短暂底色标明目标。可写成员通过拇指图标点赞或取消，按钮提供可访问名称和按下状态，点赞数随服务结果刷新 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 从通知切换到另一主题的同名待办\，原位展开评论并确认已读 |
+| S-06 | 正常 | 新评论、回复和编辑均可点击或输入 `@`，按名称过滤带头像的候选列表，用方向键和 Enter 或鼠标选择，Esc 关闭。输入和发布后只高亮已绑定的文本，编辑保留准确位置，纯文本不会自动绑定 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 输入提及后从头像菜单确认身份\，编辑时保留所选位置 |
 
 ## F-ASN-004 委托设置、分组列表与跨主题通知面板
 
