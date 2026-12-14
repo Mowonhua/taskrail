@@ -537,14 +537,7 @@
   margin-bottom: 18px;
 }
 
-.tr-agent-context {
-  flex-basis: 100%;
-  min-width: 0;
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.tr-settings-heading h2,
+.tr-agent-panel .tr-settings-heading h2,
 .tr-settings-heading h3.tr-collab-section-title {
   margin: 0;
   color: var(--ink);

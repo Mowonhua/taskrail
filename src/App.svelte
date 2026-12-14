@@ -3086,7 +3086,7 @@
             {/snippet}
             {#if selectedConnection}
               {#key selectedConnection}
-                <AgentPanel servicePicker={services.length > 1 ? servicePicker : undefined} remote={selectedConnection.remote} serviceLabel={serviceLabel(selectedConnection)} serviceKey={selectedConnection.id}
+                <AgentPanel servicePicker={services.length > 1 ? servicePicker : undefined} remote={selectedConnection.remote} serviceKey={selectedConnection.id}
                   onAgentsChange={() => {
                     if (selectedService === activeConnection?.id) void rows?.refresh();
                   }} />

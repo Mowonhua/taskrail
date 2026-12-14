@@ -27,7 +27,6 @@
   export interface Props {
     /** 当前管理目标服务（null 表示本机内嵌服务）。 */
     remote: RemoteService | null;
-    serviceLabel?: string;
     servicePicker?: Snippet;
     /** 服务作用域标识；变化时立即清空旧服务的列表、授权与内存凭证。 */
     serviceKey?: string;
@@ -38,7 +37,6 @@
 
   let {
     remote,
-    serviceLabel = '',
     servicePicker,
     serviceKey = '',
     native: enabled = true,
@@ -325,9 +323,6 @@
       <button type="button" class="tr-collab-btn tr-collab-btn-text" onclick={onClose}>
         {$t('关闭面板')}
       </button>
-    {/if}
-    {#if serviceLabel && !servicePicker}
-      <span class="tr-agent-context">{$t('当前服务：{service}', { service: serviceLabel })}</span>
     {/if}
   </header>
 
