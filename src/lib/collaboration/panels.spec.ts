@@ -97,9 +97,16 @@ describe('服务与连接', () => {
     replies.pairing_code = { ...session, purpose: 'pair', token: pair.code };
     replies.stop_topic_service = { running: false, lan: false, urls: [] };
     component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
-    await displayed('开启局域网');
+    const selectedMode = (label: string) => vi.waitFor(() => {
+      const selected = target.querySelectorAll('.tr-service-modes [aria-pressed="true"]');
+      expect(selected).toHaveLength(1);
+      expect(selected[0].textContent?.trim()).toBe(label);
+    });
+    await selectedMode('仅本机');
     expect(target.textContent).not.toContain('生成配对二维码');
-    click('开启局域网');
+    click('局域网');
+    await selectedMode('局域网');
+    expect(invoke).toHaveBeenCalledWith('start_topic_service', { lan: true });
     await displayed('生成配对二维码');
     expect(target.textContent).not.toContain(pair.url);
     flushSync(() => target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click());
@@ -125,9 +132,14 @@ describe('服务与连接', () => {
     expect(target.querySelector('dialog[open] img')).not.toBeNull();
     flushSync(() => target.querySelector<HTMLButtonElement>('dialog [data-settings-back]')!.click());
     click('停用');
-    await displayed('已停用');
+    await selectedMode('停用');
+    expect(invoke).toHaveBeenCalledWith('stop_topic_service');
     expect(target.querySelector('.tr-service-address')).toBeNull();
     expect(target.querySelector('img')).toBeNull();
+    replies.start_topic_service = replies.topic_service_info;
+    click('仅本机');
+    await selectedMode('仅本机');
+    expect(invoke).toHaveBeenCalledWith('start_topic_service', { lan: false });
   });
 
   it('扫码和粘贴并列连接，切换与断开不上传主题，注销只撤销所选会话', async () => {

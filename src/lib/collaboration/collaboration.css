@@ -819,6 +819,28 @@
   width: 100%;
 }
 .tr-service-setting { border-top: 1px solid var(--divider-color, var(--line)); border-bottom: none; padding: 14px 6px; gap: 10px; }
+.tr-service-modes {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--control-border, var(--line));
+  border-radius: var(--control-radius, 5px);
+  background: var(--control-background, var(--surface));
+}
+
+.tr-service-modes .tr-collab-btn {
+  flex: 1;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.tr-service-modes .tr-collab-btn[aria-pressed=true] {
+  background: var(--accent);
+  color: var(--canvas);
+}
+
 .tr-service-setting + .tr-collab-details { border-top: 1px solid var(--divider-color, var(--line)); }
 .tr-service-setting .tr-collab-row-text span, .tr-connections .tr-collab-row-text span { font-size: 12px; }
 .tr-current-account { padding: 2px 4px 18px; border-bottom: 0; }

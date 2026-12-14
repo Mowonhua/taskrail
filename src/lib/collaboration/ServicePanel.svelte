@@ -100,6 +100,12 @@
 
   let loadedLocalProfile = $state<Profile | null>(null);
   let serviceInfo = $state<ServiceInfo | null>(null);
+  const serviceModes = [
+    { value: 'stop', label: '停用' },
+    { value: 'local', label: '仅本机' },
+    { value: 'lan', label: '局域网' },
+  ] as const;
+  const serviceMode = $derived(serviceInfo?.lan ? 'lan' : serviceInfo?.running ? 'local' : 'stop');
   let saving = $state(false);
   let readingAvatar = $state(false);
   const working = $derived(saving || readingAvatar);
@@ -698,35 +704,23 @@
     <div class="tr-collab-row tr-service-setting">
       <ProjectIcon icon="lucide:network" />
       <div class="tr-collab-row-text">
-        <strong>{$t('局域网服务')}</strong>
-        <span>
-          {#if initializing}
-            {$t('正在加载…')}
-          {:else if !serviceInfo}
-            {$t('状态未知')}
-          {:else if serviceInfo.lan}
-            {$t('已开启')}
-          {:else if serviceInfo.running}
-            {$t('仅本机')}
-          {:else}
-            {$t('已停用')}
-          {/if}
-        </span>
+        <strong>{$t('本机服务')}</strong>
+        {#if initializing}
+          <span>{$t('正在加载…')}</span>
+        {:else if !serviceInfo}
+          <span>{$t('状态未知')}</span>
+        {/if}
       </div>
       <div class="tr-collab-actions">
         {#if serviceInfo}
-          <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService(serviceInfo?.lan ? 'local' : 'lan')}>
-            {serviceInfo.lan ? $t('关闭局域网') : $t('开启局域网')}
-          </button>
-        {/if}
-        {#if serviceInfo?.running}
-          <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService('stop')}>
-            {$t('停用')}
-          </button>
-        {:else if serviceInfo}
-          <button type="button" class="tr-collab-btn" disabled={working} onclick={() => controlService('local')}>
-            {$t('仅本机')}
-          </button>
+          <div class="tr-service-modes" role="group" aria-label={$t('本机服务')}>
+            {#each serviceModes as mode (mode.value)}
+              <button type="button" class="tr-collab-btn" aria-pressed={serviceMode === mode.value}
+                disabled={working} onclick={() => serviceMode !== mode.value && controlService(mode.value)}>
+                {$t(mode.label)}
+              </button>
+            {/each}
+          </div>
         {/if}
         <button type="button" class="icon-button" disabled={working || initializing} onclick={() => controlService('refresh')}
           aria-label={$t('刷新状态')} title={$t('刷新状态')}>
