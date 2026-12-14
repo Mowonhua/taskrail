@@ -91,6 +91,22 @@ describe('服务与连接', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('本机服务仅在状态查询失败时显示重试', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('查询失败'));
+    replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
+    component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
+    flushSync();
+    expect(target.textContent).not.toContain('重试');
+    await displayed('重试');
+    expect(target.querySelector('.tr-service-modes')).toBeNull();
+    click('重试');
+    expect(target.textContent).toContain('正在加载…');
+    expect(target.textContent).not.toContain('重试');
+    await displayed('仅本机');
+    expect(target.textContent).not.toContain('重试');
+    expect(target.querySelector('.tr-service-setting .icon-button')).toBeNull();
+  });
+
   it('手动开启局域网后二维码只包含 HTTPS 地址、证书和一次性配对码', async () => {
     replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
     replies.start_topic_service = { running: true, lan: true, urls: [pair.url, 'http://127.0.0.1'], certificate: pair.certificate };

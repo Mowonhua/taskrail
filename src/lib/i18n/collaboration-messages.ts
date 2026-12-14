@@ -68,7 +68,6 @@ export const collaborationMessages: Readonly<Record<string, string>> = {
   "局域网": "LAN",
   "仅本机": "Local only",
   "停用": "Stop",
-  "刷新状态": "Refresh",
   "其他设备接入": "Connect another device",
   "生成配对二维码": "Show pairing QR code",
   "刷新二维码": "Refresh QR code",

@@ -133,7 +133,8 @@
   let issuedInvite = $state<Credential | null>(null);
   let credentials = $state<CredentialInfo[]>([]);
   let scope = $state.raw<AbortSignal>(AbortSignal.abort());
-  let initializing = $state(false);
+  let initializing = $state(true);
+  let serviceQueryRetry = $state(0);
   const localConnection = $derived(native && loadedLocalProfile
     ? createLocalConnection(loadedLocalProfile, $t('本机内嵌')) : null);
   const remotes = $derived(connections.filter(item => item.kind === 'remote'));
@@ -167,6 +168,7 @@
     const signal = getAbortSignal();
     serviceInfo = null;
     if (!native || !desktop || page !== 'services') return;
+    void serviceQueryRetry;
     initializing = true;
     void getTopicServiceInfo().then(info => {
       if (!signal.aborted) serviceInfo = info;
@@ -266,10 +268,9 @@
     }
   }
 
-  function controlService(mode: 'local' | 'lan' | 'stop' | 'refresh'): void {
+  function controlService(mode: 'local' | 'lan' | 'stop'): void {
     void runTask(async signal => {
-      if (mode === 'refresh') serviceInfo = await getTopicServiceInfo();
-      else if (mode === 'stop') serviceInfo = await stopTopicService();
+      if (mode === 'stop') serviceInfo = await stopTopicService();
       else serviceInfo = await startTopicService(mode === 'lan');
       if (!serviceInfo.running && expandedService === LOCAL_CONNECTION_ID) expandedService = null;
       if (!signal.aborted && activeConnection?.kind === 'local') {
@@ -721,11 +722,12 @@
               </button>
             {/each}
           </div>
+        {:else if !initializing}
+          <button type="button" class="tr-collab-btn" disabled={working} onclick={() => {
+            error = '';
+            serviceQueryRetry += 1;
+          }}>{$t('重试')}</button>
         {/if}
-        <button type="button" class="icon-button" disabled={working || initializing} onclick={() => controlService('refresh')}
-          aria-label={$t('刷新状态')} title={$t('刷新状态')}>
-          <ProjectIcon icon="lucide:refresh-cw" />
-        </button>
       </div>
     </div>
   {/if}
