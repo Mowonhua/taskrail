@@ -14,6 +14,9 @@ export const welcomeText = '# 留一点空间，给接下来要做的事\n\n在�
  */
 export class BrowserFilePort implements FilePort {
   private key(path: string): string { return `taskrail:file:${path}`; }
+  async isMissing(path: string): Promise<boolean> {
+    return localStorage.getItem(this.key(path)) === null;
+  }
   async read(path: string): Promise<FileSnapshot> {
     const value = localStorage.getItem(this.key(path));
     if (value === null) throw new Error(`FILE_NOT_FOUND: ${translate('文件无法读取，请重新定位')}`);

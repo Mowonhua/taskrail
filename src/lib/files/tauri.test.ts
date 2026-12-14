@@ -9,6 +9,18 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: native.open, save: native.sa
 beforeEach(() => { vi.resetAllMocks(); setLocalePreference('en'); });
 afterEach(() => { setLocalePreference('zh-CN'); });
 
+it('检查旧版路径时仅将原生文件不存在错误视为缺失', async () => {
+  const port = new TauriFilePort();
+  const path = 'D:/旧项目.md';
+  native.invoke.mockResolvedValueOnce(path)
+    .mockRejectedValueOnce({ code: 'FILE_NOT_FOUND' })
+    .mockRejectedValueOnce({ code: 'FILE_PERMISSION' });
+  expect(await port.isMissing(path)).toBe(false);
+  expect(native.invoke).toHaveBeenCalledWith('canonical_file_path', { path, create: false });
+  expect(await port.isMissing(path)).toBe(true);
+  expect(await port.isMissing(path)).toBe(false);
+});
+
 describe('桌面文件语言边界', () => {
   it('每次操作使用当前语言且保留冲突错误代码', async () => {
     const port = new TauriFilePort();

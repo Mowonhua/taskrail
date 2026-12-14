@@ -3047,6 +3047,50 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     expect(docs.find(doc => doc.text.includes('包中任务'))?.anchors).toHaveLength(1);
   });
 
+  it('旧版横幅和默认勾选跳过缺失文件，恢复后重新提示', async () => {
+    const archivedPath = '旧目录/已归档.md';
+    const inspirationPath = '旧目录/灵感.md';
+    await files.create(inspirationPath, '一条灵感');
+    await files.saveConfig({
+      projects: [{ id: 'archived', name: '已归档项目', path: archivedPath, archived: true }],
+      inspiration: { path: inspirationPath, active: true },
+      activeProjectId: null, preferences: { ...defaultPreferences }, projectViews: {},
+    });
+
+    await remount();
+    button('导入旧版文档').click(); await tick();
+    const selections = () => [...document.querySelectorAll<HTMLInputElement>('.import-item input')].map(input => input.checked);
+    expect(selections()).toEqual([false, true]);
+    button('导入所选（1）').click();
+    await vi.waitFor(() => expect(document.querySelector('.import-section')).toBeNull());
+    expect(document.querySelector('.legacy-banner')).toBeNull();
+    expect((await files.loadConfig())?.importedLegacyKeys).toEqual([inspirationPath]);
+
+    await remount();
+    expect(document.querySelector('.legacy-banner')).toBeNull();
+    button('更多操作').click(); await tick();
+    button('导入文档').click(); await tick();
+    expect(selections()).toEqual([false, false]);
+
+    await files.create(archivedPath, '已恢复');
+    let finishCheck!: (missing: boolean) => void;
+    const checking = new Promise<boolean>(resolve => { finishCheck = resolve; });
+    vi.spyOn(BrowserFilePort.prototype, 'isMissing').mockReturnValueOnce(checking);
+    await remount();
+    expect(document.querySelector('.legacy-banner')).toBeNull();
+    button('更多操作').click(); await tick();
+    button('导入文档').click(); await tick();
+    expect(selections()).toEqual([false, false]);
+    document.querySelectorAll<HTMLInputElement>('.import-item input')[1].click(); await tick();
+    finishCheck(false);
+    await vi.waitFor(() => expect(document.querySelector('.legacy-banner')).not.toBeNull());
+    expect(selections()).toEqual([false, true]);
+
+    await remount();
+    button('导入旧版文档').click(); await tick();
+    expect(selections()).toEqual([true, false]);
+  });
+
   it('升级首次打开保留旧版配置与用户主题偏好，支持新旧来源批量导入并托管画布附件且不改写原文件', async () => {
     const legacyPath = '旧目录/旧项目.md';
     const inspirationPath = '旧目录/灵感.md';

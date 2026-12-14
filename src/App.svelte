@@ -247,6 +247,7 @@
     checked: boolean;
   } & ({ path: string; file?: never } | { file: File; path?: never });
   let selectedLegacyKeys = $state<string[]>([]);
+  let missingLegacyKeys = $state.raw<Set<string> | null>(null);
   let pendingImportFiles = $state<PendingImportFile[]>([]);
   let importBusy = $state(false);
 
@@ -266,7 +267,11 @@
   const visibleTopics = $derived(availableTopics.filter(topic => topic.name.toLocaleLowerCase().includes(projectFilter.toLocaleLowerCase())));
   const legacySources = $derived(collectLegacySources(config, $t('灵感')));
   const unimportedLegacySources = $derived(legacySources.filter(source => !source.imported));
-  const showLegacyBanner = $derived(booted && !fatal && !config.legacyMigrationDismissed && unimportedLegacySources.length > 0);
+  const availableLegacySources = $derived.by(() => {
+    const missing = missingLegacyKeys;
+    return missing ? unimportedLegacySources.filter(source => !missing.has(source.key)) : [];
+  });
+  const showLegacyBanner = $derived(booted && !fatal && !config.legacyMigrationDismissed && availableLegacySources.length > 0);
   const selectedImportCount = $derived(
     selectedLegacyKeys.filter(key => legacySources.some(source => source.key === key)).length
     + pendingImportFiles.filter(file => file.checked).length,
@@ -1879,7 +1884,7 @@
       topicNameInput = renameTarget?.name ?? '';
     }
     if (next === 'import') {
-      selectedLegacyKeys = unimportedLegacySources.map(source => source.key);
+      selectedLegacyKeys = availableLegacySources.map(source => source.key);
       pendingImportFiles = [];
     }
   }
@@ -2113,6 +2118,17 @@
     }
     const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); URL.revokeObjectURL(url);
+  }
+
+  /** 启动读取配置后仅探测一次未导入旧版来源是否缺失；不阻塞启动、不持久化缺失状态，异常时不误判缺失。 */
+  async function probeMissingLegacySources(): Promise<void> {
+    const missing = new Set<string>();
+    await Promise.all(unimportedLegacySources.map(async source => {
+      try {
+        if (await files.isMissing(source.path)) missing.add(source.key);
+      } catch {}
+    }));
+    if (!disposed) missingLegacyKeys = missing;
   }
 
   function toggleLegacySelection(key: string): void {
@@ -2474,6 +2490,7 @@
         topics = createTopicPort(native);
         topicsDir = await resolveTopicsDirectory(native);
         const loaded = validateAppConfig(await files.loadConfig());
+        if (disposed) return;
         if (loaded) {
           config = { ...loaded, preferences: { ...defaultPreferences, ...loaded.preferences }, projectViews: loaded.projectViews ?? {} };
         } else {
@@ -2481,6 +2498,7 @@
           config.preferences.locale = 'system';
           setLocalePreference('system');
         }
+        void probeMissingLegacySources();
         sidebar = mobile ? false : config.preferences.sidebarOpen ?? true;
         sidebarView = config.preferences.sidebarView ?? 'nav';
         const listed = await topics.list();

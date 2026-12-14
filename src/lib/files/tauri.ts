@@ -54,6 +54,14 @@ export function openLocalDocument(path: string): Promise<void> { return command(
  * 实现要求：正文快照统一 LF，revision 覆盖原始字节，BOM 与 CRLF 由 Rust 保留。
  */
 export class TauriFilePort implements FilePort {
+  async isMissing(path: string): Promise<boolean> {
+    try {
+      await command('canonical_file_path', { path, create: false });
+      return false;
+    } catch (error) {
+      return error instanceof Error && 'code' in error && error.code === 'FILE_NOT_FOUND';
+    }
+  }
   read(path: string): Promise<FileSnapshot> { return command('read_file', { path }); }
   write(path: string, text: string, expectedRevision: string): Promise<FileSnapshot> { return command('write_file', { path, text, expectedRevision }); }
   create(path: string, text: string): Promise<FileSnapshot> { return command('create_file', { path, text }); }

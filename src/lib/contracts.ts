@@ -99,6 +99,8 @@ export interface RecoveryDraft { path: string; text: string; baseRevision: strin
  * 实现要求：保存前验证基线，原子替换；冲突以 FILE_CONFLICT 错误码报告并保留双方内容。
  */
 export interface FilePort {
+  /** 仅在确认路径不存在时返回 true，权限或其他读取错误不视为文件缺失。 */
+  isMissing(path: string): Promise<boolean>;
   read(path: string): Promise<FileSnapshot>;
   write(path: string, text: string, expectedRevision: string): Promise<FileSnapshot>;
   create(path: string, text: string): Promise<FileSnapshot>;
