@@ -470,9 +470,8 @@
 {/snippet}
 
 {#snippet source(value: string)}
-  <pre class="tr-mcp-source">{#each value.split(/("(?:command|args|url|headers|Authorization)")(?=:)/) as fragment, index}
-    {#if index % 2 === 1}<span>{fragment}</span>{:else}{fragment}{/if}
-  {/each}</pre>
+  {@const parts = value.split(/("(?:command|args|url|headers|Authorization)")(?=:)/)}
+  <pre class="tr-mcp-source">{#each parts as part, index}{#if index % 2}<span>{part}</span>{:else}{part}{/if}{/each}</pre>
 {/snippet}
 
 {#snippet guideActions()}

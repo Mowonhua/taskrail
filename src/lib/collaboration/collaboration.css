@@ -1005,7 +1005,8 @@
 .tr-mcp-panel .tr-collab-note { margin: 0; line-height: 1.65; }
 .tr-mcp-guide-actions .tr-collab-btn-text { padding-inline: 2px; }
 .tr-mcp-guide-actions .tr-collab-btn-primary { min-height: 38px; padding-inline: 16px; }
-.tr-mcp-guide-actions .project-icon { color: inherit; }
+.tr-mcp-guide-actions .project-icon,
+.tr-dialog-actions .tr-collab-btn-primary .project-icon { color: inherit; }
 .tr-mcp-http-guide { padding-top: 16px; border-top: 1px solid var(--divider-color, var(--line)); }
 .tr-mcp-revoke { justify-self: start; }
 .tr-action-dialog:has(> .tr-mcp-guide-text) { width: min(520px, calc(100vw - 32px)); }
