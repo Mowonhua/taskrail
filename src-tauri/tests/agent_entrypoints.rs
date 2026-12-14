@@ -110,6 +110,9 @@ fn rpc(
         "assignment" if params["id"] == "echo" => json!({"echo":token}),
         "claim" => json!({"assignment":{"id":params["id"],"fence":7}, "workDir":"context-only"}),
         "heartbeat" if params["fence"] != 7 => return Err(invalid("STALE_LEASE")),
+        "heartbeat" | "deliver" | "resume" | "confirm_stop" => json!({
+            "id":params["id"],"state":"running","fence":7,"updatedAt":42,"agent":profile
+        }),
         "post_comment" if params["fence"] != 7 || params["assignmentId"] != "assignment-1" => {
             return Err(invalid("STALE_LEASE"))
         }
@@ -455,7 +458,25 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
         result(cli("ack", json!({"through":inbox[0]["id"]}))),
         Value::Null
     );
-    let claimed = result(cli("claim", json!({"id":id})));
+    let mut host = StdioMcp::spawn(env_cli(url, executor_token));
+    host.exchange(initialize());
+    host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let claim = host.exchange(tool(10, "claim", json!({"id":id})));
+    let claimed = &claim["result"]["structuredContent"]["data"];
+    assert_eq!(claimed.as_object().unwrap().len(), 2);
+    assert_eq!(claimed["assignment"]["task"], task);
+    assert_eq!(claimed["assignment"]["topic"], topic);
+    assert_eq!(claimed["assignment"]["fence"], 1);
+    assert!(!claim["result"]["content"].to_string().contains("Task"));
+    for key in ["agent", "includeHistory", "autoComplete", "timedOut"] {
+        assert!(claimed["assignment"].get(key).is_none());
+    }
+    let list = host.exchange(tool(11, "assignments", json!({})));
+    let entry = &list["result"]["structuredContent"]["data"][0];
+    assert_eq!(&entry["id"], id);
+    assert!(entry["updatedAt"].is_number());
+    assert!(entry["delegatorName"].is_string());
+    assert_eq!(entry.as_object().unwrap().len(), 5);
     assert_eq!(claimed["text"], "- [ ] Task");
     let fence = &claimed["assignment"]["fence"];
     assert_eq!(
@@ -486,9 +507,26 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     let notice = result(cli("inbox", json!({"after":inbox[0]["id"]})));
     assert_eq!(notice[0]["comments"][0]["id"], comment["id"]);
 
-    let mut host = StdioMcp::spawn(env_cli(url, executor_token));
-    host.exchange(initialize());
-    host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let index = host.exchange(tool(12, "inbox", json!({})));
+    let event = &index["result"]["structuredContent"]["data"][0];
+    assert_eq!(event["commentId"], comment["id"]);
+    assert_eq!(event.as_object().unwrap().len(), 5);
+    let detail = host.exchange(tool(
+        13,
+        "assignment",
+        json!({"id":id,"includeEvents":true,"includeTasks":true,"textOnly":true}),
+    ));
+    assert!(detail["result"].get("structuredContent").is_none());
+    let payload: Value =
+        serde_json::from_str(detail["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let view = &payload["data"];
+    assert_eq!(view["tasks"][0], task);
+    assert_eq!(view["events"][1]["state"], "running");
+    assert_eq!(view["comments"][0]["id"], event["commentId"]);
+    assert_eq!(view["comments"][0]["author"].as_object().unwrap().len(), 2);
+    for key in ["avatar", "likes", "liked", "null"] {
+        assert!(!payload.to_string().contains(key));
+    }
     let params = json!({"topic":topic,"task":task,"body":"补充说明","replyTo":comment["id"],"mentions":[owner["profile"]["id"]]});
     let missing = host.exchange(tool(2, "post_comment", params.clone()));
     assert_eq!(
@@ -554,6 +592,13 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     .await
     .unwrap();
     assert_eq!(
+        accepted["result"]["structuredContent"]["data"]
+            .as_object()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
         accepted["result"]["structuredContent"]["data"]["state"],
         "completed"
     );
@@ -592,7 +637,8 @@ async fn stdio_pairing_is_private_to_each_binding() {
     };
     let mut agents = Vec::new();
     for name in ["First", "Second"] {
-        let agent = data(rpc("provision_agent", json!({"name":name})).await).await;
+        let mut agent = data(rpc("provision_agent", json!({"name":name})).await).await;
+        agent.as_object_mut().unwrap().remove("avatar");
         let target = json!({"agent":agent["id"]});
         let pairing = data(rpc("issue_agent_pairing", target.clone()).await).await;
         let id = pairing["bindingId"].as_str().unwrap();
@@ -836,7 +882,20 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
         let mut command = bound_cli(&store, &first, &server.url);
         command.args([action, "--json"]);
         let cli = result(cli_input(command, &params.to_string()));
-        assert_eq!(stdio["result"]["structuredContent"]["data"], cli);
+        let data = &stdio["result"]["structuredContent"]["data"];
+        assert!(!stdio["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("assignment-1"));
+        if matches!(action, "heartbeat" | "deliver" | "resume" | "confirm_stop") {
+            assert_eq!(
+                data,
+                &json!({"id":"assignment-1","state":"running","fence":7,"updatedAt":42})
+            );
+            assert!(cli.get("agent").is_some());
+        } else {
+            assert_eq!(data, &cli);
+        }
         assert!(server.calls.lock().unwrap().contains(&(
             executor.profile.id.clone(),
             json!({"action":action,"params":params})

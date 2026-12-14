@@ -182,11 +182,17 @@ impl Action {
     }
 
     pub(crate) fn tool(&self) -> Tool {
-        let properties: Map<_, _> = self
+        let mut properties: Map<_, _> = self
             .fields
             .iter()
             .map(|Field(name, kind, _)| ((*name).into(), kind.schema()))
             .collect();
+        properties.insert("textOnly".into(), json!({"type":"boolean"}));
+        if self.name == "assignment" {
+            for option in ["includeEvents", "includeTasks"] {
+                properties.insert(option.into(), json!({"type":"boolean"}));
+            }
+        }
         let required: Vec<_> = self
             .fields
             .iter()
@@ -197,7 +203,12 @@ impl Action {
         });
         Tool::new(
             self.tool_name(),
-            self.description,
+            match self.name {
+                "claim" => "接取并返回执行详情与 assignment.fence，无需再查 assignment",
+                "assignment" => "查看委托，includeEvents 附流水，includeTasks 附子任务编号",
+                "inbox" => "按 id 补拉事件索引，有 commentId 时按 assignmentId 查委托详情",
+                _ => self.description,
+            },
             schema.as_object().expect("工具参数是 JSON 对象").clone(),
         )
     }

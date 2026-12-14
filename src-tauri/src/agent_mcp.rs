@@ -1,3 +1,5 @@
+mod response;
+
 use crate::{
     agent_cli::binding::BoundAgent,
     agent_tools::{redact_secret, valid_token, ToolError, ToolResult, ACTIONS, PAIR},
@@ -11,7 +13,7 @@ use hyper::{
 };
 use rmcp::{
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
+        CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
         PaginatedRequestParams, ServerCapabilities, ServerConfig,
     },
     service::{RequestContext, RoleServer},
@@ -20,7 +22,7 @@ use rmcp::{
     },
     ErrorData, ServerHandler,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
 use url::Url;
 
@@ -36,7 +38,7 @@ pub(crate) enum ToolServer {
 
 impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
-        let workflow = "先用 taskrail_profile 核对身份，再按顺序处理收件箱并确认已处理的最后一个编号。接取后使用返回的 fence，运行中定期发送心跳。评论、交付、恢复执行和停止确认是独立动作。";
+        let workflow = "先用 taskrail_profile 核对身份，再按顺序处理收件箱并确认已处理的最后一个编号。接取后使用返回的 fence，运行中定期发送心跳。评论、交付、恢复执行和停止确认是独立动作。仅读取文本的宿主请传 textOnly:true。";
         let instructions = match self {
             Self::Bound(_) => {
                 format!("首次绑定如需配对，仅按接入指引调用 taskrail_pair。{workflow}")
@@ -73,7 +75,12 @@ impl ServerHandler for ToolServer {
             .chain(pair)
             .find(|action| request.name.strip_prefix("taskrail_") == Some(action.name))
             .ok_or_else(|| ErrorData::invalid_params("未知 Taskrail 工具。", None))?;
-        let result = match action.request(request.arguments.unwrap_or_default()) {
+        let mut args = request.arguments.unwrap_or_default();
+        let mut view = response::View::default();
+        let input = view
+            .extract(action.name, &mut args)
+            .and_then(|()| action.request(args));
+        let result = match input {
             Err(error) => Err(error),
             Ok(request) => match self {
                 Self::Stdio(call) => call(request).await,
@@ -98,11 +105,7 @@ impl ServerHandler for ToolServer {
                 }
             },
         };
-        Ok(match result {
-            Ok(data) => CallToolResult::structured(json!({"data":data})),
-            Err(error) => CallToolResult::structured_error(json!({"error":error})),
-        }
-        .into())
+        Ok(view.render(action.name, result).into())
     }
 }
 
