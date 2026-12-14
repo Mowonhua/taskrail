@@ -18,12 +18,13 @@ export class ConnectionVault {
     return list;
   }
 
-  write(list: readonly ServiceConnection[]): Promise<void> {
-    if (!this.writable) return Promise.resolve();
+  async write(list: readonly ServiceConnection[]): Promise<boolean> {
+    if (!this.writable) return false;
     const connections = list.filter(item => item.kind === 'remote' && item.profile.kind === 'user')
       .map(item => ({ ...item, remote: { ...item.remote }, profile: { ...item.profile } }));
     this.queue = this.queue.catch(() => {}).then(() => invoke<void>('write_topic_connections', { connections }));
-    return this.queue;
+    await this.queue;
+    return true;
   }
 
   async settled(): Promise<void> {

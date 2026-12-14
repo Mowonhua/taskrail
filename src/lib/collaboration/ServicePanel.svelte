@@ -37,6 +37,7 @@
     type SignedIn,
   } from './client';
   import {
+    applyConnectionChange,
     createLocalConnection,
     createRemoteConnection,
     decodePairingPayload,
@@ -45,9 +46,8 @@
     formatCredentialExpiry,
     LOCAL_CONNECTION_ID,
     normalizeServiceUrl,
-    removeConnection,
-    upsertConnection,
     validateCertificate,
+    type ConnectionChange,
     type ServiceConnection,
   } from './connections';
 
@@ -64,12 +64,15 @@
     onRefresh?: (connection: ServiceConnection) => Promise<void>;
     page?: 'account' | 'services';
     beforeLeave?: (connection: ServiceConnection) => Promise<void>;
+    onUseConnection?: (connection: ServiceConnection) => Promise<void>;
     onSelectConnection?: (connection: ServiceConnection) => void;
     onSignedIn?: (event: { connection: ServiceConnection; signedIn: SignedIn }) => void;
     onProfileUpdated?: (event: { connectionId: string; remote: RemoteService | null; profile: Profile }) => void;
     onDisconnect?: (event: { connectionId: string; remote: RemoteService; profile: Profile }) => void;
     onLogout?: (event: { connectionId: string; remote: RemoteService; profile: Profile }) => void;
-    onConnectionsChange?: (connections: ServiceConnection[]) => void;
+    onConnectionsChange?: (change: ConnectionChange) => Promise<void>;
+    agentRegistrationEnabled?: boolean;
+    onSetAgentRegistration?: (serviceId: string, enabled: boolean) => Promise<void>;
   }
 
   function defaultDesktop(isNative: boolean): boolean {
@@ -87,12 +90,15 @@
     onRefresh,
     page = 'services',
     beforeLeave,
+    onUseConnection,
     onSelectConnection,
     onSignedIn,
     onProfileUpdated,
     onDisconnect,
     onLogout,
     onConnectionsChange,
+    agentRegistrationEnabled,
+    onSetAgentRegistration,
   }: Props = $props();
 
   const native = $derived(enabled && isTauri());
@@ -228,9 +234,18 @@
   }
 
   function selectConnection(connection: ServiceConnection): void {
+    if (page === 'services' && onUseConnection) {
+      void runTask(() => onUseConnection(connection));
+      return;
+    }
     error = '';
     activeConnectionId = connection.id;
     onSelectConnection?.(connection);
+  }
+
+  function changeConnections(change: ConnectionChange): Promise<void> | void {
+    if (onConnectionsChange) return onConnectionsChange(change);
+    connections = applyConnectionChange(connections, change);
   }
 
   async function applySignedIn(remote: RemoteService, signedIn: SignedIn, signal: AbortSignal): Promise<void> {
@@ -238,31 +253,30 @@
     const previous = connections.find(item => item.id === next.id);
     if (previous && beforeLeave) await beforeLeave(previous);
     if (signal.aborted) return;
+    const changed = changeConnections({ type: 'sign-in', connection: next });
+    if (changed) await changed;
+    if (signal.aborted) return;
     clearInputs();
     subpage = null;
-    const updated = upsertConnection(connections, next);
-    connections = updated;
-    activeConnectionId = next.id;
-    onConnectionsChange?.(updated);
+    if (page === 'account' || !onUseConnection) activeConnectionId = next.id;
     onSignedIn?.({ connection: next, signedIn });
     onSelectConnection?.(next);
   }
 
-  function removeRemoteConnection(
+  async function removeRemoteConnection(
     connection: ServiceConnection,
     kind: 'disconnect' | 'logout',
-  ): void {
+  ): Promise<void> {
     if (!connection.remote) return;
+    const changed = changeConnections({ type: kind, connection });
+    if (changed) await changed;
     if (expandedService === connection.id) expandedService = null;
-    const updated = removeConnection(connections, connection.id);
-    connections = updated;
-    onConnectionsChange?.(updated);
     if (kind === 'logout') {
       onLogout?.({ connectionId: connection.id, remote: connection.remote, profile: connection.profile });
     } else {
       onDisconnect?.({ connectionId: connection.id, remote: connection.remote, profile: connection.profile });
     }
-    if (activeConnectionId === connection.id) {
+    if (activeConnectionId === connection.id && (page === 'account' || !onUseConnection)) {
       activeConnectionId = LOCAL_CONNECTION_ID;
       if (localConnection) onSelectConnection?.(localConnection);
     }
@@ -340,14 +354,9 @@
   }
 
   function handleDisconnect(connection: ServiceConnection): void {
-    const prepare = beforeLeave;
-    if (!prepare) {
-      removeRemoteConnection(connection, 'disconnect');
-      return;
-    }
     void runTask(async signal => {
-      await prepare(connection);
-      if (!signal.aborted) removeRemoteConnection(connection, 'disconnect');
+      if (beforeLeave) await beforeLeave(connection);
+      if (!signal.aborted) await removeRemoteConnection(connection, 'disconnect');
     });
   }
 
@@ -362,7 +371,7 @@
       } catch (cause) {
         if (!isTopicError(cause) || cause.code !== 'UNAUTHORIZED') throw cause;
       }
-      if (!signal.aborted) removeRemoteConnection(connection, 'logout');
+      if (!signal.aborted) await removeRemoteConnection(connection, 'logout');
     });
   }
 
@@ -379,9 +388,7 @@
       if (current.kind === 'local') {
         loadedLocalProfile = updated;
       } else {
-        const nextList = connections.map(item => (item.id === current.id ? { ...item, profile: updated } : item));
-        connections = nextList;
-        onConnectionsChange?.(nextList);
+        await changeConnections({ type: 'profile', connection: current, profile: updated });
       }
       onProfileUpdated?.({ connectionId: current.id, remote: current.remote, profile: updated });
       subpage = null;
@@ -444,7 +451,7 @@
       await revokeCredential(item.id, current.remote);
       if (signal.aborted) return;
       if (current.kind === 'remote' && item.id === current.sessionId) {
-        removeRemoteConnection(current, 'logout');
+        await removeRemoteConnection(current, 'logout');
         return;
       }
       revoking = null;
@@ -702,6 +709,22 @@
   </div>
 
   {#if desktop}
+    {@const registrationDisabled = working || agentRegistrationEnabled === undefined || !onSetAgentRegistration}
+    <div class="tr-collab-row tr-service-setting">
+      <ProjectIcon icon="lucide:bot" />
+      <label class="tr-collab-row-text" for="agent-auto-registration"><strong>{$t('允许 Agent 自动注册')}</strong></label>
+      <div class="settings-switch-control tr-collab-actions">
+        <label class="settings-switch" class:settings-switch-disabled={registrationDisabled}>
+          <input id="agent-auto-registration" type="checkbox" role="switch" checked={agentRegistrationEnabled ?? false}
+            disabled={registrationDisabled} onchange={event => {
+              const enabled = event.currentTarget.checked;
+              event.currentTarget.checked = agentRegistrationEnabled ?? false;
+              if (onSetAgentRegistration) void runTask(() => onSetAgentRegistration(activeConnectionId, enabled));
+            }} />
+          <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
     <div class="tr-collab-row tr-service-setting">
       <ProjectIcon icon="lucide:network" />
       <div class="tr-collab-row-text">

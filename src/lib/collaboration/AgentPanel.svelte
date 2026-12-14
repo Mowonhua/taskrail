@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getAbortSignal, type Snippet } from 'svelte';
+  import { getAbortSignal, untrack, type Snippet } from 'svelte';
   import Toast from '../Toast.svelte';
   import AgentPermission from './AgentPermission.svelte';
   import ProjectIcon from '../ProjectIcon.svelte';
@@ -38,6 +38,7 @@
     servicePicker?: Snippet;
     /** 服务作用域标识；变化时立即清空旧服务的列表、授权与内存凭证。 */
     serviceKey?: string;
+    registeredAgentId?: string;
     native?: boolean;
     onClose?: () => void;
     onAgentsChange?: (agents: AgentGrant[]) => void;
@@ -47,6 +48,7 @@
     remote,
     servicePicker,
     serviceKey = '',
+    registeredAgentId,
     native: enabled = true,
     onClose,
     onAgentsChange,
@@ -86,6 +88,7 @@
   let issuedSecret = $state<{ agentId: string; agentName: string; token: string } | null>(null);
 
   let scope = $state.raw<AbortSignal>(AbortSignal.abort());
+  let loadedRegistration: string | undefined;
   const selectedAgent = $derived(agents.find(item => item.profile.id === selectedAgentId) ?? null);
 
   function notify(message: string): void {
@@ -114,13 +117,7 @@
     listFailed = false;
     try {
       const list = await listAgents(remote);
-      if (signal.aborted) return;
-      agents = list;
-      selectedAgentId = list.find(item => item.profile.id === preferId)?.profile.id ?? list[0]?.profile.id ?? null;
-      if (issuedSecret && !list.some(item => item.profile.id === issuedSecret?.agentId && item.rights.canManage)) {
-        issuedSecret = null;
-      }
-      onAgentsChange?.(list);
+      if (!signal.aborted) applyAgentList(list, preferId);
     } catch (cause) {
       if (signal.aborted) return;
       listFailed = true;
@@ -129,6 +126,37 @@
       showError(cause);
     } finally {
       if (!signal.aborted) loading = false;
+    }
+  }
+
+  function applyAgentList(list: AgentGrant[], preferId?: string): void {
+    listFailed = false;
+    agents = list;
+    selectedAgentId = list.find(item => item.profile.id === preferId)?.profile.id ?? list[0]?.profile.id ?? null;
+    if (issuedSecret && !list.some(item => item.profile.id === issuedSecret?.agentId && item.rights.canManage)) {
+      issuedSecret = null;
+    }
+    onAgentsChange?.(list);
+  }
+
+  async function refreshRegisteredAgent(signal: AbortSignal, agentId: string, preferId?: string): Promise<void> {
+    try {
+      const target = remote;
+      let list = await listAgents(target);
+      if (signal.aborted) return;
+      // 桌面通知可能早于 CLI 兑换配对凭证。
+      if (!list.find(item => item.profile.id === agentId)?.hasValidCredential) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        if (signal.aborted) return;
+        list = await listAgents(target);
+      }
+      if (signal.aborted) return;
+      loadedRegistration = agentId;
+      applyAgentList(list, preferId);
+    } catch (cause) {
+      if (signal.aborted) return;
+      loadedRegistration = agentId;
+      showError(cause);
     }
   }
 
@@ -148,7 +176,17 @@
     readingAvatar = false;
     saving = false;
     notice = null;
+    loadedRegistration = untrack(() => registeredAgentId);
     if (native) void loadAgentList(signal);
+  });
+
+  $effect(() => {
+    const agentId = registeredAgentId;
+    if (!native || !agentId || agentId === loadedRegistration || loading || working || agentForm || mcpView ||
+      addingMember || pendingRemoval || menu || deleting || revoking || createdAgent || issuedSecret) return;
+    const signal = getAbortSignal();
+    const preferId = selectedAgentId ?? undefined;
+    untrack(() => void refreshRegisteredAgent(signal, agentId, preferId));
   });
 
   $effect(() => {

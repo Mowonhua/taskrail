@@ -76,6 +76,7 @@
 | 关键实现 | src/lib/collaboration/connections.ts::serviceScopeKey |
 | 关键实现 | src/lib/collaboration/client.ts::pairDevice |
 | 关键实现 | src/lib/collaboration/vault.ts::ConnectionVault |
+| 关键实现 | src/App.svelte::changeConnections |
 | 关键实现 | src/lib/collaboration/ServicePanel.svelte::<module> |
 | 关键实现 | src-tauri/plugins/mobile/android/src/main/java/MlKitScannerActivity.kt::MlKitScannerActivity |
 
@@ -88,6 +89,8 @@
 | S-03 | 正常 | 扫码与粘贴配对信息完整保留证书全部字节，拒绝缺少地址或配对码的非法载荷；桌面端在居中弹窗中展示 320px 二维码、有效期和复制入口，点击可放大，按 `Escape` 或点击放大图返回弹窗，再按 `Escape` 或点击弹窗外部关闭弹窗。配对信息输入框占满二级页面的内容宽度。手机端在输入框上方的标签旁显示扫码入口，进入时优先聚焦扫码按钮，拒绝相机权限时显示可读提示 | src/lib/sync/pairing-code.test.ts::扫码和粘贴配对信息保留证书全部字节\，拒绝缺少地址或配对码的内容, src/lib/collaboration/panels.spec.ts::服务与连接 > 扫码和粘贴并列连接\，切换与断开不上传主题\，注销只撤销所选会话, scripts/test-sync-ui.mjs::<module> |
 | S-04 | 正常 | 扫码界面竖屏全屏取景，取景框只作引导，整幅画面由 ML Kit 连续识别，命中二维码后返回原文，关闭或取消返回空 | - |
 | S-05 | 正常 | 原生远端用户连接快照独立加密持久化（不写入应用配置、`localStorage` 或备份），重启后按顺序恢复并在断开或注销后显式清除；密文损坏时拒绝覆盖直至用户显式清空，且仅主窗口可保存经认证的远端用户会话（拒绝 Agent、本机连接、地址/证书错配或敏感字段） | src-tauri/src/topics/client/vault/tests.rs::encrypted_snapshot_survives_restart_removal_and_clear, src-tauri/src/topics/client/vault/tests.rs::corrupted_ciphertext_blocks_replacement_until_explicit_clear, src-tauri/src/topics/client/vault/tests.rs::only_main_can_store_authenticated_remote_user_sessions, src/lib/collaboration/client.test.ts::原生连接快照 > 读取失败禁止以空快照覆盖凭据\，成功后按调用顺序写回不可变快照, src/lib/collaboration/client.test.ts::协作服务 IPC > 服务、固定证书或账户变化隔离数据\，轮换会话保持同一作用域 |
+| S-06 | 状态 | 桌面显式切换服务或完成登录、受邀注册、配对后保存当前使用的服务，重启后恢复。新远端会话写入凭据库成功后才切换。当前远端断开、注销或会话失效后，凭据库成功移除该连接时清除其自动注册授权，回到本机并关闭本机授权。其他连接的授权按服务地址、固定证书和登录账户分别保存 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 自动注册按当前服务持久化\，凭据落盘后切换\，断开后恢复本机关闭 |
+| S-07 | 异常 | 启动无法读取桌面自动注册状态时禁用开关且不写入替代配置。连接或设置保存失败时保留已确认的配置，注销写入失败后重新连接前先清除旧授权。远端不可用时保留当前服务选择，已取消的连接请求不提交迟到的结果 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 自动注册读取失败时不覆盖\，连接和开关保存失败时保留原先状态, src/lib/session/app-integration.test.ts::主界面多服务接线 > 取消配对忽略迟到响应\，注销保存失败后重连先清除旧授权, src/lib/session/app-integration.test.ts::主界面多服务接线 > 断网自动保存为待同步草稿\，上线重放并保留远端非重叠编辑 |
 
 ## F-SYN-003 服务连接、成员共享与离线冲突界面
 
@@ -135,6 +138,8 @@
 | S-07 | 状态 | 打开接入页后轮询接入状态，以倒计时显示待配对期限。内存保留配对码时重复复制同一码且有效期不变；内存中无原码时明确提示重发会使旧指引失效，过期后复制会签发新码。待配对时可确认取消和立即作废旧指引；配对完成后更新凭证为有效，可经确认撤销接入 | src/lib/collaboration/panels.spec.ts::Agent 管理 > 预览脱敏\，重复制沿用有效码\，确认后取消或撤销接入, src/lib/collaboration/panels.spec.ts::Agent 管理 > 丢失配对码时明确重发\，过期后生成另一条指引 |
 | S-08 | 约束 | 本机服务未开启时阻止签发并提示开启方式；HTTPS STDIO 配对缺服务证书时阻止签发。仅管理者可进入接入页和操作凭证，切换服务或失去管理权后清除当前配对信息和凭证展示，忽略前一作用域迟到的响应 | src/lib/collaboration/panels.spec.ts::Agent 管理 > 本机服务关闭或 HTTPS 缺证书时阻止签发配对码, src/lib/collaboration/panels.spec.ts::Agent 管理 > 切换服务后丢弃迟到的配对码, src/lib/collaboration/panels.spec.ts::Agent 管理 > 管理权被服务端收回时立即清除之前显示的凭证和授权操作, src/lib/collaboration/panels.spec.ts::Agent 管理 > 切换服务后丢弃迟到的凭证\，只有使用权时隐藏管理操作 |
 | S-09 | 正常 | Streamable HTTP 页显示服务根地址下的 `/mcp`。HTTP 与 STDIO 互斥，STDIO 待配对或已接入时提示查看 STDIO，已有 HTTP 凭证时提示先吊销再用 STDIO。HTTP 生成及确认轮换复用会话轮换和一次性凭证弹窗，凭证只出现在弹窗内，复制成功后清除明文，复制失败时弹窗保留供重试。HTTP 指引与示例只包含 Bearer 占位符 | src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建个体\，轮换并吊销凭证\，为用户单独授予管理权, src/lib/collaboration/panels.spec.ts::Agent 管理 > 预览脱敏\，重复制沿用有效码\，确认后取消或撤销接入 |
+| S-10 | 正常 | 桌面在服务列表下方、本机服务模式上方提供「允许 Agent 自动注册」开关。开关只影响当前使用的服务与账户，初始关闭。收件箱、账户查看和 Agent 面板的服务选择各自用于浏览，不切换自动注册目标 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 自动注册按当前服务持久化\，凭据落盘后切换\，断开后恢复本机关闭, src/lib/session/app-integration.test.ts::主界面多服务接线 > 头像直达账户\，登录和配对分别在账户与服务页, src/lib/session/app-integration.test.ts::主界面多服务接线 > 注册通知只刷新对应服务\，保留编辑并重读刚注册的凭证 |
+| S-11 | 正常 | 自动注册成功后显示含 Agent 名称的轻量通知，打开的对应服务 Agent 名录在用户结束当前编辑后刷新，保留选中的 Agent。通知先于配对完成时短暂等待并再读取一次凭证状态 | src/lib/session/app-integration.test.ts::主界面多服务接线 > 注册通知只刷新对应服务\，保留编辑并重读刚注册的凭证 |
 
 ## F-SYN-004 活动主题实时协作与选区光标
 
