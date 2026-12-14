@@ -65,10 +65,13 @@ export function canDelegate(state: EditorState, task: TaskAnchor): boolean {
   });
 }
 
+export function delegationShortcutLabel() {
+  return /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ ⌥ D' : 'Ctrl Alt D';
+}
+
 function defaultShortcut(options: TaskRowOptions): string | undefined {
   if (!options.onDelegate || !options.agents?.some(agent => agent.id === options.defaultAgentId)) return;
-  const key = options.shortcut ?? 'Mod-Alt-d';
-  if (/^(?:(?:Mod|Ctrl|Meta|Cmd|Alt|Shift)-)+[a-z0-9]+$/i.test(key) && /(?:^|-)(?:Mod|Ctrl|Meta|Cmd|Alt)-/i.test(key)) return key;
+  return 'Mod-Alt-d';
 }
 
 export const taskDelegationKeymap = keymap.compute([taskRowsField], state => {
@@ -136,7 +139,7 @@ export function fillDelegationMenu(panel: HTMLElement, view: EditorView, task: T
     button.dataset.agent = agent.id;
     if (shortcut && agent.id === options.defaultAgentId) {
       const key = document.createElement('kbd');
-      key.textContent = shortcut.replace('Mod', /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl').replaceAll('-', ' ');
+      key.textContent = delegationShortcutLabel();
       button.append(key);
     }
     panel.append(button);

@@ -39,6 +39,7 @@
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { EditorController, getDocumentModel, getTaskAnchors, type TaskAnchor } from './lib/editor';
   import { renderTaskTitle } from './lib/editor/preview';
+  import { delegationShortcutLabel } from './lib/editor/task-menu';
   import { sourceVisibleRanges } from './lib/editor/source-scope';
   import { MAX_CANVAS_BUNDLE_BYTES } from './lib/canvas/bundle';
   import { BrowserFilePort } from './lib/browser-files';
@@ -3123,7 +3124,17 @@
         </SettingsPanel>
       {:else if dialog === 'help'}
         <h2 id="dialog-title">{$t("快捷键")}</h2>
-        <dl class="shortcuts"><dt>Ctrl N</dt><dd>{$t("新增任务")}</dd><dt>Enter</dt><dd>{$t("继续任务；空任务退出列表")}</dd><dt>Shift Enter</dt><dd>{$t("在任务正文中换行")}</dd><dt>Tab / Shift Tab</dt><dd>{$t("整项缩进 / 反缩进")}</dd><dt>Ctrl Z / Ctrl Shift Z</dt><dd>{$t("撤销 / 重做当前主题的编辑")}</dd><dt>Ctrl S</dt><dd>{$t("立即保存")}</dd><dt>Ctrl P</dt><dd>{$t("快速查找主题")}</dd><dt>Ctrl Shift F</dt><dd>{$t("跨主题搜索")}</dd></dl>
+        <dl class="shortcuts">
+          <dt>Ctrl N</dt><dd>{$t("新增任务")}</dd>
+          <dt>{delegationShortcutLabel()}</dt><dd>{$t("将当前待办委托给默认 Agent")}</dd>
+          <dt>Enter</dt><dd>{$t("继续任务；空任务退出列表")}</dd>
+          <dt>Shift Enter</dt><dd>{$t("在任务正文中换行")}</dd>
+          <dt>Tab / Shift Tab</dt><dd>{$t("整项缩进 / 反缩进")}</dd>
+          <dt>Ctrl Z / Ctrl Shift Z</dt><dd>{$t("撤销 / 重做当前主题的编辑")}</dd>
+          <dt>Ctrl S</dt><dd>{$t("立即保存")}</dd>
+          <dt>Ctrl P</dt><dd>{$t("快速查找主题")}</dd>
+          <dt>Ctrl Shift F</dt><dd>{$t("跨主题搜索")}</dd>
+        </dl>
       {:else if dialog === 'conflict'}
         <p class="eyebrow">{$t("外部修改")}</p><h2 id="dialog-title">{$t("选择要保留的内容")}</h2><p class="muted">{$t("可先另存副本，再选择版本；也可以关闭此窗口，在编辑器中手动合并。")}</p>
         <div class="compare"><label>{$t("当前编辑")}<textarea readonly value={conflict?.local.text ?? active?.state.doc.toString()}></textarea></label><label>{$t("最新版本")}<textarea readonly value={conflict?.external.text ?? active?.status.external?.text}></textarea></label></div>

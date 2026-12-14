@@ -2,16 +2,9 @@ import type { DiscussionOptions } from './types';
 
 export interface AssignmentPreferences {
   defaultAgentId: string;
-  shortcut: string;
   reviewer: string;
   autoComplete: boolean;
   workDirs: Record<string, string>;
-}
-
-export const defaultShortcut = 'Mod-Alt-d';
-
-export function validShortcut(value: string) {
-  return /^(?:(?:Mod|Ctrl)(?:-Alt)?|Alt)(?:-Shift)?-[a-z0-9]$/.test(value);
 }
 
 export function preferenceKey(options: DiscussionOptions) {
@@ -21,7 +14,7 @@ export function preferenceKey(options: DiscussionOptions) {
 }
 
 export function readPreferences(options: DiscussionOptions): AssignmentPreferences {
-  const defaults = { defaultAgentId: '', reviewer: '', shortcut: defaultShortcut, autoComplete: false, workDirs: {} };
+  const defaults = { defaultAgentId: '', reviewer: '', autoComplete: false, workDirs: {} };
   try {
     const raw = localStorage.getItem(preferenceKey(options));
     if (!raw) return defaults;
@@ -30,7 +23,6 @@ export function readPreferences(options: DiscussionOptions): AssignmentPreferenc
     return {
       defaultAgentId: typeof data.defaultAgentId === 'string' ? data.defaultAgentId : '',
       reviewer,
-      shortcut: typeof data.shortcut === 'string' && validShortcut(data.shortcut) ? data.shortcut : defaultShortcut,
       autoComplete: !reviewer && data.autoComplete === true,
       workDirs: Object.fromEntries(Object.entries(data.workDirs ?? {})
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string')),

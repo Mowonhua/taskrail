@@ -115,14 +115,14 @@
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
 | S-01 | 约束 | 左侧折叠三角只负责原位展开或折叠原任务内容，不打开弹窗或评论区且不增设查看按钮；受托待办行内仅展示 Agent 头像与连续状态文字，不添加状态徽标，同时保留独立评论数；折叠态点击行身或普通待办右键可原位展开楼中楼评论区与右侧委托时间轴，源码视图不挂载评论内容 | src/lib/editor/task-rows.test.ts::折叠箭头与评论独立\，刷新活动不丢评论输入\，切换主题释放挂载, src/lib/editor/task-rows.test.ts::单行同名待办评论随真实身份移动、归档和回到正文\，源码不展示挂载内容, src/lib/editor/task-rows.test.ts::长正文折叠至文末仍能打开评论\，展开原文时评论与子项同时保留, src/lib/editor/task-rows.test.ts::普通单行待办右键评论\，标记菜单保留排序\，权限刷新撤销旧意图, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无 Agent 时仍能在原任务行评论\，普通回复不会触发任何委托状态变化 |
-| S-02 | 正常 | 待办右键菜单（及 `Shift+F10` 键盘子菜单）可直选同服务已授权 Agent，支持主动附加上一段、当前章节、整篇主题或正文选区上下文并取消历史评论；默认委托快捷键先保存正文再按稳定待办身份与最新已保存版本以最小上下文提交，仅在授权且不与已有委托重叠时生效，无可用 Agent 时隐藏待办菜单中的“委托给 Agent”操作 | src/lib/editor/task-rows.test.ts::键盘进入委托子菜单选择授权 Agent\，主动附加上下文并取消历史, src/lib/editor/task-rows.test.ts::默认快捷键只在授权且不与已有委托重叠时提交最小上下文, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无 Agent 时仍能在原任务行评论\，普通回复不会触发任何委托状态变化 |
+| S-02 | 正常 | 待办右键菜单（及 `Shift+F10` 键盘子菜单）可直选同服务已授权 Agent，支持主动附加上一段、当前章节、整篇主题或正文选区上下文并取消历史评论；字数统计打开的快捷键弹窗与委托菜单均显示默认委托快捷键。按下 `Mod-Alt-d` 后先保存正文再按稳定待办身份与最新已保存版本以最小上下文提交，仅在授权且不与已有委托重叠时生效，无可用 Agent 时隐藏待办菜单中的“委托给 Agent”操作 | src/lib/session/app-integration.test.ts::App 真实编辑与主题库闭环 > 快捷键弹窗仅显示按键说明\，打开时和全部待办中不新增任务, src/lib/editor/task-rows.test.ts::键盘进入委托子菜单选择授权 Agent\，主动附加上下文并取消历史, src/lib/editor/task-rows.test.ts::默认快捷键只在授权且不与已有委托重叠时提交最小上下文, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无 Agent 时仍能在原任务行评论\，普通回复不会触发任何委托状态变化 |
 | S-03 | 并发 | 待接取状态仍可编辑待办；进入 `running`、`delivered` 或 `cancelling` 后按待办身份锁定整棵受托子树，拒绝本地编辑、同名交换、通过撤销将受托任务移过普通列表项及无正文身份替换，保留草稿与历史且允许可信远端同步与未锁定兄弟待办归档；交付后仅授权角色勾选复选框发出一次验收意图，验收完成后重读正文并归档且待办身份不变 | src/lib/editor/task-rows.test.ts::接取只锁定整棵受托子树\，保留草稿和历史\，可信同步可更新, src/lib/editor/task-rows.test.ts::待接取仍可编辑\，交付后仅授权勾选发出一次验收意图, src/lib/editor/task-rows.test.ts::同名交换、撤销和无正文身份替换不能移动锁组\，兄弟仍可归档, src/lib/editor/task-rows.test.ts::接取后不能通过撤销将受托任务移过普通列表项\，解锁后仍能撤销, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 交付验收发给准确的委托\，重读正文并归档\，任务身份保持不变 |
 | S-04 | 边界 | 同名待办评论按真实待办 UUID 跟随移动、归档与回到正文；活动刷新不丢失正在输入的评论草稿，切换主题或退出账户释放挂载并按服务、身份、主题与待办隔离草稿 | src/lib/editor/task-rows.test.ts::折叠箭头与评论独立\，刷新活动不丢评论输入\，切换主题释放挂载, src/lib/editor/task-rows.test.ts::单行同名待办评论随真实身份移动、归档和回到正文\，源码不展示挂载内容 |
 | S-05 | 正常 | 评论区内嵌在待办下方，回复以缩进和头像区分层级。定位到具体评论后用短暂底色标明目标。可写成员通过拇指图标点赞或取消，按钮提供可访问名称和按下状态，点赞数随服务结果刷新 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 从通知切换到另一主题的同名待办\，原位展开评论并确认已读 |
 
 ## F-ASN-004 委托设置、分组列表与跨主题通知面板
 
-提供按主题隔离的委托偏好设置（默认 Agent、快捷键、验收 Agent、自动完成互斥及按执行设备隔离的工作目录）、从侧栏常驻入口打开、在右侧主页面按四态分组并跳回原文的委托列表，以及跨主题可定位到目标待办与评论的收件箱通知面板。
+提供按主题隔离的委托偏好设置（默认 Agent、验收 Agent、自动完成互斥及按执行设备隔离的工作目录）、从侧栏常驻入口打开、在右侧主页面按四态分组并跳回原文的委托列表，以及跨主题可定位到目标待办与评论的收件箱通知面板。
 
 创建提交：995b4f2
 
@@ -143,7 +143,6 @@
 | 主入口 | src/App.svelte::navigateTask |
 | 关键实现 | src/lib/assignments/preferences.ts::readPreferences |
 | 关键实现 | src/lib/assignments/preferences.ts::preferenceKey |
-| 关键实现 | src/lib/assignments/preferences.ts::validShortcut |
 | 关键实现 | src/lib/assignments/panels.ts::groupedAssignments |
 | 关键实现 | src/lib/assignments/panels.ts::assignmentGroup |
 | 关键实现 | src/lib/assignments/panels.ts::acknowledgedThrough |
@@ -152,7 +151,7 @@
 
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
-| S-01 | 正常 | 仅对 `editor` 或 `owner` 展示委托设置，支持配置主题默认 Agent、快捷委托键（默认 `Mod-Alt-d`）、指定验收 Agent、交付后自动完成（默认关闭且与验收 Agent 互斥）及按执行设备与执行 Agent 隔离的工作目录，偏好按服务、账户、主题与设备区分且工作目录仅发送给选中的执行 Agent | src/lib/assignments/assignment.test.ts::偏好按服务、账户、主题和设备区分\，目录只发给选中的执行 Agent, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托 |
+| S-01 | 正常 | 仅对 `editor` 或 `owner` 展示委托设置，支持配置主题默认 Agent、指定验收 Agent、交付后自动完成开关（默认关闭且与验收 Agent 互斥）及按执行设备与执行 Agent 隔离的工作目录。桌面端可浏览选择文件夹，取消选择保留原值，各端均可手动输入或清空路径。偏好按服务、账户、主题与设备区分且工作目录仅发送给选中的执行 Agent | src/lib/assignments/assignment.test.ts::偏好按服务、账户、主题和设备区分\，目录只发给选中的执行 Agent, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托 |
 | S-02 | 正常 | “委托列表”常驻主题导航的“全部待办”下方。点击后在右侧主页面展示列表，侧栏高亮并同步面包屑，手机收起导航。列表覆盖所选服务全部可见主题，服务选择独立于通知收件箱，按“需要我处理”“执行中”“等待接取”“已结束”四个分组展示，点击条目直接跳回原文定位而不打开独立详情弹窗 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 默认 Agent 快捷键先保存正文\，再按稳定待办身份与已保存版本委托, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无 Agent 时仍能在原任务行评论\，普通回复不会触发任何委托状态变化 |
 | S-03 | 正常 | 跨主题通知收件箱按事件 ID 升序展示提及、直接回复、交付与超时通知；点击通知按真实主题与待办 UUID 切换主题并精确定位同名待办，原位展开评论并定位目标评论，导航成功后按连续前缀提交已读确认 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 从通知切换到另一主题的同名待办\，原位展开评论并确认已读, src/lib/assignments/panels.test.ts::收件箱累计确认不越过未读项\，允许服务端 ID 有间隔 |
 | S-04 | 边界 | Agent 的可用性不影响委托列表入口和服务选择。没有可用 Agent 时仍可查看有权访问的历史委托。所选服务没有委托记录时显示“暂无委托”，没有可用服务时显示“暂无可用服务” | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无可用 Agent 时仍能从常驻入口查看已结束的委托, src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 无 Agent 时仍能在原任务行评论\，普通回复不会触发任何委托状态变化, src/lib/session/app-integration.test.ts::主题操作失败与聚合视图边界 > 无可用服务时委托列表仍常驻并显示服务空状态 |

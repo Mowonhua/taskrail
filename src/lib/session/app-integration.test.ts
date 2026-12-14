@@ -1714,6 +1714,7 @@ describe('App 真实编辑与主题库闭环', () => {
     expect(modal.querySelector('h2')?.textContent).toBe('快捷键');
     expect(modal.querySelectorAll('p')).toHaveLength(0);
     expect(modal.querySelector('dl')?.textContent).toContain('Ctrl N新增任务');
+    expect(modal.querySelector('dl')?.textContent).toContain('Ctrl Alt D将当前待办委托给默认 Agent');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await tick();
     button(/^全部待办/).click(); await tick();
@@ -2579,6 +2580,24 @@ describe('主界面任务讨论与委托', () => {
     const select = document.querySelector<HTMLSelectElement>('.assignment-settings select')!;
     select.selectedIndex = 1;
     select.dispatchEvent(new Event('change', { bubbles: true })); await tick();
+    const autoComplete = document.querySelector<HTMLInputElement>('.assignment-settings [role=switch]')!;
+    expect(autoComplete.checked).toBe(false);
+    autoComplete.click();
+    await tick();
+    expect(document.querySelectorAll<HTMLSelectElement>('.assignment-settings select')[1].disabled).toBe(true);
+    autoComplete.click();
+    await tick();
+    const path = document.querySelector<HTMLInputElement>('#assignment-path')!;
+    desktopBoundary.openDialog.mockResolvedValueOnce('D:/project');
+    button('浏览').click();
+    await vi.waitFor(() => expect(path.value).toBe('D:/project'));
+    expect(desktopBoundary.openDialog).toHaveBeenCalledWith({ directory: true, multiple: false });
+    path.value = 'D:/project/src';
+    path.dispatchEvent(new Event('input', { bubbles: true }));
+    button('浏览').click();
+    await tick();
+    await vi.waitFor(() => expect(button('浏览').disabled).toBe(false));
+    expect(path.value).toBe('D:/project/src');
     const submit = document.querySelector<HTMLButtonElement>('.assignment-settings button[type=submit]')!;
     submit.click();
     await vi.waitFor(() => expect(submit.disabled).toBe(true));
@@ -2591,7 +2610,7 @@ describe('主界面任务讨论与委托', () => {
     expect(saved.text).toContain('补充');
     expect(actions.find(item => item.action === 'delegate')?.params).toEqual({
       agent: agent.id, topic: firstTopic.id, task: saved.anchors[0].id, expectedRevision: saved.revision,
-      includeHistory: true, context: [], autoComplete: false,
+      includeHistory: true, context: [], autoComplete: false, workDir: 'D:/project/src',
     });
     button('委托列表').click(); await tick();
     expect(document.querySelector('[role="dialog"]')).toBeNull();

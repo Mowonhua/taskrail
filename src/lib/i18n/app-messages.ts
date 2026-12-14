@@ -264,6 +264,7 @@ export const appMessages: Readonly<Record<string, string>> = {
   "切换主题": "Switch topic",
   "查找主题": "Find topic",
   "查找主题 (Ctrl P)": "Find topic (Ctrl P)",
+  "将当前待办委托给默认 Agent": "Delegate the current task to the default agent",
   "快速查找主题": "Quick topic search",
   "查找主题…": "Find topic…",
   "新建主题": "New topic",

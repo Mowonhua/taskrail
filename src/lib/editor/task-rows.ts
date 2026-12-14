@@ -33,7 +33,6 @@ export interface TaskRowOptions {
   rows: ReadonlyMap<string, TaskRowMeta>;
   agents?: readonly TaskRowAgent[];
   defaultAgentId?: string;
-  shortcut?: string;
   mountComments?: (host: HTMLElement, taskId: string, close: () => void) => () => void;
   onCommentsChange?: (taskId: string, open: boolean) => void;
   onDelegate?: (request: TaskDelegation) => void;

@@ -4,7 +4,7 @@ import { topicErrorCode } from '../topics/errors';
 import {
   assignmentRows, canDelegate, changeAssignment, delegateTask, rowAgent, unavailable, type RowAction,
 } from './assignment';
-import { preferenceKey, readPreferences, validShortcut, type AssignmentPreferences } from './preferences';
+import { preferenceKey, readPreferences, type AssignmentPreferences } from './preferences';
 import type {
   AgentGrant, Assignment, DelegationRequest, DiscussionOptions, Profile, Role, TaskActivity,
 } from './types';
@@ -49,11 +49,11 @@ export class Discussion {
       this.agents = grants.filter(grant => grant.rights.canUse).map(grant => grant.profile);
       this.extra = undefined;
       this.version++;
-      const { defaultAgentId, shortcut, reviewer } = this.preferences;
+      const { defaultAgentId, reviewer } = this.preferences;
       const agents = this.agents.filter(agent => agent.id !== reviewer).map(rowAgent);
       return {
         topicId: JSON.stringify([serviceId, profile.id, topic]),
-        rows: this.activity.rows, agents, shortcut,
+        rows: this.activity.rows, agents,
         defaultAgentId: agents.some(agent => agent.id === defaultAgentId) ? defaultAgentId : undefined,
         mountComments: this.mountComments,
       };
@@ -65,7 +65,7 @@ export class Discussion {
   }
 
   savePreferences(value: AssignmentPreferences) {
-    if (this.disposed || !canDelegate(this.options.profile, this.role) || !validShortcut(value.shortcut)
+    if (this.disposed || !canDelegate(this.options.profile, this.role)
       || value.reviewer && (value.autoComplete || value.defaultAgentId === value.reviewer)) throw unavailable();
     const json = JSON.stringify(value);
     localStorage.setItem(preferenceKey(this.options), json);
