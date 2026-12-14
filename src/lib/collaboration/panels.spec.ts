@@ -497,7 +497,7 @@ describe('Agent 管理', () => {
     await copyAndClose('rotated');
     expect(target.querySelector('.tr-mcp-source')?.textContent).toContain('Bearer <AGENT_TOKEN>');
     expect(target.querySelector('.tr-mcp-source')?.textContent).not.toContain('rotated');
-    click('预览指引');
+    click('预览');
     const instructions = target.querySelector('dialog .tr-mcp-guide-text')?.textContent;
     expect(instructions).toContain(remote.url + '/mcp');
     expect(instructions).toContain('Bearer <AGENT_TOKEN>');
@@ -596,7 +596,7 @@ describe('Agent 管理', () => {
     await displayed('接入 MCP');
     click('接入 MCP');
     await displayed('尚未接入');
-    click('预览指引');
+    click('预览');
     const preview = target.querySelector('dialog .tr-mcp-guide-text')!;
     expect(preview.textContent).toContain('<仅复制时填入>');
     expect(preview.textContent).not.toContain(remote.certificate);
@@ -606,8 +606,9 @@ describe('Agent 管理', () => {
     const original = vi.mocked(clipboard.writeText).mock.lastCall?.[0];
     expect(target.querySelector('time')?.textContent).toMatch(/^(09:59|10:00)$/);
     expect(target.querySelector('.tr-mcp-source')?.textContent).toContain('["mcp","--binding","' + bindingId + '"]');
-    expect(target.textContent).toContain('%LOCALAPPDATA%\\app.taskrail.desktop\\agent-connections\\stdio\\' + bindingId + '.dpapi');
-    expect(target.textContent).toContain('stdio/' + bindingId + '.json');
+    expect(target.querySelector('.tr-mcp-example .tr-mcp-source')?.closest('details')).toBeNull();
+    expect(target.querySelector('.tr-mcp-example button[aria-label="复制配置示例"]')).not.toBeNull();
+    expect(target.textContent).not.toMatch(/凭证保存位置|agent-connections|\.dpapi|stdio\//);
     flushSync(() => target.querySelector<HTMLButtonElement>('button[aria-label="返回"]')!.click());
     click('接入 MCP');
     await displayed('重新复制指引');

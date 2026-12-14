@@ -991,23 +991,23 @@
   gap: 8px;
 }
 .tr-mcp-status { min-height: 34px; }
-.tr-mcp-status, .tr-mcp-example-heading, .tr-mcp-guide-actions { justify-content: space-between; }
+.tr-mcp-status, .tr-mcp-example-heading { justify-content: space-between; }
 .tr-mcp-status .tr-collab-btn { font-size: 12px; }
 .tr-mcp-status-label .quiet { color: var(--muted); }
 .tr-mcp-status-label time { font-weight: 650; font-variant-numeric: tabular-nums; }
-.tr-mcp-folds { border-bottom: 1px solid var(--divider-color, var(--line)); }
-.tr-mcp-folds > details { padding: 0; }
-.tr-mcp-folds .tr-collab-details > summary { gap: 8px; min-height: 48px; }
-.tr-mcp-folds .tr-collab-details > summary::after { margin-inline-start: auto; }
-.tr-mcp-folds .tr-collab-details[open] > summary { color: var(--accent); }
 .tr-mcp-source { margin: 0; padding: 12px 14px; color: var(--ink); line-height: 1.65; }
 .tr-mcp-source span { color: var(--accent); font-weight: 550; }
 .tr-mcp-panel .tr-collab-note { margin: 0; line-height: 1.65; }
-.tr-mcp-guide-actions .tr-collab-btn-text { padding-inline: 2px; }
-.tr-mcp-guide-actions .tr-collab-btn-primary { min-height: 38px; padding-inline: 16px; }
+.tr-mcp-guide-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-top: 16px;
+  border-top: 1px solid var(--divider-color, var(--line));
+}
+.tr-mcp-guide-actions .tr-collab-btn { min-height: 38px; }
+.tr-mcp-guide-actions .tr-collab-btn-primary { padding-inline: 16px; }
 .tr-mcp-guide-actions .project-icon,
 .tr-dialog-actions .tr-collab-btn-primary .project-icon { color: inherit; }
-.tr-mcp-http-guide { padding-top: 16px; border-top: 1px solid var(--divider-color, var(--line)); }
 .tr-mcp-revoke { justify-self: start; }
 .tr-action-dialog:has(> .tr-mcp-guide-text) { width: min(520px, calc(100vw - 32px)); }
 .tr-mcp-guide-text { font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
@@ -1016,8 +1016,8 @@
   .tr-mcp-panel { gap: 12px; }
   .tr-mcp-status { align-items: start; flex-wrap: wrap; }
   .tr-mcp-status-label { flex-direction: column; align-items: start; gap: 4px; }
-  .tr-mcp-guide-actions .tr-collab-btn-primary { flex: 1; min-height: 44px; }
-  .tr-mcp-guide-actions .tr-collab-btn-text { min-height: 44px; padding-inline: 8px; }
+  .tr-mcp-guide-actions .tr-collab-btn { min-height: 44px; padding-inline: 12px; }
+  .tr-mcp-guide-actions .tr-collab-btn-primary { flex: 1; }
 }
 .tr-grant-table {
   table-layout: fixed;

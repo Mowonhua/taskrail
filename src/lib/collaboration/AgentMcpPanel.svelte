@@ -389,38 +389,8 @@
       <button type="button" class="tr-collab-btn tr-collab-btn-danger tr-mcp-revoke" disabled={busy}
         onclick={() => openDialog('revoke')}>{$t('吊销登录凭证')}</button>
     {:else}
-      <div class="tr-mcp-folds">
-        <details class="tr-collab-details">
-          <summary><ProjectIcon icon="lucide:code" />{$t('启动配置示例')}</summary>
-          <div class="tr-collab-details-body">
-            {@render source(config)}
-            <p class="tr-collab-note">{$t('请在运行 Bot 的机器上使用已安装的 taskrail-agent。一次性配对码仅传给 taskrail_pair。')}</p>
-          </div>
-        </details>
-        <details class="tr-collab-details">
-          <summary><ProjectIcon icon="lucide:lock" />{$t('凭证保存位置')}</summary>
-          <div class="tr-collab-details-body">
-            <p class="tr-collab-note">{$t('凭证保存在运行 Bot 的机器上。Windows 使用当前用户的 DPAPI 加密。')}</p>
-            <code class="tr-collab-secret-code">{'%LOCALAPPDATA%\\app.taskrail.desktop\\agent-connections\\stdio\\' + bindingId + '.dpapi'}</code>
-            <p class="tr-collab-note">{$t('其他系统在 Taskrail 的 agent-connections 配置目录中保存，文件权限为 0600。')}</p>
-            <code class="tr-collab-secret-code">{'stdio/' + bindingId + '.json'}</code>
-          </div>
-        </details>
-      </div>
-      {#if paired}
-        <p class="tr-collab-note">{$t('已完成身份验证。Bot 重启后将自动使用本机保存的凭证。')}</p>
-      {:else}
-        <p class="tr-collab-note">
-          {waiting ? (hasCode ? $t('将已复制的指引发给目标 Bot。重新复制不会延长有效期。')
-            : $t('当前页面没有保留原配对码。重新生成会使旧指引立即失效。'))
-            : timedOut ? $t('上次的指引已失效，请复制新指引发给目标 Bot。')
-            : $t('请将指引发给目标 Bot。一次性凭证在复制后 10 分钟内有效。')}
-        </p>
-        {#if !remote && endpoint?.url.startsWith('http:')}
-          <p class="tr-collab-note">{$t('此地址仅供同一台机器上的 Bot 使用。其他设备请用「局域网」模式。')}</p>
-        {/if}
-        {@render guideActions()}
-      {/if}
+      {@render configExample()}
+      {#if !paired}{@render guideActions()}{/if}
     {/if}
   {:else}
     <div class="tr-mcp-status">
@@ -436,17 +406,8 @@
       {/if}
     </div>
     {#if address}
-      <div class="tr-mcp-example">
-        <div class="tr-mcp-example-heading">
-          <span>{$t('配置示例')}</span>
-          {@render copyButton($t('复制配置示例'), config)}
-        </div>
-        {@render source(config)}
-        <p class="tr-collab-note">{$t('请在宿主中单独配置 Bearer Token。指引和示例均不含登录凭证。')}</p>
-      </div>
-      {#if !paired && !waiting}
-        <div class="tr-mcp-http-guide">{@render guideActions()}</div>
-      {/if}
+      {@render configExample()}
+      {#if !paired && !waiting}{@render guideActions()}{/if}
     {/if}
   {/if}
 </div>
@@ -469,15 +430,38 @@
   </button>
 {/snippet}
 
-{#snippet source(value: string)}
-  {@const parts = value.split(/("(?:command|args|url|headers|Authorization)")(?=:)/)}
-  <pre class="tr-mcp-source">{#each parts as part, index}{#if index % 2}<span>{part}</span>{:else}{part}{/if}{/each}</pre>
+{#snippet configExample()}
+  {@const parts = config.split(/("(?:command|args|url|headers|Authorization)")(?=:)/)}
+  <div class="tr-mcp-example">
+    <div class="tr-mcp-example-heading">
+      <span>{$t('配置示例')}</span>
+      {@render copyButton($t('复制配置示例'), config)}
+    </div>
+    <pre class="tr-mcp-source">{#each parts as part, index}{#if index % 2}<span>{part}</span>{:else}{part}{/if}{/each}</pre>
+    {#if transport === 'http'}
+      <p class="tr-collab-note">{$t('请在宿主中单独配置 Bearer Token。指引和示例均不含登录凭证。')}</p>
+    {:else if paired}
+      <p class="tr-collab-note">{$t('已完成身份验证。Bot 重启后将自动使用本机保存的凭证。')}</p>
+    {:else}
+      <p class="tr-collab-note">
+        {waiting ? (hasCode ? $t('将已复制的指引发给目标 Bot。重新复制不会延长有效期。')
+          : $t('当前页面没有保留原配对码。重新生成会使旧指引立即失效。'))
+          : timedOut ? $t('上次的指引已失效，请复制新指引发给目标 Bot。')
+          : $t('请将指引发给目标 Bot。一次性凭证在复制后 10 分钟内有效。')}
+      </p>
+      {#if !remote && endpoint?.url.startsWith('http:')}
+        <p class="tr-collab-note">{$t('此地址仅供同一台机器上的 Bot 使用。其他设备请用「局域网」模式。')}</p>
+      {/if}
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet guideActions()}
   <div class="tr-mcp-guide-actions">
     <button type="button" class="tr-collab-btn tr-collab-btn-text" aria-haspopup="dialog" disabled={busy || !usable}
-      onclick={() => openDialog('preview')}>{$t('预览指引')}</button>
+      onclick={() => openDialog('preview')}>
+      <ProjectIcon icon="lucide:eye" />{$t('预览')}
+    </button>
     {@render copyGuideButton()}
   </div>
 {/snippet}
