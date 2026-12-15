@@ -31,7 +31,7 @@
 | 任务编辑 | [task-editing.md](task-editing.md) | 子任务完成、排序、跨锁兄弟归档、源码分区保护、编辑器待办锚点身份维护与本机恢复草稿锚点保留 |
 | 主题持久化 | [topics.md](topics.md) | 本机与独立服务 SQLite 主题仓储、统一具名 RPC、本机备份恢复与图片隔离、持久化端口与主题迁移 |
 | 身份与授权 | [auth.md](auth.md) | 服务账户初始化、密码与限时会话凭证、一次性设备配对、主题四级成员授权及 Agent 独立身份与分权授权 |
-| 定向委托与待办评论 | [assignments.md](assignments.md) | 待办定向委托内核与防重叠锁定、楼中楼评论与定向通知收件箱、待办行原位交互时间轴及委托设置列表面板 |
+| 定向委托与待办评论 | [assignments.md](assignments.md) | 待办定向委托内核与防重叠锁定、楼中楼评论、Agent 渐进读取与定向通知收件箱、待办行原位交互时间轴及委托设置列表面板 |
 | 行内 Markdown | [markdown-inline.md](markdown-inline.md) | 行内语法排版与删除线定界符判定 |
 | 阅读排版 | [reading.md](reading.md) | 正文字体、字号、宽度与段首缩进等本机阅读参数 |
 | Agent 接入 | [agent.md](agent.md) | Windows 工具安装与管理、外部 Agent 宿主命令行、工作区连接管理、STDIO MCP、Streamable HTTP MCP 与独立 Bot 主动通知 |
