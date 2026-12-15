@@ -214,7 +214,7 @@ async fn paired_binding_follows_desktop_restart_and_releases_name() {
                         json!(store.repo.owns_agent_binding(&binding, &agent).unwrap())
                     }
                     Request::LocalEndpoint {} => json!({"url":url}),
-                    Request::Register { .. } => panic!(),
+                    Request::Register { .. } | Request::EnsureNotifications {} => panic!(),
                 }
             }
         })

@@ -109,11 +109,25 @@ pub(super) fn running(root: &Path) -> bool {
 
 pub(super) async fn ensure(root: &Path) -> Result<(), ToolError> {
     let exe = env::current_exe().map_err(|_| failed())?;
-    let login_result = if env::var_os("TASKRAIL_AGENT_CONFIG_DIR").is_none() {
-        login(&exe)
-    } else {
-        Ok(())
-    };
+    let default_store = env::var_os("TASKRAIL_AGENT_CONFIG_DIR").is_none();
+    let login_result = if default_store { login(&exe) } else { Ok(()) };
+    ensure_running(root, &exe, default_store).await?;
+    login_result.map_err(|_| failed())
+}
+
+async fn ensure_running(root: &Path, exe: &Path, prefer_desktop: bool) -> Result<(), ToolError> {
+    if cfg!(windows) && prefer_desktop && !running(root) {
+        // Bot 宿主可能在命令返回后回收整棵进程树，优先让桌面进程启动后台。
+        let request =
+            crate::registration_ipc::request(serde_json::json!({"action":"ensure_notifications"}));
+        if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(10), request).await {
+            match response.as_bool() {
+                Some(true) if running(root) => return Ok(()),
+                Some(false) => {}
+                _ => return Err(failed()),
+            }
+        }
+    }
     if !running(root) {
         let mut cmd = Command::new(exe);
         cmd.args(["notify", "run"])
@@ -161,5 +175,112 @@ pub(super) async fn ensure(root: &Path) -> Result<(), ToolError> {
             return Err(failed());
         }
     }
-    login_result.map_err(|_| failed())
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) async fn ensure_desktop() -> Result<bool, ToolError> {
+    static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if env::var_os("TASKRAIL_AGENT_CONFIG_DIR").is_some() {
+        return Ok(false);
+    }
+    let _guard = STARTING.lock().await;
+    let root = super::store::directory()?;
+    if !needs_start(&root)? {
+        return Ok(false);
+    }
+    let exe = tokio::task::spawn_blocking(crate::cli_tools::notification_agent)
+        .await
+        .map_err(|_| failed())?
+        .map_err(|err| config_error(&err.to_string()))?;
+    ensure_running(&root, &exe, false).await?;
+    Ok(true)
+}
+
+#[cfg(windows)]
+fn needs_start(root: &Path) -> Result<bool, ToolError> {
+    if !root.is_dir() || running(root) {
+        return Ok(false);
+    }
+    Ok(super::store::targets(root)?.any(|(id, _)| super::store::Config::load(root, &id).is_ok()))
+}
+
+#[cfg(windows)]
+pub(crate) async fn supervise() {
+    if env::var_os("TASKRAIL_AGENT_CONFIG_DIR").is_some() {
+        return;
+    }
+    loop {
+        let delay = match ensure_desktop().await {
+            Ok(_) => 5,
+            Err(error) => {
+                eprintln!("通知后台恢复失败：{}", error.message);
+                30
+            }
+        };
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+    }
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+    use crate::registration_ipc;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn desktop_keeps_the_lock_after_the_request_and_recovers_only_valid_targets() {
+        use super::super::store::{self, Config};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = Uuid::new_v4().to_string();
+        assert!(!needs_start(root).unwrap());
+        store::save(&root.join(format!("{id}.target")), b"invalid").unwrap();
+        assert!(!needs_start(root).unwrap());
+        let config = Config {
+            id: id.clone(),
+            agent: "test".into(),
+            destination: "test".into(),
+            direct: None,
+            target: serde_json::from_value(json!({"type":"command","command":"node"})).unwrap(),
+            code: Uuid::new_v4().to_string(),
+            created: store::now(),
+        };
+        config.save(root).unwrap();
+        assert!(needs_start(root).unwrap());
+
+        let pipe = std::path::PathBuf::from(format!(r"\\.\pipe\taskrail-test-{id}"));
+        let endpoint = pipe.clone();
+        let held = Arc::new(Mutex::new(None));
+        let daemon = held.clone();
+        let directory = root.to_owned();
+        let listener = tokio::spawn(async move {
+            registration_ipc::serve_at(&endpoint, move |input| {
+                assert_eq!(input, json!({"action":"ensure_notifications"}));
+                let file = lock(&directory).unwrap();
+                file.try_lock().unwrap();
+                *daemon.lock().unwrap() = Some(file);
+                std::future::ready(json!(true))
+            })
+            .await
+        });
+        tokio::task::yield_now().await;
+        let missing = root.join("not-an-executable.exe");
+        registration_ipc::TEST_ENDPOINT
+            .scope(pipe, async {
+                ensure_running(root, &missing, true).await.unwrap();
+                ensure_running(root, &missing, true).await.unwrap();
+            })
+            .await;
+        assert!(running(root));
+        assert!(!needs_start(root).unwrap());
+        held.lock().unwrap().take();
+        assert!(needs_start(root).unwrap());
+        store::remove(root, &id).unwrap();
+        assert!(!needs_start(root).unwrap());
+        listener.abort();
+    }
 }

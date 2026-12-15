@@ -3,6 +3,9 @@ mod startup;
 mod store;
 mod target;
 
+#[cfg(windows)]
+pub(crate) use startup::{ensure_desktop, supervise};
+
 use super::{
     binding::BoundAgent,
     client::{config_error, service_url, RpcClient},

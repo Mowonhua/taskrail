@@ -1,6 +1,6 @@
 pub(crate) mod binding;
 mod client;
-mod notify;
+pub(crate) mod notify;
 pub(crate) mod register;
 mod service;
 mod workspace;

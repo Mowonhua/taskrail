@@ -249,7 +249,7 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
    taskrail-agent notify repair --binding <UUID>
    ```
 4. **后台进程与本地保密**：
-   - 后台通知进程按配置目录保持单实例；使用默认配置目录时随用户登录系统后恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 时由外部恢复并启动 `taskrail-agent notify run`（执行 `notify configure` 当下也会启动后台进程）。
+   - 后台通知进程按配置目录保持单实例：使用 Windows 默认配置目录时，桌面端运行时优先由桌面端独立启动，并在桌面端启动及运行期间检查存在有效配置且后台缺失时恢复，避免 Bot 宿主随命令清理子进程；桌面端未运行时 CLI 可独立启动，并保留系统登录恢复。自定义 `TASKRAIL_AGENT_CONFIG_DIR` 不由桌面端接管，由外部恢复并启动 `taskrail-agent notify run`（执行 `notify configure` 当下仍会启动后台进程）。恢复后台不等于完成验证，已过期未验证的绑定通过 `taskrail-agent notify repair --binding <UUID>` 重新异步核验，无需重新注册。
    - 通知配置仅保存在本机，不回显；适配器脚本自行管理的宿主令牌或私有地址也勿向用户回显。
 5. **异步测试与 `taskrail_profile` 确认**：
    - `notify configure` 会自动发送一条异步测试消息，**禁止同步等待**测试结果。

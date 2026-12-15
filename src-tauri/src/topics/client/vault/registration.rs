@@ -103,9 +103,16 @@ pub(crate) async fn set_agent_registration(
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Register { name: String },
+    Register {
+        name: String,
+    },
     LocalEndpoint {},
-    OwnsBinding { binding: String, agent: String },
+    #[cfg(windows)]
+    EnsureNotifications {},
+    OwnsBinding {
+        binding: String,
+        agent: String,
+    },
 }
 
 enum Target {
@@ -197,6 +204,12 @@ async fn handle(app: AppHandle, input: Value) -> ToolResult {
     let name = match request {
         Request::Register { name } => name,
         Request::LocalEndpoint {} => return Ok(json!({"url":local_endpoint(&app).await?})),
+        #[cfg(windows)]
+        Request::EnsureNotifications {} => {
+            return crate::agent_cli::notify::ensure_desktop()
+                .await
+                .map(Value::Bool);
+        }
         Request::OwnsBinding { binding, agent } => {
             let store = app.state::<Result<Arc<LocalStore>>>().inner().clone()?;
             let owned = tokio::task::spawn_blocking(move || {

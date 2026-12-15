@@ -181,6 +181,9 @@
 | 关键实现 | src-tauri/src/agent_cli/notify/daemon.rs::listen |
 | 关键实现 | src-tauri/src/agent_cli/notify/daemon.rs::deliver |
 | 关键实现 | src-tauri/src/agent_cli/notify/startup.rs::ensure |
+| 关键实现 | src-tauri/src/agent_cli/notify/startup.rs::ensure_desktop |
+| 关键实现 | src-tauri/src/agent_cli/notify/startup.rs::supervise |
+| 关键实现 | src-tauri/src/cli_tools.rs::notification_agent |
 | 关键实现 | src-tauri/src/agent_cli/notify/store.rs::Config |
 | 关键实现 | src-tauri/src/agent_cli/notify/target.rs::Adapter.send |
 | 关键实现 | src-tauri/src/agent_cli/notify/daemon.rs::Event.payload |
@@ -194,7 +197,7 @@
 |---|---|---|---|
 | S-01 | 正常 | 自动注册与两种 MCP 接入指引共用身份核验、通知配置和收件箱处理步骤，默认要求 Bot 为自己配置主动通知，不提供开关。宿主不支持或需要授权时允许上报原因，保留原有接取、讨论和交付能力 | src-tauri/src/topics/client/vault/registration/tests.rs::local_registration_exchanges_a_private_ticket_over_the_user_pipe, src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建后可直接复制一次性指引并附同机 Windows 备用路径, src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建个体\，轮换并吊销凭证\，为用户单独授予管理权 |
 | S-02 | 约束 | `notify configure` 仅接受指定 type 为 command 的命令配置，拒绝 URL 目标和混合字段。配置仅存本机，Windows 使用 DPAPI。通知不传输委托正文、评论内容或登录凭证 | src-tauri/src/agent_cli/notify/target.rs::tests::command_requires_explicit_type_and_fixed_arguments, src-tauri/tests/agent_entrypoints.rs::command_adapter_routes_task_events_and_retries_without_cross_ack |
-| S-03 | 正常 | 每个用户的通知配置目录仅运行一个后台进程。默认目录在系统登录后恢复，自定义目录可用 `notify run` 启动。支持 `status`、`test` 和 `repair`，单个绑定断线独立重试 | - |
+| S-03 | 正常 | 每个用户的通知配置目录仅运行一个后台进程。默认目录随登录恢复，Windows 桌面端运行时负责启动并在进程退出后按需恢复，调用方退出不影响后台。桌面端未运行时 CLI 可独立启动，自定义目录由外部管理。支持 `status`、`test` 和 `repair`，单个绑定断线独立重试 | src-tauri/src/agent_cli/notify/startup.rs::tests::desktop_keeps_the_lock_after_the_request_and_recovers_only_valid_targets, src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
 | S-04 | 正常 | 配置后异步发送测试消息。仅匹配身份在十分钟内通过 `taskrail_profile` 回传一次性 `notifyCode` 后才标记验证成功。上报中断达两分钟后显示异常，保活恢复不代替验证码确认，撤销或轮换清除验证状态 | src-tauri/src/topics/tests/agent_bindings.rs::notifications_require_a_fresh_single_use_code_for_the_current_agent, src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
 | S-05 | 正常 | `GET /api/v1/agent/events` 只允许 Agent 订阅自身事件，保活时复核身份，独立限制流连接数。提交后定向唤醒，启动与重连时通过 `notify_inbox` 补拉可见事件索引，流不可用时短轮询 | src-tauri/src/topics/server/tests.rs::agent_events_recheck_sessions_and_wake_only_the_recipient_after_commit, src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message |
 | S-06 | 边界 | 逐条投递，停止请求优先。同一会话前一条失败时暂缓后续投递，失败退避重试时保持该条幂等键不变。投递成功后记录事件，重测保留记录，30 分钟仍未处理时最多再提醒一次。仅 Bot 处理后确认，通知服务不调用 `ack` | src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |

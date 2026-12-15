@@ -16,7 +16,6 @@ use tokio::{
     task::JoinHandle,
     time::{sleep, timeout, Instant},
 };
-use uuid::Uuid;
 
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -113,27 +112,20 @@ pub(super) async fn run(root: PathBuf) -> Result<(), ToolError> {
         }
         workers.retain(|_, worker| !worker.is_finished());
         let mut configured = false;
-        for entry in fs::read_dir(&root).map_err(|_| store::storage())?.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "target") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if Uuid::parse_str(id).is_err() || workers.contains_key(id) {
+        for (id, entry) in store::targets(&root)? {
+            if workers.contains_key(&id) {
                 continue;
             }
             configured = true;
             let Ok(version) = entry.metadata().and_then(|m| m.modified()) else {
                 continue;
             };
-            let Ok(config) = Config::load(&root, id) else {
+            let Ok(config) = Config::load(&root, &id) else {
                 continue;
             };
             workers.insert(
-                id.to_owned(),
-                tokio::spawn(monitor(root.clone(), config, path, version)),
+                id,
+                tokio::spawn(monitor(root.clone(), config, entry.path(), version)),
             );
         }
         if workers.is_empty() {

@@ -41,6 +41,21 @@ fn development(root: &Path) -> bool {
     cfg!(debug_assertions) || !root.join("uninstall.exe").is_file()
 }
 
+pub(crate) fn notification_agent() -> io::Result<PathBuf> {
+    let root = home()?;
+    let (dir, digest) = if development(&root) {
+        (root, None)
+    } else {
+        (files::bin(&root)?, Some(Manifest::load(&root)?.agent))
+    };
+    if files::check(&dir, AGENT, digest.as_deref()).1 != "ok" {
+        return Err(io::Error::other(
+            "请检查 Taskrail Agent 命令行工具是否与桌面端匹配。",
+        ));
+    }
+    Ok(dir.join(AGENT))
+}
+
 fn status(root: &Path, registry: Option<&Environment>) -> io::Result<CliStatus> {
     let bin = if registry.is_some() {
         files::bin(root)?

@@ -28,14 +28,30 @@ pub(super) fn now() -> u64 {
         .as_secs()
 }
 
+pub(super) fn directory() -> Result<PathBuf, ToolError> {
+    resolve_store(&connection_store()?.join("notify"))
+}
+
 pub(super) fn root() -> Result<PathBuf, ToolError> {
-    let path = resolve_store(&connection_store()?.join("notify"))?;
+    let path = directory()?;
     fs::create_dir_all(&path).map_err(|_| storage())?;
     Ok(path)
 }
 
 pub(super) fn storage() -> ToolError {
     config_error("无法读写本机主动通知配置，请检查当前用户、绑定和目录权限。")
+}
+
+pub(super) fn targets(
+    root: &Path,
+) -> Result<impl Iterator<Item = (String, fs::DirEntry)>, ToolError> {
+    let entries = fs::read_dir(root).map_err(|_| storage())?;
+    Ok(entries.flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let id = name.to_str()?.strip_suffix(".target")?;
+        uuid::Uuid::parse_str(id).ok()?;
+        Some((id.to_owned(), entry))
+    }))
 }
 
 pub(super) fn save(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {

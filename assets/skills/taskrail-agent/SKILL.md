@@ -52,7 +52,7 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
   - **STDIO 与直接 HTTP 共用命令适配器 stdin JSON**：`taskrail-agent notify configure --binding <UUID>` 或 `taskrail-agent notify configure --http`（后者从 `TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN` 及可选 `TASKRAIL_AGENT_CERTIFICATE` 获取身份并返回本机通知 `bindingId`）均通过标准输入传入 `{"type":"command","command":"node","args":["D:/.../adapter.js"]}`（`command` 为可执行文件绝对路径或 `PATH` 名，脚本用绝对路径，`args` 为可选固定字符串数组，固定参数直接启动进程、不拼 shell）。
   - 需人工授权或宿主不支持时传 `--state authorization` 或 `--state unsupported`，无需 stdin JSON。
   - **后续管理**：`taskrail-agent notify status|test|repair --binding <UUID>` 兼容 `--http` 返回的本机通知 `bindingId` 与 STDIO 绑定 ID。
-  - **后台常驻与保密**：后台按配置目录保持单实例；默认配置目录在用户登录系统后恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 由外部恢复并启动 `taskrail-agent notify run`（`configure` 执行当下也会启动）。通知配置仅存本机，不回显。
+  - **后台常驻与保密**：后台按配置目录保持单实例。Windows 默认配置目录在桌面端运行时优先由桌面端独立启动，并在桌面端启动及运行期间检查存在有效配置且后台缺失时恢复，避免 Bot 宿主随命令清理子进程；桌面端未运行时 CLI 可独立启动，并保留系统登录恢复。自定义 `TASKRAIL_AGENT_CONFIG_DIR` 不由桌面端接管，由外部恢复并启动 `taskrail-agent notify run`（`configure` 执行当下仍启动）。恢复后台不等于验证，已过期未验证的绑定通过 `taskrail-agent notify repair --binding <UUID>` 重新异步核验，无需重新注册。通知配置仅存本机，不回显。
 - **命令投递协议与会话复用**：
   - 每次投递以固定参数直接启动进程，向 UTF-8 stdin 写入单个 JSON 到 EOF。公共字段为 `version`（固定 `1`）、`bindingId`、`agentId`、`kind`、`idempotencyKey`、`message`（提醒文本，无业务正文）。
   - `kind: "test"` 另带 `notifyCode`（`message` 只含验证码提醒），转给本 Bot 异步调用 `taskrail_profile` 确认；其余按事件逐条投递（`cancelling` 停止事件优先，`kind` 为 `pending`、`mention`、`reply`、`cancelling`、`delivery`），另带数字 `eventId`、`topicId`、`taskId`、可空 `assignmentId` 与 `conversationKey`（同绑定同主题同任务稳定，活跃受托子树归委托根），`message` 仅在事件投递时包含 `eventId`。

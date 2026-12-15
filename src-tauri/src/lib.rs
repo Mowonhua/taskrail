@@ -375,6 +375,8 @@ pub fn run() {
         app.manage(service);
         #[cfg(not(target_os = "android"))]
         topics::client::vault::registration::start(app.handle().clone());
+        #[cfg(windows)]
+        tauri::async_runtime::spawn(agent_cli::notify::supervise());
         #[cfg(target_os = "windows")]
         single_instance::mark_window(app, &window_key)?;
         // 窗口此时尚未显示，恢复上次几何不会露出移动过程。
