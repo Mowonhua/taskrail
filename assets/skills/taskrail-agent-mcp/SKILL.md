@@ -43,7 +43,7 @@ compatibility: 需要已连接的 Taskrail STDIO MCP（默认 taskrail-agent mcp
   - STDIO 绑定执行 `taskrail-agent notify configure --binding <UUID>`，从 stdin 传入 JSON `{"url":"...","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}`（`headers`、`body` 可选；仅允许 `https://` 或回环 `http://`，不跟随重定向）；需要授权或不支持时直接传 `--state authorization|unsupported`（不需 stdin JSON）。
   - 直接 HTTP MCP 执行 `taskrail-agent notify configure --http`，从 `TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN` 及可选 `TASKRAIL_AGENT_CERTIFICATE` 对应 Agent 获取身份并返回本机通知 `bindingId`。
   - 后续使用 `taskrail-agent notify status|test|repair --binding <UUID>`（兼容 `--http` 返回的本机通知 `bindingId` 与 STDIO 绑定 ID）。后台按配置目录单实例运行，默认配置目录在用户登录系统后恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 由外部恢复并启动 `taskrail-agent notify run`（`configure` 当下也会启动）；URL 与密钥仅存本机不回显。
-- **异步验证与状态**：`configure` 自动发送异步测试（**禁止同步等待**），目标 Bot 收到后调用现有 `taskrail_profile {notifyCode: "<一次性UUID>"}` 确认（10 分钟过期；MCP 工具数量不变）。桌面端在“设置 → Agent”中选中目标 Agent 的详情区域展示 `notificationStatus`（`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），点击“刷新状态”查看最新状态。
+- **异步验证与状态**：`configure` 自动发送异步测试（**禁止同步等待**），目标 Bot 收到后调用现有 `taskrail_profile {notifyCode: "<一次性UUID>"}` 确认（10 分钟过期；MCP 工具数量不变）。桌面端在“设置 → Agent → 选中目标 → 接入 MCP”二级页面，已配对或有 HTTP 凭证时在接入状态旁显示主动通知状态（`notificationStatus`：`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），随接入状态自动更新，无刷新按钮（`agent_binding` 返回可选 `notificationStatus`，`agents` 保留原状）。
 - **唤醒与确认边界**：`GET /api/v1/agent/events`（SSE，Bearer Agent）仅唤醒，`notify_inbox` RPC 补拉事件索引，支持短轮询降级与合并重试，不推正文；相同事件通知成功后 30 分钟仍未处理，仅再合并提醒一次。HTTP 接收不等于 Bot 处理，处理完后仍须由 Bot 调用 `taskrail_ack` 累计确认。
 
 ## 执行步骤

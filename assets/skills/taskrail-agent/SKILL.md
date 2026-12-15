@@ -55,7 +55,7 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
   - **直接 HTTP MCP**：执行 `taskrail-agent notify configure --http`（同样传 stdin JSON 或 `--state authorization|unsupported`），CLI 从 `TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN` 及可选 `TASKRAIL_AGENT_CERTIFICATE` 对应的 Agent 获取身份，并返回本机通知 `bindingId`。
   - **后续管理**：`taskrail-agent notify status|test|repair --binding <UUID>` 支持传入 `--http` 返回的本机通知 `bindingId` 或 STDIO 绑定 ID。
   - **后台常驻与保密**：后台按配置目录保持单实例；默认配置目录在用户登录系统后恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 由外部恢复并启动 `taskrail-agent notify run`（`configure` 执行当下也会启动）。URL 与密钥仅存本机，不回显。
-- **异步验证与状态**：`configure` 自动发送异步测试，**禁止同步等待**。目标 Bot 收到测试消息后，调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 确认（10 分钟过期；`taskrail_profile` 无参 `{}` 不变，MCP 工具数量不变）。桌面端在“设置 → Agent”中选中目标 Agent 的详情区域展示 `notificationStatus`（`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），点击“刷新状态”查看最新状态。
+- **异步验证与状态**：`configure` 自动发送异步测试，**禁止同步等待**。目标 Bot 收到测试消息后，调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 确认（10 分钟过期；`taskrail_profile` 无参 `{}` 不变，MCP 工具数量不变）。桌面端在“设置 → Agent → 选中目标 → 接入 MCP”二级页面，已配对或有 HTTP 凭证时在接入状态旁显示主动通知状态（`notificationStatus`：`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），随接入状态自动更新，无刷新按钮（`agent_binding` 返回可选 `notificationStatus`，`agents` 保留原状）。
 - **唤醒与确认语义**：服务端 `GET /api/v1/agent/events`（SSE，Bearer Agent 认证）仅唤醒，后台通过 `notify_inbox` RPC 补拉事件索引，支持短轮询降级与合并重试，不推正文；相同事件通知成功后 30 分钟仍未处理，仅再合并提醒一次。HTTP 接收不等于 Bot 处理，只有 Bot 处理完事件后才调用 `taskrail_ack` 累计确认。
 
 ## 注销已配对 STDIO 身份与防误触边界

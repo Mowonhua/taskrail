@@ -250,7 +250,7 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
 5. **异步测试与 `taskrail_profile` 确认**：
    - `notify configure` 会自动发送一条异步测试消息，**禁止同步等待**测试结果。
    - 目标 Bot 收到测试消息后，调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 完成确认（验证码 10 分钟过期）。`taskrail_profile` 无参（`{}`）调用行为不变，MCP 工具总数不变。
-   - 桌面端在“设置 → Agent”中选中目标 Agent 的详情区域展示 `notificationStatus`（`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），点击“刷新状态”查看最新状态。
+   - 桌面端在“设置 → Agent → 选中目标 → 接入 MCP”二级页面，已配对或有 HTTP 凭证时于接入状态旁显示主动通知状态（`notificationStatus`：`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），随接入状态自动更新，无刷新按钮；接口层面由 `agent_binding` 返回可选 `notificationStatus`，`agents` 保留原状。
 
 ### 唤醒链路与确认边界
 
