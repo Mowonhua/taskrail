@@ -1,5 +1,6 @@
 pub(crate) mod binding;
 mod client;
+mod notify;
 pub(crate) mod register;
 mod service;
 mod workspace;
@@ -38,6 +39,7 @@ fn command() -> Command {
             .global(true)
             .value_name("URL")
             .help("选定服务地址，也可设置 TASKRAIL_AGENT_URL"))
+        .subcommand(notify::command())
         .subcommand(Command::new("register")
             .about("通过 Taskrail 桌面程序在当前服务注册并配对，返回当前 Bot 的 MCP 接入指引")
             .after_help("注册目标取自「设置 → 服务」，不接受 --url、--workspace 或环境变量指定的服务。")
@@ -135,6 +137,14 @@ pub async fn run() -> Result<(), String> {
 async fn run_command() -> Result<(), ToolError> {
     let args = command().get_matches();
     let (name, params) = args.subcommand().expect("已选择子命令");
+    if name == "notify" {
+        if args.contains_id("workspace") || args.contains_id("url") {
+            return Err(config_error(
+                "通知使用独立绑定或 --http，不能与 --workspace 或 --url 混用。",
+            ));
+        }
+        return print(notify::run(params).await?);
+    }
     if name == "register" {
         if args.contains_id("workspace") || args.contains_id("url") {
             return Err(config_error(

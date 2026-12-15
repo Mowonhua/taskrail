@@ -1,0 +1,386 @@
+use super::{
+    startup,
+    store::{self, now, Config},
+    Source, ToolError, ToolResult,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+use tokio::{
+    task::JoinHandle,
+    time::{sleep, timeout, Instant},
+};
+use uuid::Uuid;
+
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    destination: String,
+    generation: String,
+    status: String,
+    checked: u64,
+    test_sent: bool,
+    remind_at: BTreeMap<i64, Option<u64>>,
+    last_post: Option<u64>,
+}
+
+impl State {
+    fn read(root: &Path, config: &Config) -> Self {
+        let generation = format!("{:x}", Sha256::digest(&config.code));
+        let mut state = fs::read(root.join(format!("{}.state", config.id)))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|s| s.destination == config.destination)
+            .unwrap_or_else(|| Self {
+                destination: config.destination.clone(),
+                ..Self::default()
+            });
+        if state.generation != generation {
+            state.generation = generation;
+            state.status = "verifying".into();
+            state.test_sent = false;
+        }
+        state
+    }
+
+    fn save(&mut self, root: &Path, id: &str) -> Result<(), ToolError> {
+        self.checked = now();
+        let bytes = serde_json::to_vec(self).map_err(|_| store::storage())?;
+        store::save(&root.join(format!("{id}.state")), &bytes)
+    }
+}
+
+pub(super) fn status(root: &Path, id: &str) -> ToolResult {
+    let running = startup::running(root);
+    if !root.join(format!("{id}.target")).exists() {
+        return Ok(json!({"bindingId":id,"configured":false,"running":running}));
+    }
+    let config = Config::load(root, id)?;
+    let state = State::read(root, &config);
+    let stale = now().saturating_sub(state.checked.max(config.created)) > 120;
+    Ok(json!({"bindingId":id,"configured":true,"running":running,
+        "notificationStatus":if stale || !running {"error"} else {&state.status},
+        "lastNotificationAt":state.last_post}))
+}
+
+pub(super) async fn run(root: PathBuf) -> Result<(), ToolError> {
+    let lock = startup::lock(&root)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(_) => return Err(store::storage()),
+    }
+    let mut workers: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut idle = 0;
+    loop {
+        workers.retain(|_, worker| !worker.is_finished());
+        let mut configured = false;
+        for entry in fs::read_dir(&root).map_err(|_| store::storage())?.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "target") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if Uuid::parse_str(id).is_err() || workers.contains_key(id) {
+                continue;
+            }
+            configured = true;
+            let Ok(version) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            let Ok(config) = Config::load(&root, id) else {
+                continue;
+            };
+            workers.insert(
+                id.to_owned(),
+                tokio::spawn(monitor(root.clone(), config, path, version)),
+            );
+        }
+        if workers.is_empty() {
+            idle += 1;
+            if idle >= 3 {
+                if !configured {
+                    startup::unregister();
+                }
+                return Ok(());
+            }
+        } else {
+            idle = 0
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+struct Subscription {
+    stream: Option<reqwest::Response>,
+    reconnect: Instant,
+    pending: Vec<u8>,
+    received: Instant,
+}
+
+impl Subscription {
+    fn new() -> Self {
+        Self {
+            stream: None,
+            reconnect: Instant::now(),
+            pending: Vec::new(),
+            received: Instant::now(),
+        }
+    }
+
+    async fn connect(&mut self, source: &Source) {
+        if self.stream.is_some() || Instant::now() < self.reconnect {
+            return;
+        }
+        self.reconnect = Instant::now() + Duration::from_secs(30);
+        if let Ok(client) = source.client().await {
+            if let Ok(Ok(response)) = timeout(Duration::from_secs(4), client.events()).await {
+                self.stream = Some(response);
+                self.pending.clear();
+                self.received = Instant::now();
+            }
+        }
+    }
+
+    // SSE 只触发补拉，事件正文和游标均以当前身份的收件箱为准。
+    async fn changed(&mut self) -> bool {
+        let Some(stream) = &mut self.stream else {
+            sleep(Duration::from_secs(1)).await;
+            return false;
+        };
+        match timeout(Duration::from_secs(1), stream.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                self.received = Instant::now();
+                self.pending.extend_from_slice(&chunk);
+                let mut changed = false;
+                while let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
+                    changed |= self.pending[..end].starts_with(b"data:");
+                    self.pending.drain(..=end);
+                }
+                if self.pending.len() <= 4096 {
+                    return changed;
+                }
+            }
+            Err(_) if self.received.elapsed() < Duration::from_secs(45) => return false,
+            _ => {}
+        }
+        self.stream = None;
+        true
+    }
+}
+
+fn current(path: &Path, version: SystemTime) -> bool {
+    fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|v| v == version)
+}
+
+async fn monitor(root: PathBuf, config: Config, path: PathBuf, version: SystemTime) {
+    let Ok(http) = config.target.client() else {
+        return;
+    };
+    let mut state = State::read(&root, &config);
+    let mut retry = Duration::from_secs(2);
+    while current(&path, version) {
+        let result = listen(&root, &config, &path, version, &http, &mut state).await;
+        let Err(error) = result else { return };
+        if !current(&path, version) {
+            return;
+        }
+        if error.code == "UNAUTHORIZED" && config.direct.is_some() {
+            let _ = store::remove(&root, &config.id);
+            return;
+        }
+        state.status = "error".into();
+        let _ = state.save(&root, &config.id);
+        for _ in 0..retry.as_secs() {
+            sleep(Duration::from_secs(1)).await;
+            if !current(&path, version) {
+                return;
+            }
+        }
+        retry = (retry * 2).min(Duration::from_secs(60));
+    }
+}
+
+async fn listen(
+    root: &Path,
+    config: &Config,
+    path: &Path,
+    version: SystemTime,
+    http: &reqwest::Client,
+    state: &mut State,
+) -> Result<(), ToolError> {
+    let source = Source::open(&config.id, config.direct.as_ref()).await?;
+    let profile = source.call("profile", json!({})).await?;
+    if profile["id"] != config.agent {
+        return Err(ToolError::forbidden());
+    }
+    let mut sub = Subscription::new();
+    let mut report = Instant::now();
+    let mut pull = Instant::now();
+    let mut retry = Duration::from_secs(2);
+    let mut blocked_until = Instant::now();
+    while current(path, version) {
+        if Instant::now() >= report {
+            let kind = if retry > Duration::from_secs(2) {
+                "error"
+            } else {
+                "active"
+            };
+            let response = source.call("notify_status", json!({"status":kind})).await?;
+            state.status = response["notificationStatus"]
+                .as_str()
+                .ok_or_else(store::storage)?
+                .to_owned();
+            report = Instant::now()
+                + Duration::from_secs(if state.status == "verifying" { 3 } else { 30 });
+            state.save(root, &config.id)?;
+        }
+        if matches!(state.status.as_str(), "authorization" | "unsupported") {
+            sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        if Instant::now() >= pull && Instant::now() >= blocked_until {
+            sub.connect(&source).await;
+            if !current(path, version) {
+                return Ok(());
+            }
+            let testing = !state.test_sent && now().saturating_sub(config.created) < 600;
+            let result = if testing {
+                let message = format!(
+                    "Taskrail 主动通知验证。请仅在绑定的目标 Bot 调用 taskrail_profile，传入 notifyCode 为 {}。无需回复验证码。",
+                    config.code
+                );
+                let result = config.target.post(http, &state.generation, &message).await;
+                if result.is_ok() {
+                    state.test_sent = true;
+                }
+                result
+            } else {
+                let events = inbox(&source).await?;
+                if !current(path, version) {
+                    return Ok(());
+                }
+                deliver(config, state, http, events).await
+            };
+            if !current(path, version) {
+                return Ok(());
+            }
+            if let Err(error) = result {
+                state.status = "error".into();
+                blocked_until = Instant::now() + retry;
+                retry = (retry * 2).min(Duration::from_secs(60));
+                report = Instant::now();
+                if error.code == "NOTIFY_AUTH" {
+                    source
+                        .call("notify_status", json!({"status":"authorization"}))
+                        .await?;
+                    state.status = "authorization".into();
+                    retry = Duration::from_secs(2);
+                    report = Instant::now() + Duration::from_secs(30);
+                }
+            } else {
+                if retry > Duration::from_secs(2) {
+                    report = Instant::now()
+                }
+                retry = Duration::from_secs(2);
+            }
+            state.save(root, &config.id)?;
+            pull = Instant::now() + Duration::from_secs(if sub.stream.is_some() { 30 } else { 5 });
+            if testing || blocked_until > Instant::now() {
+                pull = blocked_until;
+            }
+        }
+        if sub.changed().await {
+            sleep(Duration::from_millis(300)).await;
+            pull = Instant::now();
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Event {
+    id: i64,
+    kind: String,
+}
+
+async fn inbox(source: &Source) -> Result<Vec<Event>, ToolError> {
+    let mut events = Vec::new();
+    let mut after = 0;
+    loop {
+        let rows = source
+            .call("notify_inbox", json!({"after":after,"limit":200}))
+            .await?;
+        let page: Vec<Event> = serde_json::from_value(rows).map_err(|_| store::storage())?;
+        let len = page.len();
+        for event in page {
+            if event.id <= after {
+                return Err(store::storage());
+            }
+            after = event.id;
+            events.push(event);
+        }
+        if len < 200 {
+            return Ok(events);
+        }
+    }
+}
+
+async fn deliver(
+    config: &Config,
+    state: &mut State,
+    http: &reqwest::Client,
+    events: Vec<Event>,
+) -> Result<(), ToolError> {
+    let visible: HashSet<_> = events.iter().map(|event| event.id).collect();
+    state.remind_at.retain(|id, _| visible.contains(id));
+    let time = now();
+    let fresh: Vec<_> = events
+        .iter()
+        .filter(|event| match state.remind_at.get(&event.id) {
+            None => true,
+            Some(Some(due)) => *due <= time,
+            Some(None) => false,
+        })
+        .collect();
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    let mut hash = Sha256::new();
+    hash.update(&config.destination);
+    for event in &fresh {
+        hash.update(event.id.to_be_bytes());
+        hash.update([state.remind_at.contains_key(&event.id) as u8]);
+    }
+    let key = format!("{:x}", hash.finalize());
+    let message = if fresh.iter().any(|e| e.kind == "cancelling") {
+        "Taskrail 有停止请求，请立即检查收件箱并优先处理。"
+    } else if fresh.iter().any(|e| e.kind == "pending") {
+        "Taskrail 有新的委托，请检查收件箱并处理。"
+    } else if fresh.iter().any(|e| e.kind == "delivery") {
+        "Taskrail 有交付等待验收，请检查收件箱。"
+    } else {
+        "Taskrail 有新的提及或回复，请检查收件箱并处理。"
+    };
+    config.target.post(http, &key, message).await?;
+    let sent = now();
+    for event in fresh {
+        // 每条长期未处理的事件最多再合并提醒一次，避免反复唤醒模型。
+        state
+            .remind_at
+            .entry(event.id)
+            .and_modify(|due| *due = None)
+            .or_insert(Some(sent + 1800));
+    }
+    state.last_post = Some(sent);
+    Ok(())
+}

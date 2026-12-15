@@ -526,6 +526,8 @@ describe('Agent 管理', () => {
     const instructions = target.querySelector('dialog .tr-mcp-guide-text')?.textContent;
     expect(instructions).toContain(remote.url + '/mcp');
     expect(instructions).toContain('Bearer <AGENT_TOKEN>');
+    expect(instructions).toContain('taskrail-agent notify configure --http');
+    expect(instructions).toContain('notifyCode');
     expect(instructions).not.toContain('rotated');
     clickDialog('关闭预览');
     click('STDIO');

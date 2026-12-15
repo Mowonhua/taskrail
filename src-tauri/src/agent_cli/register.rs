@@ -118,8 +118,11 @@ pub(crate) async fn finish(response: Value, command: &str, directory: &Path) -> 
     let config =
         serde_json::to_string_pretty(&json!({"mcpServers":{"taskrail":mcp}})).expect("JSON 配置");
     let guide = format!(
-        "已注册 Taskrail Agent「{}」。请在当前 Bot 的独立 MCP 配置中添加以下 STDIO 服务，勿写入全局配置。\n\n{config}\n\n已完成配对。启动后调用 taskrail_profile，核对 kind 为 agent 且 id 为 {}。身份不符时请停止。",
-        profile.name, profile.id
+        "已注册 Taskrail Agent「{}」。请在当前 Bot 的独立 MCP 配置中添加以下 STDIO 服务，勿写入全局配置。\n\n{config}\n\n已完成配对。启动后调用 taskrail_profile，核对 kind 为 agent 且 id 为 {}。身份不符时请停止。\n\n\
+         请为当前 Bot 配置主动通知。查找宿主能向本 Bot 发消息的 HTTP POST 入口，使用上方可执行文件运行 taskrail-agent notify configure --binding {}，通过标准输入传入 JSON {{\"url\":\"接收地址\",\"headers\":{{\"Authorization\":\"Bearer 凭据\"}},\"body\":{{\"text\":\"{{{{message}}}}\"}}}}，headers 和 body 可省略。不要回显地址和令牌。\
+         需要授权或宿主不支持时，在上述命令后分别加 --state authorization 或 --state unsupported，无需输入 JSON，照常使用 MCP。\
+         后台服务会自动启动并发送测试通知，无需等待。仅在当前 Bot 收到测试通知后调用 taskrail_profile，传入 notifyCode 回传验证码。收到普通通知后用 taskrail_inbox 顺序处理，处理后再累计确认。",
+        profile.name, profile.id, ticket.binding_id
     );
     Ok(
         json!({"agentId":profile.id,"name":profile.name,"bindingId":ticket.binding_id,"mcp":mcp,"guide":guide}),

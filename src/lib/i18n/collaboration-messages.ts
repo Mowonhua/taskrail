@@ -3,6 +3,7 @@
  * 定义范围：仅包含协作模块新增的界面字符串；与既有词典重复的通用词继续复用既有译文。
  */
 export const collaborationMessages: Readonly<Record<string, string>> = {
+  "请在 Bot 所在机器上使用 taskrail-agent，将服务根地址和当前 Bot 的私有凭证分别注入 TASKRAIL_AGENT_URL、TASKRAIL_AGENT_TOKEN。使用自签名证书时同时提供 TASKRAIL_AGENT_CERTIFICATE。": "Run taskrail-agent on the Bot’s machine with the service root in TASKRAIL_AGENT_URL and the Bot’s private token in TASKRAIL_AGENT_TOKEN. For a self-signed certificate, also provide TASKRAIL_AGENT_CERTIFICATE.",
   "主题标识无效。": "Invalid topic ID.",
   "连接未能保存到此设备。": "Could not save connections on this device.",
   "无法读取已保存的连接，本次更改仅在当前窗口有效。": "Could not read saved connections. Changes apply only to this window.",

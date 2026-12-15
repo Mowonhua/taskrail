@@ -4,6 +4,7 @@ use serde_json::{json, Map, Value};
 
 #[derive(Default)]
 pub(super) struct View {
+    pub unread: bool,
     text_only: bool,
     events: bool,
     tasks: bool,
@@ -32,7 +33,7 @@ impl View {
     }
 
     pub fn render(self, action: &str, result: ToolResult) -> CallToolResult {
-        let (payload, summary, failed) = match result {
+        let (mut payload, mut summary, failed) = match result {
             Ok(mut data) => {
                 self.project(action, &mut data);
                 if action == "like_comment" {
@@ -56,6 +57,10 @@ impl View {
                 true,
             ),
         };
+        if self.unread {
+            payload["notifications"] = json!({"hasUnread":true});
+            summary.push_str("收件箱有未处理事件，请调用 taskrail_inbox。");
+        }
         let text = if self.text_only {
             payload.to_string()
         } else {

@@ -101,6 +101,11 @@ impl Drop for BindingLock<'_> {
 }
 
 impl BoundAgent {
+    pub(super) async fn current_client(&self) -> Result<RpcClient, ToolError> {
+        let guard = self.session.lock().await;
+        guard.as_ref().map(|s| s.client.clone()).ok_or_else(invalid)
+    }
+
     pub(super) fn new(id: &str, root: &Path) -> Result<Self, ToolError> {
         let uuid = Uuid::parse_str(id).map_err(|_| config_error("绑定 ID 须为完整 UUID。"))?;
         if uuid.to_string() != id || uuid.is_nil() {
@@ -155,7 +160,12 @@ impl BoundAgent {
         if self.load()?.agent_id != agent_id {
             return Err(mismatch());
         }
-        fs::remove_file(&self.file).map_err(|_| write_error())
+        self.remove_files()
+    }
+
+    fn remove_files(&self) -> Result<(), ToolError> {
+        fs::remove_file(&self.file).map_err(|_| write_error())?;
+        super::notify::cleanup(&self.file, &self.id)
     }
 
     pub(crate) async fn pending(&self) -> bool {
@@ -230,7 +240,7 @@ impl BoundAgent {
             Ok((session, _)) => Ok(session),
             Err(error) => {
                 if error.code == "UNAUTHORIZED" {
-                    fs::remove_file(&self.file).map_err(|_| write_error())?;
+                    self.remove_files()?;
                 }
                 Err(error)
             }

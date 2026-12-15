@@ -22,7 +22,7 @@ use rmcp::{
     },
     ErrorData, ServerHandler,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
 use url::Url;
 
@@ -36,9 +36,40 @@ pub(crate) enum ToolServer {
     Http(Arc<SessionRpc>),
 }
 
+impl ToolServer {
+    async fn dispatch(
+        &self,
+        request: Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<ToolResult, ErrorData> {
+        Ok(match self {
+            Self::Stdio(call) => call(request).await,
+            Self::Bound(agent) => agent.call(request).await,
+            Self::Http(dispatch) => {
+                let token = context
+                    .extensions
+                    .get::<Parts>()
+                    .and_then(|parts| parts.extensions.get::<AgentToken>())
+                    .ok_or_else(|| ErrorData::internal_error("缺少 Agent 会话上下文。", None))?
+                    .clone();
+                let dispatch = dispatch.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut value = dispatch(&token.0, request).map_err(ToolError::from)?;
+                    redact_secret(&mut value, &token.0);
+                    Ok(value)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ToolError::new("INTERNAL_ERROR", "无法执行 Taskrail 请求。"))
+                })
+            }
+        })
+    }
+}
+
 impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
-        let workflow = "先用 taskrail_profile 核对身份，再按顺序处理收件箱并确认已处理的最后一个编号。接取后使用返回的 fence，运行中定期发送心跳。评论、交付、恢复执行和停止确认是独立动作。仅读取文本的宿主请传 textOnly:true。";
+        let workflow = "先用 taskrail_profile 核对身份，再按顺序处理收件箱并确认已处理的最后一个编号。接取后使用返回的 fence，运行中定期发送心跳。收到通知、未读提醒或准备交付时，先检查 taskrail_inbox。评论、交付、恢复执行和停止确认是独立动作。仅读取文本的宿主请传 textOnly:true。";
         let instructions = match self {
             Self::Bound(_) => {
                 format!("首次绑定如需配对，仅按接入指引调用 taskrail_pair。{workflow}")
@@ -77,34 +108,37 @@ impl ServerHandler for ToolServer {
             .ok_or_else(|| ErrorData::invalid_params("未知 Taskrail 工具。", None))?;
         let mut args = request.arguments.unwrap_or_default();
         let mut view = response::View::default();
+        let code = if action.name == "profile" {
+            args.remove("notifyCode")
+        } else {
+            None
+        };
         let input = view
             .extract(action.name, &mut args)
-            .and_then(|()| action.request(args));
+            .and_then(|()| action.request(args))
+            .and_then(|request| match code {
+                None => Ok(request),
+                Some(Value::String(code)) if uuid::Uuid::parse_str(&code).is_ok() => {
+                    Ok(json!({"action":"notify_confirm","params":{"code":code}}))
+                }
+                _ => Err(ToolError::new("INVALID_ARGUMENT", "通知验证码须为 UUID。")),
+            });
         let result = match input {
             Err(error) => Err(error),
-            Ok(request) => match self {
-                Self::Stdio(call) => call(request).await,
-                Self::Bound(agent) => agent.call(request).await,
-                Self::Http(dispatch) => {
-                    let token = context
-                        .extensions
-                        .get::<Parts>()
-                        .and_then(|parts| parts.extensions.get::<AgentToken>())
-                        .ok_or_else(|| ErrorData::internal_error("缺少 Agent 会话上下文。", None))?
-                        .clone();
-                    let dispatch = dispatch.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let mut value = dispatch(&token.0, request).map_err(ToolError::from)?;
-                        redact_secret(&mut value, &token.0);
-                        Ok(value)
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(ToolError::new("INTERNAL_ERROR", "无法执行 Taskrail 请求。"))
-                    })
-                }
-            },
+            Ok(request) => self.dispatch(request, &context).await?,
         };
+        if result.is_ok()
+            && matches!(
+                action.name,
+                "heartbeat" | "assignment" | "comments" | "post_comment"
+            )
+        {
+            // 写入已经提交，提示查询失败不能使宿主误以为需要重放写入。
+            let query = json!({"action":"notify_inbox","params":{"limit":1}});
+            if let Ok(Ok(Value::Array(rows))) = self.dispatch(query, &context).await {
+                view.unread = !rows.is_empty();
+            }
+        }
         Ok(view.render(action.name, result).into())
     }
 }

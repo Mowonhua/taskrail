@@ -520,6 +520,7 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     let payload: Value =
         serde_json::from_str(detail["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let view = &payload["data"];
+    assert_eq!(payload["notifications"]["hasUnread"], true);
     assert_eq!(view["tasks"][0], task);
     assert_eq!(view["events"][1]["state"], "running");
     assert_eq!(view["comments"][0]["id"], event["commentId"]);
@@ -765,6 +766,197 @@ impl Drop for StdioMcp {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+async fn notification_receiver() -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
+) {
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/bot", socket.local_addr().unwrap());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut failed = false;
+        while let Ok((connection, _)) = socket.accept().await {
+            let dispatch = service_fn(|request: Request<Incoming>| {
+                assert_eq!(request.uri().path(), "/bot");
+                assert_eq!(request.headers()[AUTHORIZATION], "Bearer host-private");
+                let key = request.headers()["Idempotency-Key"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                let tx = tx.clone();
+                async move {
+                    let data: Value = serde_json::from_slice(
+                        &request.into_body().collect().await.unwrap().to_bytes(),
+                    )
+                    .unwrap();
+                    tx.send((key, data)).unwrap();
+                    let status = if failed {
+                        StatusCode::ACCEPTED
+                    } else {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    };
+                    Ok::<_, Infallible>(response(status, json!({})))
+                }
+            });
+            let _ = http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(connection), dispatch)
+                .await;
+            failed = true;
+            if tx.is_closed() {
+                break;
+            }
+        }
+    });
+    (address, rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, url, client, owner) = launch_service(dir.path()).await;
+    let owner_token = owner["session"]["token"].as_str();
+    let rpc = |action: &'static str, params: Value| {
+        service_rpc(&client, &url, owner_token, action, params)
+    };
+    let agent = data(rpc("provision_agent", json!({"name":"Listener"})).await).await;
+    let ticket = data(rpc("issue_agent_pairing", json!({"agent":agent["id"]})).await).await;
+    let id = ticket["bindingId"].as_str().unwrap();
+    let config = dir.path().join("connections");
+    let command = || {
+        let mut cmd = cli();
+        cmd.env("TASKRAIL_AGENT_CONFIG_DIR", &config);
+        cmd
+    };
+    let mut cmd = command();
+    cmd.args(["mcp", "--binding", id]);
+    let mut bot = StdioMcp::start(cmd);
+    bot.exchange(initialize());
+    bot.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let paired = bot.exchange(tool(2, "pair", json!({"url":url,"code":ticket["code"]})));
+    assert_eq!(
+        paired["result"]["structuredContent"]["data"]["paired"],
+        true
+    );
+    let (endpoint, mut notifications) = notification_receiver().await;
+    let mut configure = command();
+    configure.args(["notify", "configure", "--binding", id]);
+    let body = json!({"url":endpoint,"headers":{"Authorization":"Bearer host-private"}});
+    let receipt = result(cli_input(configure, &body.to_string()));
+    assert_eq!(receipt["notificationStatus"], "verifying");
+    assert!(!receipt.to_string().contains(&endpoint));
+    assert!(!receipt.to_string().contains("host-private"));
+    async fn get(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
+    ) -> (String, Value) {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    let first = get(&mut notifications).await;
+    let retried = get(&mut notifications).await;
+    assert_eq!(first, retried);
+    let code = first.1["text"]
+        .as_str()
+        .unwrap()
+        .split_once("为 ")
+        .unwrap()
+        .1
+        .split('。')
+        .next()
+        .unwrap();
+    let verify = bot.exchange(tool(3, "profile", json!({"notifyCode":code})));
+    assert_eq!(
+        verify["result"]["structuredContent"]["data"]["id"],
+        agent["id"]
+    );
+    assert_eq!(
+        data(rpc("agents", json!({})).await).await[0]["notificationStatus"],
+        "verified"
+    );
+    let topic = uuid::Uuid::new_v4().to_string();
+    let task = uuid::Uuid::new_v4().to_string();
+    let doc = data(
+        rpc(
+            "create_topic",
+            json!({"input":{
+                "id": topic, "name":"Private name", "text":"- [ ] Task\n\nPrivate note",
+                "anchors":[{"id":task,"from":0,"marker":2,"to":10}]
+            }}),
+        )
+        .await,
+    )
+    .await;
+    let assignment = data(
+        rpc(
+            "delegate",
+            json!({
+                "topic":topic, "task":task, "agent":agent["id"],
+                "expectedRevision":doc["revision"], "includeHistory":false
+            }),
+        )
+        .await,
+    )
+    .await;
+    let pending = get(&mut notifications).await;
+    assert!(pending.1["text"].as_str().unwrap().contains("委托"));
+    assert!(!pending.1.to_string().contains("Private"));
+    let unread = bot.exchange(tool(4, "inbox", json!({})));
+    assert_eq!(
+        unread["result"]["structuredContent"]["data"][0]["kind"],
+        "pending"
+    );
+    let claim = bot.exchange(tool(5, "claim", json!({"id":assignment["id"]})));
+    let fence = &claim["result"]["structuredContent"]["data"]["assignment"]["fence"];
+    data(
+        rpc(
+            "post_comment",
+            json!({"topic":topic,"task":task,"body":"private comment","mentions":[agent["id"]]}),
+        )
+        .await,
+    )
+    .await;
+    let comment = get(&mut notifications).await;
+    assert_ne!(comment.0, pending.0);
+    assert!(!comment.1.to_string().contains("private comment"));
+    let heartbeat = bot.exchange(tool(
+        6,
+        "heartbeat",
+        json!({"id":assignment["id"],"fence":fence}),
+    ));
+    assert_eq!(
+        heartbeat["result"]["structuredContent"]["notifications"]["hasUnread"],
+        true
+    );
+    let retest = result(
+        command()
+            .args(["notify", "test", "--binding", id])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(retest["notificationStatus"], "verifying");
+    let challenge = get(&mut notifications).await;
+    assert!(challenge.1["text"].as_str().unwrap().contains("notifyCode"));
+    assert_ne!(challenge.0, first.0);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1000), notifications.recv())
+            .await
+            .is_err()
+    );
+    data(rpc("revoke_agent_session", json!({"agent":agent["id"]})).await).await;
+    let _ = bot.exchange(tool(7, "profile", json!({})));
+    assert!(!config.join("notify").join(format!("{id}.target")).exists());
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let lock = std::fs::File::open(config.join("notify/daemon.lock")).unwrap();
+        while lock.try_lock().is_err() {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 async fn mcp(

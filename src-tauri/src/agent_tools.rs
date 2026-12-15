@@ -202,6 +202,12 @@ impl Action {
             .map(|Field(name, kind, _)| ((*name).into(), kind.schema()))
             .collect();
         properties.insert("textOnly".into(), json!({"type":"boolean"}));
+        if self.name == "profile" {
+            properties.insert(
+                "notifyCode".into(),
+                json!({"type":"string","format":"uuid"}),
+            );
+        }
         if self.name == "assignment" {
             for option in ["includeEvents", "includeTasks"] {
                 properties.insert(option.into(), json!({"type":"boolean"}));
@@ -218,6 +224,9 @@ impl Action {
         Tool::new(
             self.tool_name(),
             match self.name {
+                "profile" => {
+                    "核对当前 Agent 身份。仅在收到本 Bot 的主动通知测试时传 notifyCode 回传验证码"
+                }
                 "claim" => "接取并返回执行详情与 assignment.fence，无需再查 assignment",
                 "assignment" => "查看委托，includeEvents 附流水，includeTasks 附子任务编号",
                 "inbox" => "按 id 补拉事件索引，有 commentId 时按 assignmentId 查委托详情",

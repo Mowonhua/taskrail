@@ -51,6 +51,31 @@ pub(super) fn config_error(message: &str) -> ToolError {
 }
 
 impl RpcClient {
+    pub(super) async fn events(&self) -> Result<reqwest::Response, ToolError> {
+        let url = self
+            .endpoint
+            .endpoint
+            .join("/api/v1/agent/events")
+            .expect("已校验服务地址");
+        self.endpoint
+            .http
+            .get(url)
+            .bearer_auth(self.token.as_ref())
+            .header("Accept", "text/event-stream")
+            .timeout(Duration::from_secs(900))
+            .send()
+            .await
+            .ok()
+            .filter(|r| {
+                r.status() == StatusCode::OK
+                    && r.headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.split(';').next() == Some("text/event-stream"))
+            })
+            .ok_or_else(|| ToolError::new("STREAM_UNAVAILABLE", "实时通知暂时不可用。"))
+    }
+
     pub(super) fn new(
         url: &Url,
         certificate: Option<&str>,
