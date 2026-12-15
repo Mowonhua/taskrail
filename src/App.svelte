@@ -3142,7 +3142,7 @@
 
 {#if dialog}
   <div class="modal-backdrop" role="presentation">
-    <div class="modal" class:settings-modal={settingsDialog || dialog === 'share'} class:preferences-modal={settingsDialog} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby={dialog === 'share' ? 'tr-share-heading' : 'dialog-title'} tabindex="-1"
+    <div class="modal" class:inbox-modal={dialog === 'inbox'} class:settings-modal={settingsDialog || dialog === 'share'} class:preferences-modal={settingsDialog} class:wide={dialog === 'conflict' || dialog === 'recovery'} role="dialog" aria-modal="true" aria-labelledby={dialog === 'share' ? 'tr-share-heading' : 'dialog-title'} tabindex="-1"
       use:modalFocus use:dismissOnOutsidePress={dismissDialog}>
       <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || topicActionBusy || importBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'import'}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Toast from '../Toast.svelte';
+  import ProjectIcon from '../ProjectIcon.svelte';
   import { untrack } from 'svelte';
   import { errorMessage } from '../errors';
   import MentionText from './MentionText.svelte';
@@ -18,6 +19,7 @@
   let pages = $state(1);
   let more = $state(false);
   let retry = $state(0);
+  const markRead = $derived($t('标为已读', 'Mark as read'));
   const labels = $derived({
     mention: $t('提及了你', 'mentioned you'), reply: $t('回复了你', 'replied to you'),
     delivery: $t('已交付，待验收', 'delivered for review'), timeout: $t('委托已超时', 'Assignment timed out'),
@@ -86,40 +88,104 @@
   }
 </script>
 
-<div class="assignment-panel">
+<div class="assignment-panel inbox">
   {#if error}
     <Toast message={error} />
-    <button type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
+    <button class="text-button" type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
   {/if}
   {#if loaded && !entries.length}
     <div class="assignment-empty">{$t('暂无通知', 'No notifications')}</div>
   {/if}
   {#each entries as item (item.id)}
     {@const comment = item.comments.find(entry => entry.id === item.commentId)}
+    {@const taskLabel = label?.(item.topic, item.task) || item.task}
     <div class="notification" class:read={read.has(item.id)}>
       <button type="button" class="assignment-link" disabled={busy} onclick={() => handle(item, true)}>
-        {#if comment}<Avatar profile={comment.author} small />{/if}
+        {#if comment}
+          <Avatar profile={comment.author} />
+        {:else}
+          <span class="system-icon"><ProjectIcon icon="lucide:bell" /></span>
+        {/if}
         <span class="assignment-text">
-          <span>{comment?.author.name ?? ''} {labels[item.kind]}</span>
-          {#if comment}<span class="assignment-title"><MentionText body={comment.body} spans={comment.mentionSpans} /></span>{/if}
-          <span class="assignment-meta">
-            <span class="assignment-title">{label?.(item.topic, item.task) || item.task}</span>
-            <time datetime={new Date(item.createdAt).toISOString()}>{$timestamp.format(item.createdAt)}</time>
+          <span class="headline">
+            {#if comment}<strong class="assignment-title" title={comment.author.name}>{comment.author.name}</strong>{/if}
+            <span>{labels[item.kind]}</span>
           </span>
+          <time datetime={new Date(item.createdAt).toISOString()}>{$timestamp.format(item.createdAt)}</time>
+          {#if comment}
+            <span class="assignment-title preview"><MentionText body={comment.body} spans={comment.mentionSpans} /></span>
+          {/if}
+          <span class="assignment-title source" title={taskLabel}>{taskLabel}</span>
         </span>
       </button>
       {#if !read.has(item.id)}
-        <button type="button" class="ack" disabled={busy} onclick={() => handle(item, false)}>
-          {$t('标为已读', 'Mark as read')}
+        <button type="button" class="ack icon-button" title={markRead} aria-label={markRead}
+          disabled={busy} onclick={() => handle(item, false)}>
+          <ProjectIcon icon="lucide:check" />
         </button>
       {/if}
     </div>
   {/each}
-  {#if more}<button type="button" disabled={busy} onclick={() => pages++}>{$t('加载更多', 'Load more')}</button>{/if}
+  {#if more}<button class="text-button" type="button" disabled={busy} onclick={() => pages++}>{$t('加载更多', 'Load more')}</button>{/if}
 </div>
 
 <style>
-  .notification { display: flex; align-items: center; gap: 4px; }
+  .inbox {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 6px 10px;
+    container-type: inline-size;
+  }
+  .inbox .assignment-empty { margin: 36px 0; text-align: center; }
+  .notification {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 40px;
+    align-items: center;
+    border-radius: var(--nav-radius, 5px);
+  }
+  .notification:is(:hover, :focus-within) { background: var(--hover); }
+  .notification .assignment-link { padding: 14px 4px 14px 12px; gap: 12px; }
+  .notification button:focus-visible { outline-offset: -2px; }
+  .system-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+  }
+  .notification .assignment-text {
+    flex: 1;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+    line-height: 20px;
+  }
+  .headline { display: flex; gap: 5px; font-size: 14px; }
+  .headline strong { font-weight: 600; }
+  .headline strong + span { flex: none; max-width: 75%; }
+  time, .source { color: var(--muted); font-size: 12px; }
+  .preview, .source { grid-column: 1 / -1; }
   .read { color: var(--muted); }
-  .ack { color: var(--muted); padding: 6px; font-size: 12px; border-radius: var(--control-radius, 5px); }
+  .read strong { font-weight: 400; }
+  .ack { justify-self: center; border-radius: var(--control-radius, 5px); }
+  .ack :global(.project-icon) { color: var(--accent); }
+  .ack:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-soft); }
+  @media (hover: hover) and (pointer: fine) {
+    .notification:not(:hover, :focus-within) .ack :global(.project-icon) { display: none; }
+    .notification:not(:hover, :focus-within) .ack::before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+  }
+  @container (max-width: 410px) {
+    .notification { grid-template-columns: minmax(0, 1fr) 44px; }
+    .notification .assignment-link { padding-inline: 6px 0; gap: 8px; }
+    .notification .assignment-text { grid-template-columns: minmax(0, 1fr); }
+    time { order: 1; }
+    .ack { width: 44px; height: 44px; }
+  }
 </style>

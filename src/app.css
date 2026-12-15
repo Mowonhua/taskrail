@@ -278,6 +278,26 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 /* 轨道在上下圆角内侧留白，滑块只在直边范围移动；3px 为滑块透明描边。 */
 .modal::-webkit-scrollbar-track{margin-top:max(0px,calc(var(--floating-radius-top-right,var(--floating-radius,9px)) - 3px));margin-bottom:max(0px,calc(var(--floating-radius-bottom-right,var(--floating-radius,9px)) - 3px))}
 .modal.wide{width:min(850px,100%)}
+.modal.inbox-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(540px, 100%);
+  max-height: min(680px, 90dvh);
+  padding: 0;
+  overflow: hidden;
+}
+.modal.inbox-modal h2 {
+  margin: 0;
+  padding: 14px 60px 14px 22px;
+  font-size: 18px;
+  line-height: 28px;
+  border-bottom: 1px solid var(--divider-color, var(--line));
+}
+.modal.inbox-modal > select {
+  flex: none;
+  width: auto;
+  margin: 12px 22px 4px;
+}
 .modal-close{position:absolute;right:14px;top:12px;padding:0}
 .modal>p{font-size:13px}
 .modal h2{margin-right:20px;margin-bottom:14px}
@@ -718,8 +738,10 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .mobile-app .search-panel :is(.check-label, .icon-button, input:not([type=checkbox])),
 .mobile-platform .dropdown button, .mobile-platform .modal-actions button { min-height: 44px; }
 .mobile-platform .modal-backdrop:not(:has(.preferences-modal)) { padding: 12px; }
-.mobile-platform .modal:not(.preferences-modal, .sync-panel) { padding: 24px 20px; max-height: calc(var(--mobile-height, 100dvh) - 24px); }
-.mobile-platform .modal:not(.preferences-modal) h2 { margin-right: 32px; font-size: 18px; }
+.mobile-platform .modal:not(.preferences-modal, .sync-panel, .inbox-modal) { padding: 24px 20px; max-height: calc(var(--mobile-height, 100dvh) - 24px); }
+.mobile-platform .modal:not(.preferences-modal, .inbox-modal) h2 { margin-right: 32px; font-size: 18px; }
+.mobile-platform .inbox-modal { max-height: calc(var(--mobile-height, 100dvh) - 24px); }
+.mobile-platform .inbox-modal .modal-close { top: 6px; right: 8px; }
 .mobile-platform .modal-close { min-width: 44px; min-height: 44px; }
 @media (max-width: 360px) {
   .settings-nav button { font-size: 11px; }
