@@ -17,9 +17,11 @@
   let loaded = $state(false);
   let busy = $state(false);
   let pages = $state(1);
+  let latestId = $state<number>();
   let more = $state(false);
   let retry = $state(0);
   const markRead = $derived($t('标为已读', 'Mark as read'));
+  const markAllRead = $derived($t('全部已读', 'Mark all as read'));
   const labels = $derived({
     mention: $t('提及了你', 'mentioned you'), reply: $t('回复了你', 'replied to you'),
     delivery: $t('已交付，待验收', 'delivered for review'), timeout: $t('委托已超时', 'Assignment timed out'),
@@ -35,46 +37,69 @@
     let cancelled = false;
     async function load() {
       const result: InboxEntry[] = [];
+      const limit = 50;
       try {
-        const limit = 50;
         for (let i = 0; i < count; i++) {
           const page = await rpc<InboxEntry[]>('inbox', { after: result.at(-1)?.id ?? 0, limit });
           if (cancelled) return;
           result.push(...page);
-          more = page.length === limit;
-          if (!more) break;
+          if (page.length < limit) break;
         }
-        entries = result;
-        loaded = true;
-        error = '';
       } catch (cause) {
         if (cancelled) return;
         loaded = false;
         more = false;
+        latestId = undefined;
         entries = [];
         error = errorMessage(cause);
+        return;
+      }
+      entries = result;
+      loaded = true;
+      error = '';
+      const lastId = result.at(-1)?.id;
+      more = result.length === count * limit;
+      latestId = more ? undefined : lastId;
+      if (!more) return;
+
+      // 满页时只取末尾一条。查不到确认边界时仍可翻页和逐条处理。
+      try {
+        const [latest] = await rpc<InboxEntry[]>('inbox', { after: lastId, limit: 1, newestFirst: true });
+        if (cancelled) return;
+        latestId = latest?.id ?? lastId;
+        more = !!latest;
+      } catch (cause) {
+        if (!cancelled) error = errorMessage(cause);
       }
     }
     void load();
     return () => { cancelled = true; };
   });
 
-  async function handle(item: InboxEntry, jump: boolean) {
+  async function markAsRead(target: InboxEntry | 'all', jump = false) {
     if (busy) return;
     const account = session;
-    const { topic, task, assignmentId, commentId } = item;
     busy = true;
     error = '';
     try {
-      if (jump && !await navigate({ topic, task, assignmentId, commentId })) {
-        error = $t('无法定位原待办。', 'Could not locate the to-do.');
-        return;
+      if (target !== 'all' && jump) {
+        const { topic, task, assignmentId, commentId } = target;
+        if (!await navigate({ topic, task, assignmentId, commentId })) {
+          error = $t('无法定位原待办。', 'Could not locate the to-do.');
+          return;
+        }
       }
-      const next = new Set(pendingReads.get(account)).add(item.id);
-      const through = acknowledgedThrough(entries, next);
+      const next = new Set(pendingReads.get(account));
+      if (target !== 'all') next.add(target.id);
+      const through = target === 'all' ? latestId : acknowledgedThrough(entries, next);
       if (through !== undefined) {
         await account.rpc('ack', { through });
         entries = entries.filter(entry => entry.id > through);
+        if (latestId === through) latestId = undefined;
+        if (target === 'all') {
+          pages = 1;
+          more = false;
+        }
         for (const id of next) if (id <= through) next.delete(id);
         retry++;
       }
@@ -88,10 +113,19 @@
   }
 </script>
 
+{#if latestId !== undefined && (more || entries.some(item => !read.has(item.id)))}
+  <button type="button" class="ack-all" aria-label={markAllRead} title={markAllRead}
+    disabled={busy} onclick={() => markAsRead('all')}>
+    <ProjectIcon icon="lucide:check-check" />
+    <span>{markAllRead}</span>
+  </button>
+{/if}
 <div class="assignment-panel inbox">
   {#if error}
     <Toast message={error} />
-    <button class="text-button" type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
+    {#if !loaded || latestId === undefined}
+      <button class="text-button" type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
+    {/if}
   {/if}
   {#if loaded && !entries.length}
     <div class="assignment-empty">{$t('暂无通知', 'No notifications')}</div>
@@ -100,7 +134,7 @@
     {@const comment = item.comments.find(entry => entry.id === item.commentId)}
     {@const taskLabel = label?.(item.topic, item.task) || item.task}
     <div class="notification" class:read={read.has(item.id)}>
-      <button type="button" class="assignment-link" disabled={busy} onclick={() => handle(item, true)}>
+      <button type="button" class="assignment-link" disabled={busy} onclick={() => markAsRead(item, true)}>
         {#if comment}
           <Avatar profile={comment.author} />
         {:else}
@@ -120,7 +154,7 @@
       </button>
       {#if !read.has(item.id)}
         <button type="button" class="ack icon-button" title={markRead} aria-label={markRead}
-          disabled={busy} onclick={() => handle(item, false)}>
+          disabled={busy} onclick={() => markAsRead(item)}>
           <ProjectIcon icon="lucide:check" />
         </button>
       {/if}
@@ -130,6 +164,25 @@
 </div>
 
 <style>
+  .ack-all {
+    position: absolute;
+    top: 12px;
+    right: 54px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 8px;
+    height: 32px;
+    font-size: 12px;
+    color: var(--accent);
+    border-radius: var(--control-radius, 5px);
+  }
+  .ack-all :global(.project-icon) { color: inherit; }
+  :global(.mobile-platform) .ack-all { top: 6px; height: 44px; }
+  @media (max-width: 400px) {
+    .ack-all:lang(en) { min-width: 44px; justify-content: center; }
+    .ack-all:lang(en) span { display: none; }
+  }
   .inbox {
     overflow-y: auto;
     overscroll-behavior: contain;

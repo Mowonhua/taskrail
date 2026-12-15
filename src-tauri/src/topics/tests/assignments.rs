@@ -388,6 +388,10 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     assert_eq!(next.as_array().unwrap().len(), 1);
     assert_eq!(next[0]["kind"], "mention");
     assert_eq!(next[0]["comments"].as_array().unwrap().len(), 7);
+    assert_eq!(
+        call(&repo, token, "inbox", json!({"newestFirst":true,"limit":1})),
+        next
+    );
     assert!(rpc(
         &repo,
         token,

@@ -487,14 +487,20 @@ impl Work<'_> {
         Ok(())
     }
 
-    pub fn inbox(&self, after: Option<i64>, limit: Option<usize>) -> Result<Value> {
+    pub fn inbox(
+        &self,
+        after: Option<i64>,
+        limit: Option<usize>,
+        newest_first: bool,
+    ) -> Result<Value> {
         if self.kind == AccountKind::User {
             self.reminders()?;
         }
-        let mut stmt = self.tx.prepare(
+        let order = if newest_first { "DESC" } else { "ASC" };
+        let mut stmt = self.tx.prepare(&format!(
             "SELECT id,topic_id,task,assignment_id,kind,created_at,comment_id,root_id,through_seq
-             FROM topic_inbox WHERE recipient=?1 AND acknowledged=0 AND id>?2 ORDER BY id",
-        )?;
+             FROM topic_inbox WHERE recipient=?1 AND acknowledged=0 AND id>?2 ORDER BY id {order}"
+        ))?;
         let mut rows = stmt.query(params![self.actor, after.unwrap_or_default()])?;
         let mut result = Vec::new();
         let limit = limit.unwrap_or(50).clamp(1, 200);

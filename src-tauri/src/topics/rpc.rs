@@ -223,6 +223,8 @@ pub(super) enum Rpc {
     Inbox {
         after: Option<i64>,
         limit: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        newest_first: Option<bool>,
     },
     Ack {
         through: i64,
@@ -437,7 +439,11 @@ impl Rpc {
                             fence,
                             liked,
                         } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Like(liked)),
-                        Self::Inbox { after, limit } => work.inbox(after, limit),
+                        Self::Inbox {
+                            after,
+                            limit,
+                            newest_first,
+                        } => work.inbox(after, limit, newest_first.unwrap_or(false)),
                         Self::Ack { through } => work.ack(through),
                         _ => Err(TopicError::invalid("不支持的委托操作。")),
                     }

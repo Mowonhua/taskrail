@@ -2495,7 +2495,7 @@ describe('主界面任务讨论与委托', () => {
   const actions: { action: string; params: Record<string, unknown> }[] = [];
   const comments: Record<string, unknown>[] = [];
   let assignment: Record<string, unknown> | null;
-  let notice: Record<string, unknown> | null;
+  let notices: (Record<string, unknown> & { id: number })[];
   let available: boolean;
 
   beforeEach(() => {
@@ -2503,7 +2503,7 @@ describe('主界面任务讨论与委托', () => {
     actions.length = 0;
     comments.length = 0;
     assignment = null;
-    notice = null;
+    notices = [];
     available = true;
     desktopBoundary.invoke.mockImplementation(async (command, payload) => {
       const args = payload as Record<string, unknown>;
@@ -2545,8 +2545,15 @@ describe('主界面任务讨论与委托', () => {
         assignment = null;
         return { id: params.id, state: 'completed' };
       }
-      if (action === 'inbox') return notice ? [notice] : [];
-      if (action === 'ack') { notice = null; return null; }
+      if (action === 'inbox') {
+        const pending = notices.filter(item => item.id > Number(params.after ?? 0));
+        if (params.newestFirst) pending.reverse();
+        return pending.slice(0, Number(params.limit ?? 50));
+      }
+      if (action === 'ack') {
+        notices = notices.filter(item => item.id > Number(params.through));
+        return null;
+      }
       return dispatchNativeInvoke(String(command), args);
     });
   });
@@ -2717,12 +2724,32 @@ describe('主界面任务讨论与委托', () => {
     expect((await topicStore.read(firstTopic.id)).anchors[0].id).toBe(task);
   });
 
+  it('全部已读跨页确认并保留刷新后到达的通知', async () => {
+    await start(['- [ ] 待办']);
+    const event = { kind: 'timeout', topic: firstTopic.id, task: 'task', createdAt: Date.now(), comments: [] };
+    notices = Array.from({ length: 53 }, (_, index) => ({ ...event, id: 2 * (index + 1) }));
+    button('通知').click();
+    await vi.waitFor(() => expect(document.querySelectorAll('.notification')).toHaveLength(50));
+    document.querySelectorAll<HTMLButtonElement>('.notification .ack')[1].click();
+    await tick();
+    expect(actions.some(item => item.action === 'ack')).toBe(false);
+    notices.push({ ...event, id: 109 });
+    button('全部已读').click();
+    await vi.waitFor(() => expect(document.querySelectorAll('.notification')).toHaveLength(1));
+    expect(actions.filter(item => item.action === 'ack')).toEqual([{ action: 'ack', params: { through: 106 } }]);
+    expect(notices.map(item => item.id)).toEqual([109]);
+    button('全部已读').click();
+    await vi.waitFor(() => expect(document.querySelector('.assignment-empty')?.textContent).toBe('暂无通知'));
+    expect(document.querySelector('.ack-all')).toBeNull();
+    expect(document.querySelector('.notification-button.unread')).toBeNull();
+  });
+
   it('从通知切换到另一主题的同名待办，原位展开评论并确认已读', async () => {
     await start(['- [ ] 同名', '- [ ] 同名']);
     const task = (await topicStore.read(secondTopic.id)).anchors[0].id;
     const comment = { id: 'c1', rootId: 'c1', task, topic: secondTopic.id, author: profile, body: '通知内容', createdAt: Date.now(), likes: 0, mentions: [] };
     comments.push(comment);
-    notice = { id: 7, kind: 'mention', topic: secondTopic.id, task, createdAt: Date.now(), comments: [comment], commentId: 'c1' };
+    notices.push({ id: 7, kind: 'mention', topic: secondTopic.id, task, createdAt: Date.now(), comments: [comment], commentId: 'c1' });
     button('通知').click();
     await vi.waitFor(() => expect(document.querySelector('.notification .assignment-link')).not.toBeNull());
     document.querySelector<HTMLButtonElement>('.notification .assignment-link')!.click();
