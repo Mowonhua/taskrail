@@ -113,7 +113,10 @@ fn rpc(
         "heartbeat" | "deliver" | "resume" | "confirm_stop" => json!({
             "id":params["id"],"state":"running","fence":7,"updatedAt":42,"agent":profile
         }),
-        "post_comment" if params["fence"] != 7 || params["assignmentId"] != "assignment-1" => {
+        "post_comment"
+            if params.get("assignmentId").is_some()
+                && (params["fence"] != 7 || params["assignmentId"] != "assignment-1") =>
+        {
             return Err(invalid("STALE_LEASE"))
         }
         "accept" if profile.name != "Reviewer" => return Err(invalid("TOPIC_FORBIDDEN")),
@@ -441,9 +444,22 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
         .await,
     )
     .await;
+    let history = data(
+        service_rpc(
+            &client,
+            url,
+            Some(owner_token),
+            "post_comment",
+            json!({
+                "topic":topic,"task":task,"body":"接取前的普通评论"
+            }),
+        )
+        .await,
+    )
+    .await;
     let assignment = data(service_rpc(&client, url, Some(owner_token), "delegate", json!({
         "topic":topic,"task":task,"agent":executor["profile"]["id"],"reviewer":reviewer["profile"]["id"],
-        "expectedRevision":topic_doc["revision"],"includeHistory":false
+        "expectedRevision":topic_doc["revision"],"includeHistory":true
     })).await).await;
     let id = &assignment["id"];
 
@@ -463,7 +479,6 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let claim = host.exchange(tool(10, "claim", json!({"id":id})));
     let claimed = &claim["result"]["structuredContent"]["data"];
-    assert_eq!(claimed.as_object().unwrap().len(), 2);
     assert_eq!(claimed["assignment"]["task"], task);
     assert_eq!(claimed["assignment"]["topic"], topic);
     assert_eq!(claimed["assignment"]["fence"], 1);
@@ -471,6 +486,8 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     for key in ["agent", "includeHistory", "autoComplete", "timedOut"] {
         assert!(claimed["assignment"].get(key).is_none());
     }
+    assert_eq!(claimed["discussion"]["total"], 1);
+    assert_eq!(claimed["comments"][0]["id"], history["id"]);
     let list = host.exchange(tool(11, "assignments", json!({})));
     let entry = &list["result"]["structuredContent"]["data"][0];
     assert_eq!(&entry["id"], id);
@@ -505,12 +522,17 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     )
     .await;
     let notice = result(cli("inbox", json!({"after":inbox[0]["id"]})));
-    assert_eq!(notice[0]["comments"][0]["id"], comment["id"]);
+    assert_eq!(notice[0]["commentId"], comment["id"]);
+    assert!(notice[0].get("comments").is_none());
 
     let index = host.exchange(tool(12, "inbox", json!({})));
     let event = &index["result"]["structuredContent"]["data"][0];
     assert_eq!(event["commentId"], comment["id"]);
-    assert_eq!(event.as_object().unwrap().len(), 5);
+    assert_eq!(event["rootId"], comment["id"]);
+    assert_eq!(event["topic"], topic);
+    assert_eq!(event["task"], task);
+    assert_eq!(&event["assignmentId"], id);
+    assert!(event.get("comments").is_none());
     let detail = host.exchange(tool(
         13,
         "assignment",
@@ -523,9 +545,18 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     assert_eq!(payload["notifications"]["hasUnread"], true);
     assert_eq!(view["tasks"][0], task);
     assert_eq!(view["events"][1]["state"], "running");
-    assert_eq!(view["comments"][0]["id"], event["commentId"]);
-    assert_eq!(view["comments"][0]["author"].as_object().unwrap().len(), 2);
-    for key in ["avatar", "likes", "liked", "null"] {
+    assert_eq!(view["discussion"]["total"], 2);
+    assert!(view.get("comments").is_none());
+    assert!(result(cli("assignment", json!({"id":id})))["comments"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+    let page = host.exchange(tool(14, "comments", json!({"topic":topic,"task":task})));
+    let page = &page["result"]["structuredContent"]["data"];
+    assert_eq!(page["items"][0]["id"], history["id"]);
+    assert_eq!(page["items"][1]["id"], event["commentId"]);
+    assert_eq!(page["items"][1]["author"].as_object().unwrap().len(), 2);
+    assert_eq!(page["hasMore"], false);
+    for key in ["avatar", "likes", "liked"] {
         assert!(!payload.to_string().contains(key));
     }
     let mut like = json!({"id":comment["id"],"liked":true,"assignmentId":id,"fence":fence});
@@ -544,10 +575,16 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
         "INVALID_ARGUMENT"
     );
     let params = json!({"topic":topic,"task":task,"body":"补充说明","replyTo":comment["id"],"mentions":[owner["profile"]["id"]]});
-    let missing = host.exchange(tool(2, "post_comment", params.clone()));
+    let mut partial = params.clone();
+    partial["fence"] = fence.clone();
+    let missing = host.exchange(tool(2, "post_comment", partial));
     assert_eq!(
         missing["result"]["structuredContent"]["error"]["code"],
         "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        host.exchange(tool(18, "post_comment", params.clone()))["result"]["isError"],
+        true
     );
     let mut params = params;
     params["assignmentId"] = json!(uuid::Uuid::new_v4().to_string());
@@ -572,6 +609,14 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     assert_ne!(&resumed["fence"], fence);
     assert_error(
         cli("heartbeat", json!({"id":id,"fence":fence})),
+        "STALE_LEASE",
+        executor_token,
+    );
+    assert_error(
+        cli(
+            "like_comment",
+            json!({"id":comment["id"],"liked":true,"assignmentId":id,"fence":fence}),
+        ),
         "STALE_LEASE",
         executor_token,
     );
@@ -618,6 +663,222 @@ async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
         accepted["result"]["structuredContent"]["data"]["state"],
         "completed"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn invited_agent_reads_discussion_and_recovers_expired_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, url, client, owner) = launch_service(dir.path()).await;
+    let owner_token = owner["session"]["token"].as_str();
+    let owner_rpc = |action: &'static str, params: Value| {
+        service_rpc(&client, &url, owner_token, action, params)
+    };
+    let signed_in = data(owner_rpc("create_agent", json!({"name":"Consultant"})).await).await;
+    let agent = &signed_in["profile"]["id"];
+    let token = signed_in["session"]["token"].as_str().unwrap();
+    let topic = uuid::Uuid::new_v4().to_string();
+    let task = uuid::Uuid::new_v4().to_string();
+    let child = uuid::Uuid::new_v4().to_string();
+    let scope = json!({"topic":topic,"task":task});
+    data(
+        owner_rpc(
+            "create_topic",
+            json!({"input":{
+                "id":topic,"name":"Discussion","text":"- [ ] P\n  - [ ] A\n\nPrivate note",
+                "anchors":[
+                    {"id":task,"from":0,"marker":2,"to":17},
+                    {"id":child,"from":10,"marker":12,"to":17,"parentId":task}
+                ]
+            }}),
+        )
+        .await,
+    )
+    .await;
+    let cli = |action: &str, params: Value| {
+        let mut command = env_cli(&url, token);
+        command.args([action, "--json"]);
+        cli_input(command, &params.to_string())
+    };
+    let http = |id, action: &str, args| mcp(&client, &url, Some(token), tool(id, action, args));
+    assert_error(cli("task", scope.clone()), "TOPIC_FORBIDDEN", token);
+    let root = data(
+        owner_rpc(
+            "post_comment",
+            json!({"topic":topic,"task":task,"body":"讨论背景"}),
+        )
+        .await,
+    )
+    .await;
+    let mention = data(
+        owner_rpc("post_comment", json!({
+            "topic":topic,"task":task,"body":"请看看方案","replyTo":root["id"],"mentions":[agent]
+        })).await,
+    )
+    .await;
+
+    let index = result(cli("inbox", json!({})));
+    let event = &index[0];
+    assert_eq!(event["kind"], "mention");
+    assert_eq!(event["topic"], topic);
+    assert_eq!(event["task"], task);
+    assert_eq!(event["commentId"], mention["id"]);
+    assert_eq!(event["rootId"], root["id"]);
+    assert_eq!(event.get("assignmentId"), Some(&Value::Null));
+    assert!(event.get("comments").is_none());
+
+    let initialized: Value = mcp(&client, &url, Some(token), initialize())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(initialized["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("主动查看"));
+    let http_task: Value = http(2, "task", scope.clone()).await.json().await.unwrap();
+    let detail = &http_task["result"]["structuredContent"]["data"];
+    assert_eq!(detail["text"], "- [ ] P\n  - [ ] A");
+    assert_eq!(detail["tasks"], json!([task, child]));
+    assert_eq!(detail["discussion"]["total"], 2);
+    assert!(detail["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|person| person["id"] == *agent));
+    assert_eq!(result(cli("task", scope.clone()))["tasks"], detail["tasks"]);
+
+    let mut host = StdioMcp::spawn(env_cli(&url, token));
+    host.exchange(initialize());
+    host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let stdio_index = host.exchange(tool(2, "inbox", json!({})));
+    assert_eq!(
+        stdio_index["result"]["structuredContent"]["data"][0],
+        *event
+    );
+    let mut thread = json!({
+        "topic":topic,"task":task,"mode":"thread","rootId":event["rootId"],
+        "commentId":event["commentId"],"limit":1
+    });
+    let first = host.exchange(tool(3, "comments", thread.clone()));
+    let page = &first["result"]["structuredContent"]["data"];
+    assert_eq!(page["items"][0]["id"], root["id"]);
+    assert_eq!(page["hasMore"], true);
+    thread["cursor"] = page["nextCursor"].clone();
+    let second: Value = http(3, "comments", thread).await.json().await.unwrap();
+    let page = &second["result"]["structuredContent"]["data"];
+    assert_eq!(page["items"][0]["id"], mention["id"]);
+    assert_eq!(page["hasMore"], false);
+    result(cli("ack", json!({"through":event["id"]})));
+
+    assert_eq!(
+        result(cli(
+            "like_comment",
+            json!({"id":mention["id"],"liked":true})
+        ))["liked"],
+        true
+    );
+    let posted: Value = http(
+        4,
+        "post_comment",
+        json!({
+            "topic":topic,"task":task,"body":"我来看看","replyTo":mention["id"]
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let posted = &posted["result"]["structuredContent"]["data"];
+    assert_eq!(posted["replyTo"], mention["id"]);
+    result(cli(
+        "comments",
+        json!({"topic":topic,"task":task,"mode":"overview"}),
+    ));
+    let plain = data(
+        owner_rpc(
+            "post_comment",
+            json!({"topic":topic,"task":task,"body":"普通评论"}),
+        )
+        .await,
+    )
+    .await;
+    let reply = data(
+        owner_rpc(
+            "post_comment",
+            json!({
+                "topic":topic,"task":task,"body":"直接给 Agent 的回复","replyTo":posted["id"]
+            }),
+        )
+        .await,
+    )
+    .await;
+    let inbox = result(cli("inbox", json!({})));
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["kind"], "reply");
+    assert_eq!(inbox[0]["commentId"], reply["id"]);
+    assert!(inbox[0]["rootId"].is_null());
+    let single = result(cli(
+        "comments",
+        json!({
+            "topic":topic,"task":task,"mode":"single","commentId":inbox[0]["commentId"]
+        }),
+    ));
+    assert_eq!(single["items"].as_array().unwrap().len(), 1);
+    assert_eq!(single["items"][0]["id"], reply["id"]);
+
+    let changes = json!({"topic":topic,"task":task,"mode":"changes"});
+    let delta = result(cli("comments", changes.clone()));
+    assert_eq!(delta["items"].as_array().unwrap().len(), 1);
+    assert_eq!(delta["items"][0]["id"], plain["id"]);
+    data(owner_rpc("edit_comment", json!({"id":root["id"],"body":"背景有更新"})).await).await;
+    data(owner_rpc("delete_comment", json!({"id":plain["id"]})).await).await;
+    let delta = host.exchange(tool(4, "comments", changes.clone()));
+    let items = delta["result"]["structuredContent"]["data"]["items"]
+        .as_array()
+        .unwrap();
+    assert!(items
+        .iter()
+        .any(|item| item["id"] == root["id"] && item["body"] == "背景有更新"));
+    assert!(items
+        .iter()
+        .any(|item| item["id"] == plain["id"] && item["change"] == "deleted"));
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("test.sqlite")).unwrap();
+        assert_eq!(
+            conn.execute(
+                "UPDATE discussion_sync SET synced_at = 1 WHERE agent = ?1 AND task = ?2",
+                rusqlite::params![agent.as_str().unwrap(), task],
+            )
+            .unwrap(),
+            1
+        );
+    }
+    let expired: Value = http(5, "comments", changes.clone())
+        .await
+        .json()
+        .await
+        .unwrap();
+    let expired = &expired["result"]["structuredContent"]["data"];
+    assert_eq!(expired["items"], json!([]));
+    assert_eq!(expired["hasMore"], false);
+    assert_eq!(expired["syncRequired"], true);
+    assert_eq!(expired["discussion"]["syncRequired"], true);
+    result(cli(
+        "comments",
+        json!({"topic":topic,"task":task,"mode":"overview"}),
+    ));
+    assert_eq!(result(cli("comments", changes))["items"], json!([]));
+
+    data(
+        owner_rpc(
+            "remove_discussion_agent",
+            json!({"topic":topic,"task":task,"agent":agent}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(result(cli("inbox", json!({}))), json!([]));
+    assert_error(cli("task", scope), "TOPIC_FORBIDDEN", token);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -713,7 +974,7 @@ async fn stdio_pairing_is_private_to_each_binding() {
                 .as_array()
                 .unwrap()
                 .len(),
-            15
+            16
         );
         assert_ne!(std::fs::read(&file).unwrap(), bytes);
         agents.push((agent, id.to_owned(), file, restarted));
@@ -910,7 +1171,41 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
         "pending"
     );
     let claim = bot.exchange(tool(5, "claim", json!({"id":assignment["id"]})));
-    let fence = &claim["result"]["structuredContent"]["data"]["assignment"]["fence"];
+    let detail = &claim["result"]["structuredContent"]["data"];
+    let fence = &detail["assignment"]["fence"];
+    assert!(detail.get("comments").is_none());
+    assert_eq!(detail["discussion"]["total"], 0);
+    assert_eq!(
+        detail["discussion"].get("lastActivityAt"),
+        Some(&Value::Null)
+    );
+    let ack = bot.exchange(tool(
+        8,
+        "ack",
+        json!({"through":unread["result"]["structuredContent"]["data"][0]["id"]}),
+    ));
+    assert_ne!(ack["result"]["isError"], true);
+    data(
+        rpc(
+            "post_comment",
+            json!({"topic":topic,"task":task,"body":"ordinary comment"}),
+        )
+        .await,
+    )
+    .await;
+    let heartbeat = bot.exchange(tool(
+        9,
+        "heartbeat",
+        json!({"id":assignment["id"],"fence":fence}),
+    ));
+    assert!(heartbeat["result"]["structuredContent"]
+        .get("notifications")
+        .is_none());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(750), notifications.recv())
+            .await
+            .is_err()
+    );
     data(
         rpc(
             "post_comment",
@@ -1045,10 +1340,7 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
         like["inputSchema"]["properties"]["liked"]["type"],
         "boolean"
     );
-    assert_eq!(
-        like["inputSchema"]["required"],
-        json!(["id", "liked", "assignmentId", "fence"])
-    );
+    assert_eq!(like["inputSchema"]["required"], json!(["id", "liked"]));
     let post = tools
         .iter()
         .find(|tool| tool["name"] == "taskrail_post_comment")
@@ -1056,8 +1348,25 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
     assert_eq!(post["inputSchema"]["additionalProperties"], false);
     assert_eq!(
         post["inputSchema"]["required"],
-        json!(["topic", "task", "body", "assignmentId", "fence"])
+        json!(["topic", "task", "body"])
     );
+    assert_eq!(
+        post["inputSchema"]["dependentRequired"],
+        json!({"assignmentId":["fence"],"fence":["assignmentId"]})
+    );
+    let comments = tools
+        .iter()
+        .find(|tool| tool["name"] == "taskrail_comments")
+        .unwrap();
+    let props = &comments["inputSchema"]["properties"];
+    assert_eq!(props["mode"]["default"], "auto");
+    assert_eq!(
+        props["mode"]["enum"],
+        json!(["auto", "overview", "thread", "all", "search", "changes", "single"])
+    );
+    for key in ["rootId", "commentId", "query", "author", "cursor"] {
+        assert_eq!(props[key]["type"], "string");
+    }
     for forbidden in [
         "taskrail_delegate",
         "taskrail_read_topic",
@@ -1083,7 +1392,11 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
         (6, "ack", json!({"through":15})),
         (7, "claim", json!({"id":"assignment-1"})),
         (8, "heartbeat", json!({"id":"assignment-1","fence":7})),
-        (9, "comments", json!({"topic":"topic-1","task":"task-1"})),
+        (
+            9,
+            "comments",
+            json!({"topic":"topic-1","task":"task-1","mode":"search","query":"结果","author":reviewer.profile.id,"cursor":"next-page","limit":4}),
+        ),
         (
             10,
             "post_comment",
@@ -1096,6 +1409,12 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
         ),
         (12, "resume", json!({"id":"assignment-1","fence":7})),
         (13, "confirm_stop", json!({"id":"assignment-1","fence":7})),
+        (20, "task", json!({"topic":"topic-1","task":"task-1"})),
+        (
+            21,
+            "post_comment",
+            json!({"topic":"topic-1","task":"task-1","body":"独立讨论"}),
+        ),
     ] {
         let stdio = host.exchange(tool(id, action, params.clone()));
         let mut command = bound_cli(&store, &first, &server.url);

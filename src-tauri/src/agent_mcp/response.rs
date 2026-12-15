@@ -42,6 +42,17 @@ impl View {
                     compact(&mut data);
                 }
                 let summary = match &data {
+                    Value::Object(page) if action == "comments" => {
+                        if page.get("syncRequired").and_then(Value::as_bool) == Some(true) {
+                            "评论同步已失效，请用 overview 重查概览。".into()
+                        } else {
+                            let len = page
+                                .get("items")
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len);
+                            format!("{action} 返回 {len} 条。")
+                        }
+                    }
                     Value::Array(items) => format!("{action} 返回 {} 条。", items.len()),
                     _ => format!("{action} 成功。"),
                 };
@@ -85,7 +96,16 @@ impl View {
                     if action == "inbox" {
                         keep(
                             row,
-                            &["id", "kind", "assignmentId", "commentId", "createdAt"],
+                            &[
+                                "id",
+                                "kind",
+                                "topic",
+                                "task",
+                                "assignmentId",
+                                "commentId",
+                                "rootId",
+                                "createdAt",
+                            ],
                         );
                     } else {
                         row["delegatorName"] = row["delegator"]["name"].take();
@@ -126,6 +146,9 @@ impl View {
                 if !self.tasks {
                     detail.remove("tasks");
                 }
+                if action == "assignment" {
+                    detail.remove("comments");
+                }
                 if !self.events {
                     if let Some(Value::Array(mut events)) = detail.remove("events") {
                         if let Some(mut last) = events.pop() {
@@ -156,10 +179,13 @@ fn compact(value: &mut Value) {
                 "avatar" | "likes" | "liked" | "mentionSpans" => return false,
                 "timedOut" => return item == true,
                 "actor" | "author" | "delegator" | "reviewer" => keep(item, &["id", "name"]),
+                "assignmentId" | "lastActivityAt" if item.is_null() => return true,
                 _ => {}
             }
             compact(item);
-            !item.is_null() && !item.as_array().is_some_and(Vec::is_empty)
+            !item.is_null()
+                && (matches!(key.as_str(), "items" | "participants" | "tasks")
+                    || !item.as_array().is_some_and(Vec::is_empty))
         }),
         _ => {}
     }

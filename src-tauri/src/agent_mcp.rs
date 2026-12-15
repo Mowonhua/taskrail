@@ -69,7 +69,15 @@ impl ToolServer {
 
 impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
-        let workflow = "先用 taskrail_profile 核对身份，再按顺序处理收件箱并确认已处理的最后一个编号。接取后使用返回的 fence，运行中定期发送心跳。收到通知、未读提醒或准备交付时，先检查 taskrail_inbox。评论、交付、恢复执行和停止确认是独立动作。仅读取文本的宿主请传 textOnly:true。";
+        let workflow = concat!(
+            "先用 taskrail_profile 核对身份。用 taskrail_inbox 按顺序处理通知，再确认已处理的最后一个编号。",
+            "收到讨论邀请后用 taskrail_task 读取待办和参与者。显式提及用 taskrail_comments 的 thread 模式，带 rootId 和 commentId 读至目标，",
+            "直接回复用 single 模式按 commentId 读单条。",
+            "受邀、接取、制定方案、遇到疑问、恢复执行及交付前，都主动查看 taskrail_comments。",
+            "初次用 auto，后续用 changes 同步增量。收到 syncRequired 时重新读取 overview。",
+            "接取后使用返回的 fence，运行中定期发送心跳。普通评论不会触发通知，交付前也要检查收件箱。",
+            "评论、交付、恢复执行和停止确认是独立动作。仅读取文本的宿主请传 textOnly:true。"
+        );
         let instructions = match self {
             Self::Bound(_) => {
                 format!("首次绑定如需配对，仅按接入指引调用 taskrail_pair。{workflow}")

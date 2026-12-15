@@ -50,7 +50,12 @@ enum Kind {
     Integer,
     Boolean,
     Ids,
+    CommentMode,
 }
+
+const COMMENT_MODES: &[&str] = &[
+    "auto", "overview", "thread", "all", "search", "changes", "single",
+];
 
 impl Kind {
     fn schema(self) -> Value {
@@ -59,6 +64,7 @@ impl Kind {
             Self::Text => json!({"type":"string"}),
             Self::Integer => json!({"type":"integer","minimum":0,"maximum":i64::MAX}),
             Self::Ids => json!({"type":"array","items":{"type":"string"}}),
+            Self::CommentMode => json!({"type":"string","enum":COMMENT_MODES,"default":"auto"}),
         }
     }
 
@@ -70,6 +76,9 @@ impl Kind {
             Self::Ids => value
                 .as_array()
                 .is_some_and(|ids| ids.iter().all(Value::is_string)),
+            Self::CommentMode => value
+                .as_str()
+                .is_some_and(|mode| COMMENT_MODES.contains(&mode)),
         }
     }
 
@@ -79,6 +88,7 @@ impl Kind {
             Self::Boolean => "boolean",
             Self::Integer => "integer ≥ 0",
             Self::Ids => "string[]",
+            Self::CommentMode => "评论模式（auto、overview、thread、all、search、changes、single）",
         }
     }
 }
@@ -92,6 +102,8 @@ const TOPIC: Field = Field("topic", Kind::Text, true);
 const TASK: Field = Field("task", Kind::Text, true);
 const BODY: Field = Field("body", Kind::Text, true);
 const AFTER: Field = Field("after", Kind::Integer, false);
+const ASSIGNMENT_ID: Field = Field("assignmentId", Kind::Text, false);
+const COMMENT_FENCE: Field = Field("fence", Kind::Integer, false);
 
 pub(crate) struct Action {
     pub(crate) name: &'static str,
@@ -120,10 +132,11 @@ pub(crate) static ACTIONS: &[Action] = &[
         "列出当前会话可见的委托",
         &[Field("topic", Kind::Text, false), AFTER],
     ),
-    action("assignment", "查看可见委托的详情与事件", &[ID]),
+    action("assignment", "查看可见委托的详情和根待办讨论概况。使用 comments 读取评论。", &[ID]),
+    action("task", "读取有权查看的待办子树正文与任务 ID、讨论参与者和评论概况。", &[TOPIC, TASK]),
     action(
         "inbox",
-        "按事件编号补拉收件箱",
+        "按事件编号补拉收件箱索引。按 topic、task 定位讨论。显式提及用 comments 的 thread 模式，带 rootId 和 commentId 读至目标。直接回复用 single 模式，带 commentId 读单条。",
         &[AFTER, Field("limit", Kind::Integer, false)],
     ),
     action(
@@ -131,42 +144,60 @@ pub(crate) static ACTIONS: &[Action] = &[
         "确认截至指定编号的已处理事件",
         &[Field("through", Kind::Integer, true)],
     ),
-    action("claim", "接取定向委托并获取内容与执行代数 fence", &[ID]),
+    action("claim", "接取定向委托，返回执行详情、assignment.fence 和根待办讨论概况。委托允许附带历史时返回有界的首批评论。", &[ID]),
     action(
         "decline",
         "拒绝尚未接取的委托",
         &[ID, Field("reason", Kind::Text, false)],
     ),
-    action("heartbeat", "报告当前代委托仍在执行", &[ID, FENCE]),
+    action("heartbeat", "报告当前代委托仍在执行。普通评论需要主动查阅。", &[ID, FENCE]),
     action(
         "comments",
-        "读取受托待办中本身份获准查看的评论",
-        &[TOPIC, TASK],
+        concat!(
+            "受邀、接取、制定方案、遇到疑问、恢复执行及交付前，主动读取待办评论。",
+            "默认 auto 在至多 10 条且正文合计至多 8000 字时返回完整正文，否则返回 overview。",
+            "overview 按楼层最近活动倒序展示根评论的 120 字预览。",
+            "thread 按 rootId 正序读整楼，可带 commentId 读至目标。single 按 commentId 读单条。",
+            "all 最新页在先且页内正序。search 按 query 和/或作者 ID author 搜索。",
+            "changes 同步未读的新增、编辑和删除，若 syncRequired 则重查 overview。",
+            "每页默认 20 条，最多 100 条，正文预算 8000 字。用相同查询参数及 nextCursor 的值作为 cursor 续读。"
+        ),
+        &[
+            TOPIC,
+            TASK,
+            Field("mode", Kind::CommentMode, false),
+            Field("rootId", Kind::Text, false),
+            Field("commentId", Kind::Text, false),
+            Field("query", Kind::Text, false),
+            Field("author", Kind::Text, false),
+            Field("cursor", Kind::Text, false),
+            Field("limit", Kind::Integer, false),
+        ],
     ),
     action(
         "post_comment",
-        "发表评论，可用 replyTo 直接回复并以 mentions 指定主体 ID",
+        "发表评论。用 replyTo 直接回复，用 mentions 指定主体 ID。活跃受托参与者须同时传当前 assignmentId 和 fence。独立讨论省略两者。",
         &[
             TOPIC,
             TASK,
             BODY,
-            Field("assignmentId", Kind::Text, true),
-            FENCE,
+            ASSIGNMENT_ID,
+            COMMENT_FENCE,
             Field("replyTo", Kind::Text, false),
             Field("mentions", Kind::Ids, false),
         ],
     ),
     action(
         "like_comment",
-        "点赞或取消点赞可见评论，id 为评论编号，liked 为目标点赞状态",
+        "点赞或取消点赞可见评论，id 为评论编号，liked 为目标点赞状态。活跃受托参与者须同时传当前 assignmentId 和 fence。独立讨论省略两者。",
         &[
             ID,
             Field("liked", Kind::Boolean, true),
-            Field("assignmentId", Kind::Text, true),
-            FENCE,
+            ASSIGNMENT_ID,
+            COMMENT_FENCE,
         ],
     ),
-    action("deliver", "提交当前代委托的交付评论", &[ID, FENCE, BODY]),
+    action("deliver", "主动检查评论增量和收件箱后，提交当前代委托的交付评论。", &[ID, FENCE, BODY]),
     action(
         "resume",
         "原执行 Agent 明确恢复修改已交付的委托",
@@ -177,6 +208,10 @@ pub(crate) static ACTIONS: &[Action] = &[
 ];
 
 impl Action {
+    fn uses_comment_lease(&self) -> bool {
+        matches!(self.name, "post_comment" | "like_comment")
+    }
+
     pub(crate) fn tool_name(&self) -> String {
         format!("taskrail_{}", self.name)
     }
@@ -218,18 +253,20 @@ impl Action {
             .iter()
             .filter_map(|Field(name, _, required)| required.then_some(name))
             .collect();
-        let schema = json!({
+        let mut schema = json!({
             "type":"object", "properties":properties, "required":required, "additionalProperties":false
         });
+        if self.uses_comment_lease() {
+            schema["dependentRequired"] =
+                json!({"assignmentId":["fence"],"fence":["assignmentId"]});
+        }
         Tool::new(
             self.tool_name(),
             match self.name {
                 "profile" => {
                     "核对当前 Agent 身份。仅在收到本 Bot 的主动通知测试时传 notifyCode 回传验证码"
                 }
-                "claim" => "接取并返回执行详情与 assignment.fence，无需再查 assignment",
-                "assignment" => "查看委托，includeEvents 附流水，includeTasks 附子任务编号",
-                "inbox" => "按 id 补拉事件索引，有 commentId 时按 assignmentId 查委托详情",
+                "assignment" => "查看委托详情及根待办讨论概况，includeEvents 附流水，includeTasks 附子任务编号。使用 comments 读取评论。",
                 _ => self.description,
             },
             schema.as_object().expect("工具参数是 JSON 对象").clone(),
@@ -253,6 +290,14 @@ impl Action {
                     &format!("参数 {name} 应为 {}。", kind.name()),
                 ));
             }
+        }
+        if self.uses_comment_lease()
+            && params.contains_key("assignmentId") != params.contains_key("fence")
+        {
+            return Err(ToolError::new(
+                "INVALID_ARGUMENT",
+                "assignmentId 和 fence 须同时提供或同时省略。",
+            ));
         }
         Ok(json!({"action":self.name,"params":params}))
     }
