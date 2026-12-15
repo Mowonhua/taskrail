@@ -574,7 +574,8 @@ impl TopicAccess<'_> {
                 [token_hash(token)],
             )?;
             if removed == 0 {
-                consume(tx, "session", token)?;
+                let (_, actor) = consume(tx, "session", token)?;
+                tx.execute("DELETE FROM agent_notifications WHERE agent_id=?1", [actor])?;
             }
             Ok(())
         })

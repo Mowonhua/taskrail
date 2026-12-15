@@ -496,15 +496,37 @@ impl Work<'_> {
         if self.kind == AccountKind::User {
             self.reminders()?;
         }
+        self.inbox_page(after, limit, newest_first, false)
+            .map(Value::Array)
+    }
+
+    pub fn notify_inbox(&self, after: Option<i64>, limit: Option<usize>) -> Result<Vec<Value>> {
+        if self.kind != AccountKind::Agent {
+            return Err(forbidden());
+        }
+        self.inbox_page(after, limit, false, true)
+    }
+
+    fn inbox_page(
+        &self,
+        after: Option<i64>,
+        limit: Option<usize>,
+        newest_first: bool,
+        index_only: bool,
+    ) -> Result<Vec<Value>> {
         let order = if newest_first { "DESC" } else { "ASC" };
         let mut stmt = self.tx.prepare(&format!(
             "SELECT id,topic_id,task,assignment_id,kind,created_at,comment_id,root_id,through_seq
-             FROM topic_inbox WHERE recipient=?1 AND acknowledged=0 AND id>?2 ORDER BY id {order}"
+             FROM topic_inbox i WHERE recipient=?1 AND acknowledged=0 AND id>?2
+               AND (comment_id IS NULL OR EXISTS(SELECT 1 FROM topic_comments c
+                    WHERE c.id=i.comment_id AND c.topic_id=i.topic_id))
+             ORDER BY id {order}"
         ))?;
         let mut rows = stmt.query(params![self.actor, after.unwrap_or_default()])?;
         let mut result = Vec::new();
         let limit = limit.unwrap_or(50).clamp(1, 200);
-        while let Some(row) = rows.next()? {
+        while result.len() < limit {
+            let Some(row) = rows.next()? else { break };
             let topic: String = row.get(1)?;
             let assignment: Option<String> = row.get(3)?;
             let kind: String = row.get(4)?;
@@ -537,6 +559,15 @@ impl Work<'_> {
                 }
             }
             let comment: Option<String> = row.get(6)?;
+            if index_only {
+                let mut entry = json!({"id":row.get::<_,i64>(0)?, "kind":kind,
+                    "assignmentId":assignment, "createdAt":row.get::<_,i64>(5)?});
+                if let Some(id) = comment {
+                    entry["commentId"] = Value::String(id);
+                }
+                result.push(entry);
+                continue;
+            }
             let mut comments = Vec::new();
             if let Some(id) = &comment {
                 let root: Option<String> = row.get(7)?;
@@ -559,11 +590,8 @@ impl Work<'_> {
                 "assignmentId":assignment,"kind":kind,"createdAt":row.get::<_,i64>(5)?,
                 "commentId":comment,"comments":comments}),
             );
-            if result.len() >= limit {
-                break;
-            }
         }
-        Ok(Value::Array(result))
+        Ok(result)
     }
 
     pub fn ack(&self, through: i64) -> Result<Value> {

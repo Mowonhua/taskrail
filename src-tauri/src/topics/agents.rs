@@ -19,6 +19,8 @@ pub struct AgentGrant {
     pub rights: AgentRights,
     #[serde(rename = "hasValidCredential", skip_serializing_if = "Option::is_none")]
     pub has_valid_credential: Option<bool>,
+    #[serde(rename = "notificationStatus", skip_serializing_if = "Option::is_none")]
+    pub notification_status: Option<String>,
 }
 
 fn grant_row(row: &Row<'_>) -> rusqlite::Result<AgentGrant> {
@@ -29,6 +31,7 @@ fn grant_row(row: &Row<'_>) -> rusqlite::Result<AgentGrant> {
             can_use: row.get(5)?,
         },
         has_valid_credential: row.get(6)?,
+        notification_status: row.get(7)?,
     })
 }
 
@@ -69,7 +72,8 @@ fn provision(
     Ok(id)
 }
 
-fn revoke_credentials(tx: &Transaction<'_>, agent: &str) -> Result<()> {
+pub(super) fn revoke_credentials(tx: &Transaction<'_>, agent: &str) -> Result<()> {
+    tx.execute("DELETE FROM agent_notifications WHERE agent_id=?1", [agent])?;
     tx.execute("DELETE FROM agent_bindings WHERE agent_id=?1", [agent])?;
     tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [agent])?;
     Ok(())
@@ -95,8 +99,10 @@ impl TopicAccess<'_> {
             let mut stmt = tx.prepare(
                 "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use,
                         EXISTS(SELECT 1 FROM active_agent_connections c
-                               WHERE c.agent_id=a.id AND c.state IN ('http','paired'))
+                               WHERE c.agent_id=a.id AND c.state IN ('http','paired')),
+                        coalesce(n.status,'pending')
                  FROM agent_grants g JOIN accounts a ON a.id=g.agent_id
+                 LEFT JOIN agent_notification_status n ON n.agent_id=a.id
                  WHERE g.user_id=?1 ORDER BY a.name",
             )?;
             let rows = stmt.query_map([actor], grant_row)?;
@@ -108,7 +114,7 @@ impl TopicAccess<'_> {
         self.read_user(|tx, actor| {
             require_manager(tx, actor, agent)?;
             let mut stmt = tx.prepare(
-                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use,NULL
+                "SELECT a.id,a.kind,a.name,a.avatar,g.can_manage,g.can_use,NULL,NULL
                  FROM agent_grants g JOIN accounts a ON a.id=g.user_id
                  WHERE g.agent_id=?1 ORDER BY a.name",
             )?;

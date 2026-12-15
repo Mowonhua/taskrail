@@ -16,6 +16,8 @@ pub struct TopicRepository {
     pub(super) path: PathBuf,
     pub(super) collab: Arc<super::collab::Collaboration>,
     pub(super) uploads: Arc<super::assets::Uploads>,
+    #[cfg(not(target_os = "android"))]
+    pub(super) inbox_events: tokio::sync::broadcast::Sender<String>,
 }
 
 impl std::fmt::Debug for TopicRepository {
@@ -48,6 +50,8 @@ impl TopicRepository {
             path,
             collab: Arc::default(),
             uploads: Arc::default(),
+            #[cfg(not(target_os = "android"))]
+            inbox_events: tokio::sync::broadcast::channel(128).0,
         };
         let mut conn = repo.connect()?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

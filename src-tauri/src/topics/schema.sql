@@ -78,6 +78,22 @@ CREATE TABLE IF NOT EXISTS agent_binding_sessions (
 CREATE INDEX IF NOT EXISTS agent_binding_sessions_binding ON agent_binding_sessions(binding_id);
 CREATE INDEX IF NOT EXISTS agent_binding_sessions_expiry ON agent_binding_sessions(expires);
 
+CREATE TABLE IF NOT EXISTS agent_notifications (
+    agent_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('pending','authorization','unsupported','verifying','verified')),
+    failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0,1)),
+    last_seen INTEGER NOT NULL,
+    challenge_hash BLOB CHECK (length(challenge_hash)=32),
+    challenge_expires INTEGER
+);
+
+CREATE VIEW IF NOT EXISTS agent_notification_status AS
+    SELECT agent_id, CASE
+        WHEN failed OR (status IN ('verifying','verified') AND last_seen<=unixepoch()-120)
+             OR (status='verifying' AND challenge_expires<=unixepoch()) THEN 'error'
+        ELSE status END AS status
+    FROM agent_notifications;
+
 CREATE VIEW IF NOT EXISTS active_agent_connections AS
     SELECT agent_id,id AS binding_id,state,expires FROM agent_bindings WHERE expires>unixepoch()
     UNION ALL

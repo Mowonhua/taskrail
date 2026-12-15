@@ -10,6 +10,7 @@ pub(crate) mod commands;
 mod comments;
 mod delegation;
 mod members;
+mod notifications;
 mod repository;
 mod rpc;
 mod scope;

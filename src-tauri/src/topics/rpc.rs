@@ -45,6 +45,17 @@ pub(super) enum Rpc {
         refresh_token: String,
     },
     Profile {},
+    NotifyStatus {
+        status: String,
+        challenge: Option<String>,
+    },
+    NotifyConfirm {
+        code: String,
+    },
+    NotifyInbox {
+        after: Option<i64>,
+        limit: Option<usize>,
+    },
     UpdateProfile {
         name: String,
         avatar: Option<String>,
@@ -314,6 +325,10 @@ impl Rpc {
                 refresh_token,
             } => data(repo.refresh_agent_binding(&binding_id, &refresh_token)?),
             Self::Profile {} => data(access.profile()?),
+            Self::NotifyStatus { status, challenge } => {
+                access.notify_status(&status, challenge.as_deref())
+            }
+            Self::NotifyConfirm { code } => data(access.notify_confirm(&code)?),
             Self::UpdateProfile { name, avatar } => {
                 data(access.update_profile(&name, avatar.as_deref())?)
             }
@@ -384,12 +399,16 @@ impl Rpc {
                         | Self::Assignment { .. }
                         | Self::TaskActivity { .. }
                         | Self::Comments { .. }
+                        | Self::NotifyInbox { .. }
                 );
                 let dispatch = |tx: &rusqlite::Transaction<'_>| {
                     let (actor, kind) = access.identity(tx)?;
                     let work = Work { tx, actor, kind };
                     match action {
                         Self::Delegate(input) => data(work.delegate(input)?),
+                        Self::NotifyInbox { after, limit } => {
+                            work.notify_inbox(after, limit).map(Value::Array)
+                        }
                         Self::Assignments { topic, after } => {
                             data(work.assignments(topic.as_deref(), after)?)
                         }
@@ -453,7 +472,7 @@ impl Rpc {
                     let tx = connection.transaction()?;
                     dispatch(&tx)
                 } else {
-                    repo.write(dispatch)
+                    repo.write_work(dispatch)
                 }
             }
         }

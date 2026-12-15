@@ -1,6 +1,6 @@
 use super::{
     accounts::{profile, token_hash, unauthorized},
-    agents::require_manager,
+    agents::{require_manager, revoke_credentials},
     validate_id, Credential, CredentialInfo, Result, SignedIn, TopicAccess, TopicError,
     TopicRepository,
 };
@@ -98,7 +98,7 @@ impl TopicAccess<'_> {
                 ));
             }
             prune_expired(tx)?;
-            tx.execute("DELETE FROM agent_bindings WHERE agent_id=?1", [agent])?;
+            revoke_credentials(tx, agent)?;
             let binding_id = Uuid::new_v4().to_string();
             let code = Uuid::new_v4().to_string();
             let expires = tx.query_row(

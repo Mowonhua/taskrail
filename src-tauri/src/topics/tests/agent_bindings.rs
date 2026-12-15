@@ -32,6 +32,88 @@ fn session(signed: &Value) -> &str {
 }
 
 #[test]
+fn notifications_require_a_fresh_single_use_code_for_the_current_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let first = repo.local().create_agent("A", None).unwrap();
+    let other = repo.local().create_agent("B", None).unwrap();
+    let token = Some(first.session.token.as_str());
+    let status = || call(&repo, "agents", json!({}))[0]["notificationStatus"].clone();
+    let report = |params| rpc(&repo, token, "notify_status", params);
+    let confirm =
+        |token: Option<&str>, code: &str| rpc(&repo, token, "notify_confirm", json!({"code":code}));
+    let active = || report(json!({"status":"active"})).unwrap();
+    assert_eq!(status(), "pending");
+    assert_eq!(active(), json!({"notificationStatus":"pending"}));
+    for state in ["authorization", "unsupported"] {
+        report(json!({"status":state})).unwrap();
+        assert_eq!(status(), state);
+    }
+    let code = Uuid::new_v4().to_string();
+    let start = json!({"status":"verifying","challenge":code});
+    assert_eq!(
+        rpc(&repo, None, "notify_status", start.clone())
+            .unwrap_err()
+            .code,
+        "TOPIC_FORBIDDEN"
+    );
+    assert_eq!(confirm(None, &code).unwrap_err().code, "TOPIC_FORBIDDEN");
+    assert!(report(json!({"status":"verified"})).is_err());
+    assert!(report(json!({"status":"active","agent":other.profile.id})).is_err());
+    assert_eq!(
+        report(start).unwrap(),
+        json!({"notificationStatus":"verifying"})
+    );
+    assert!(!call(&repo, "agents", json!({})).to_string().contains(&code));
+    let conn = repo.connect().unwrap();
+    let hash: Vec<u8> = conn
+        .query_row("SELECT challenge_hash FROM agent_notifications", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(hash.as_slice(), &token_hash(&code));
+    let stale = || {
+        conn.execute(
+            "UPDATE agent_notifications SET last_seen=unixepoch()-121",
+            [],
+        )
+        .unwrap()
+    };
+    stale();
+    assert_eq!(status(), "error");
+    assert_eq!(active()["notificationStatus"], "verifying");
+    assert!(confirm(Some(&other.session.token), &code).is_err());
+    conn.execute(
+        "UPDATE agent_notifications SET challenge_expires=unixepoch()",
+        [],
+    )
+    .unwrap();
+    assert!(confirm(token, &code).is_err());
+    assert_eq!(active()["notificationStatus"], "error");
+    let next = Uuid::new_v4().to_string();
+    report(json!({"status":"verifying","challenge":next})).unwrap();
+    assert!(confirm(token, &code).is_err());
+    assert_eq!(confirm(token, &next).unwrap(), json!(first.profile));
+    assert!(confirm(token, &next).is_err());
+    assert_eq!(status(), "verified");
+    stale();
+    assert_eq!(status(), "error");
+    assert_eq!(active()["notificationStatus"], "verified");
+    assert_eq!(
+        report(json!({"status":"error"})).unwrap(),
+        json!({"notificationStatus":"error"})
+    );
+    assert_eq!(active()["notificationStatus"], "verified");
+    let rotated = repo
+        .local()
+        .rotate_agent_session(&first.profile.id)
+        .unwrap();
+    assert_eq!(status(), "pending");
+    assert!(report(json!({"status":"active"})).is_err());
+    assert!(confirm(Some(&rotated.session.token), &next).is_err());
+}
+
+#[test]
 fn management_requires_rights_and_pending_codes_are_bound_and_replaceable() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir);
@@ -169,11 +251,18 @@ fn paired_refresh_preserves_other_sessions_and_rotation_revokes_every_credential
     let legacy = repo.local().create_agent("HTTP", None).unwrap();
     let legacy_agent = json!({"agent":legacy.profile.id});
     let connection = repo.connect().unwrap();
-    connection.execute_batch("DROP VIEW active_agent_connections; DROP TABLE agent_binding_sessions; DROP TABLE agent_bindings;").unwrap();
+    connection.execute_batch(
+        "DROP VIEW agent_notification_status; DROP TABLE agent_notifications;
+         DROP VIEW active_agent_connections; DROP TABLE agent_binding_sessions; DROP TABLE agent_bindings;",
+    ).unwrap();
     let repo = open(&dir);
     assert_eq!(
         repo.session(&legacy.session.token).profile().unwrap(),
         legacy.profile
+    );
+    assert_eq!(
+        call(&repo, "agents", json!({}))[0]["notificationStatus"],
+        "pending"
     );
     assert_eq!(
         call(&repo, "agent_binding", legacy_agent.clone()),
@@ -191,6 +280,10 @@ fn paired_refresh_preserves_other_sessions_and_rotation_revokes_every_credential
     let issue = || rpc(&repo, None, "issue_agent_pairing", agent.clone());
     let pending = issue().unwrap();
     let first = rpc(&repo, Some(""), "pair_agent", pair_params(&pending)).unwrap();
+    let challenge = Uuid::new_v4().to_string();
+    repo.session(session(&first))
+        .notify_status("verifying", Some(&challenge))
+        .unwrap();
     let refresh = text(&first["refreshToken"]);
     assert_eq!(first["profile"], serde_json::to_value(&profile).unwrap());
     assert_eq!(refresh.len(), 64);
@@ -249,6 +342,12 @@ fn paired_refresh_preserves_other_sessions_and_rotation_revokes_every_credential
     .unwrap();
     assert_ne!(first["refreshToken"], next["refreshToken"]);
     assert_ne!(first["session"]["id"], next["session"]["id"]);
+    assert_eq!(
+        repo.session(session(&next))
+            .notify_confirm(&challenge)
+            .unwrap(),
+        profile
+    );
     assert_eq!(repo.session(session(&first)).profile().unwrap(), profile);
     assert_eq!(
         rpc(
@@ -282,6 +381,12 @@ fn paired_refresh_preserves_other_sessions_and_rotation_revokes_every_credential
     );
     assert_eq!(repo.session(session(&newest)).profile().unwrap(), profile);
     let http = repo.local().rotate_agent_session(&profile.id).unwrap();
+    assert_eq!(
+        repo.session(&http.session.token)
+            .notify_status("active", None)
+            .unwrap()["notificationStatus"],
+        "pending"
+    );
     for revoked in [&first, &newest] {
         assert_eq!(
             repo.session(session(revoked)).profile().unwrap_err().code,
@@ -338,7 +443,11 @@ fn paired_refresh_preserves_other_sessions_and_rotation_revokes_every_credential
         repo.session(session(&signed)).profile().unwrap_err().code,
         "UNAUTHORIZED"
     );
-    for table in ["agent_bindings", "agent_binding_sessions"] {
+    for table in [
+        "agent_bindings",
+        "agent_binding_sessions",
+        "agent_notifications",
+    ] {
         assert!(!connection
             .prepare(&format!("SELECT 1 FROM {table}"))
             .unwrap()

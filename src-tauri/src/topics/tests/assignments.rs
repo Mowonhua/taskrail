@@ -463,10 +463,31 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     let repo = open(&dir);
     let first = call(&repo, token, "inbox", json!({"limit":1}));
     assert_eq!(first[0]["kind"], "reply");
+    assert_eq!(
+        rpc(&repo, LOCAL, "notify_inbox", json!({}))
+            .unwrap_err()
+            .code,
+        "TOPIC_FORBIDDEN"
+    );
+    assert_eq!(
+        call(&repo, token, "notify_inbox", json!({"limit":1})),
+        json!([{"id":first[0]["id"],"kind":"reply","assignmentId":id,
+            "commentId":first[0]["commentId"],"createdAt":first[0]["createdAt"]}])
+    );
     assert_eq!(first[0]["comments"].as_array().unwrap().len(), 1);
     let next = call(&repo, token, "inbox", json!({"after":first[0]["id"]}));
     assert_eq!(next.as_array().unwrap().len(), 1);
     assert_eq!(next[0]["kind"], "mention");
+    assert_eq!(
+        call(
+            &repo,
+            token,
+            "notify_inbox",
+            json!({"after":first[0]["id"]})
+        ),
+        json!([{"id":next[0]["id"],"kind":"mention","assignmentId":id,
+            "commentId":next[0]["commentId"],"createdAt":next[0]["createdAt"]}])
+    );
     assert_eq!(next[0]["comments"].as_array().unwrap().len(), 7);
     assert_eq!(
         call(&repo, token, "inbox", json!({"newestFirst":true,"limit":1})),
@@ -728,6 +749,7 @@ fn reviewer_fallback_revocation_and_timeout_are_rechecked_on_reconnect() {
         )
         .unwrap();
     assert_eq!(inbox(&repo, token), json!([]));
+    assert_eq!(call(&repo, token, "notify_inbox", json!({})), json!([]));
     assert_eq!(call(&repo, token, "assignments", json!({})), json!([]));
     assert!(rpc(&repo, token, "resume", json!({"id":id,"fence":1})).is_err());
     assert!(rpc(

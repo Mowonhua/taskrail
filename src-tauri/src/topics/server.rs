@@ -1,6 +1,8 @@
 #[cfg(not(target_os = "android"))]
 mod desktop;
 #[cfg(not(target_os = "android"))]
+mod events;
+#[cfg(not(target_os = "android"))]
 mod http;
 #[cfg(all(test, not(target_os = "android")))]
 mod tests;

@@ -3,6 +3,7 @@ use super::super::{
     rpc::{Identity, Rpc},
     Result, TopicError, TopicRepository,
 };
+use super::events::Events;
 use crate::agent_mcp::{McpBody, McpService};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -10,7 +11,7 @@ use hyper::{
     header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
     server::conn::http1,
     service::service_fn,
-    Method, Request, Response, StatusCode,
+    HeaderMap, Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
@@ -18,9 +19,9 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
-    sync::Semaphore,
+    sync::{mpsc, OwnedSemaphorePermit, Semaphore},
     task::{spawn_blocking, JoinSet},
-    time::timeout,
+    time::{timeout_at, Instant},
 };
 use tokio_rustls::TlsAcceptor;
 
@@ -38,13 +39,16 @@ impl Backend {
         }
     }
 
-    fn mcp(self: &Arc<Self>, origin: url::Url) -> std::io::Result<McpService> {
-        let repo = match self.as_ref() {
+    fn repo(&self) -> &TopicRepository {
+        match self {
             Self::Embedded(store) => &store.repo,
             Self::Standalone(repo) => repo,
-        };
+        }
+    }
+
+    fn mcp(self: &Arc<Self>, origin: url::Url) -> std::io::Result<McpService> {
         let backend = self.clone();
-        McpService::new(repo.clone(), &[origin], move |token, request| {
+        McpService::new(self.repo().clone(), &[origin], move |token, request| {
             backend.dispatch(request, token.to_owned())
         })
         .ok_or_else(|| std::io::Error::other("缺少 MCP 服务地址。"))
@@ -78,20 +82,52 @@ fn error(error: TopicError) -> Response<McpBody> {
     response(status, json!(error))
 }
 
+#[derive(Clone)]
+struct Limits {
+    jobs: Arc<Semaphore>,
+    events: Arc<Semaphore>,
+}
+
+fn permit(limit: Arc<Semaphore>) -> Result<OwnedSemaphorePermit> {
+    limit
+        .try_acquire_owned()
+        .map_err(|_| TopicError::new("TOPIC_LOCKED", "服务正忙，请稍后重试。"))
+}
+
+fn bearer(headers: &HeaderMap) -> Result<String> {
+    let mut auth = headers.get_all(AUTHORIZATION).iter();
+    let Some(value) = auth.next() else {
+        return Ok(String::new());
+    };
+    let (_, token) = value
+        .to_str()
+        .ok()
+        .and_then(|s| s.split_once(' '))
+        .filter(|(s, t)| s.eq_ignore_ascii_case("bearer") && !t.is_empty() && auth.next().is_none())
+        .ok_or_else(super::super::accounts::unauthorized)?;
+    Ok(token.to_owned())
+}
+
 async fn handle(
     req: Request<Incoming>,
     backend: Arc<Backend>,
     mcp: McpService,
-    jobs: Arc<Semaphore>,
+    limits: Limits,
+    stream: mpsc::Sender<Events>,
 ) -> Result<Response<McpBody>> {
-    let permit = || {
-        jobs.try_acquire_owned()
-            .map_err(|_| TopicError::new("TOPIC_LOCKED", "服务正忙，请稍后重试。"))
-    };
     match (req.method(), req.uri().path()) {
         (_, "/mcp") => {
-            let _permit = permit()?;
+            let _permit = permit(limits.jobs)?;
             return Ok(mcp.handle(req).await);
+        }
+        (&Method::GET, "/api/v1/agent/events") => {
+            let token = bearer(req.headers())?;
+            let (events, response) =
+                Events::open(backend.repo(), token, permit(limits.events)?).await?;
+            stream
+                .try_send(events)
+                .map_err(|_| TopicError::invalid("连接已关闭。"))?;
+            return Ok(response);
         }
         (&Method::GET, "/api/v1/health") => {
             return Ok(response(StatusCode::OK, json!({"service":"taskrail"})))
@@ -108,27 +144,13 @@ async fn handle(
     if !mime.trim().eq_ignore_ascii_case("application/json") {
         return Err(TopicError::invalid("请使用 application/json。"));
     }
-    let mut auth = headers.get_all(AUTHORIZATION).iter();
-    let token = match auth.next() {
-        None => String::new(),
-        Some(value) => {
-            let (_, token) = value
-                .to_str()
-                .ok()
-                .and_then(|s| s.split_once(' '))
-                .filter(|(s, t)| {
-                    s.eq_ignore_ascii_case("bearer") && !t.is_empty() && auth.next().is_none()
-                })
-                .ok_or_else(super::super::accounts::unauthorized)?;
-            token.to_owned()
-        }
-    };
+    let token = bearer(headers)?;
     let body = Limited::new(req.into_body(), 16 * 1024 * 1024)
         .collect()
         .await
         .map_err(|_| TopicError::new("REQUEST_TOO_LARGE", "无法读取请求或请求过大。"))?
         .to_bytes();
-    let permit = permit()?;
+    let permit = permit(limits.jobs)?;
     spawn_blocking(move || {
         let _permit = permit;
         let value =
@@ -145,16 +167,37 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     backend: Arc<Backend>,
     mcp: McpService,
-    jobs: Arc<Semaphore>,
+    limits: Limits,
+    socket_permit: OwnedSemaphorePermit,
+    deadline: Instant,
 ) {
+    let (stream_tx, mut stream_rx) = mpsc::channel(1);
     let service = service_fn(move |request| {
-        let call = handle(request, backend.clone(), mcp.clone(), jobs.clone());
+        let call = handle(
+            request,
+            backend.clone(),
+            mcp.clone(),
+            limits.clone(),
+            stream_tx.clone(),
+        );
         async move { Ok::<_, Infallible>(call.await.unwrap_or_else(error)) }
     });
-    let _ = http1::Builder::new()
+    let connection = http1::Builder::new()
         .keep_alive(false)
-        .serve_connection(TokioIo::new(stream), service)
-        .await;
+        .serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(connection);
+    let events = tokio::select! {
+        _ = timeout_at(deadline, &mut connection) => return,
+        Some(events) = stream_rx.recv() => events,
+    };
+    // 只有鉴权成功且已取得独立名额的事件流可以脱离普通连接的超时与限额。
+    drop(socket_permit);
+    tokio::select! {
+        _ = &mut connection => (),
+        _ = events.run() => {
+            let _ = tokio::time::timeout(Duration::from_secs(1), &mut connection).await;
+        },
+    }
 }
 
 pub(super) async fn serve(
@@ -167,7 +210,11 @@ pub(super) async fn serve(
         .map_err(std::io::Error::other)?;
     let mcp = backend.mcp(origin)?;
     let mut connections = JoinSet::new();
-    let jobs = Arc::new(Semaphore::new(8));
+    let sockets = Arc::new(Semaphore::new(32));
+    let limits = Limits {
+        jobs: Arc::new(Semaphore::new(8)),
+        events: Arc::new(Semaphore::new(32)),
+    };
     loop {
         while connections.try_join_next().is_some() {}
         let (socket, peer) = match listener.accept().await {
@@ -184,24 +231,27 @@ pub(super) async fn serve(
             }
             Err(e) => return Err(e),
         };
-        if connections.len() >= 32
-            || !(peer.ip().is_loopback()
-                || matches!(peer.ip(), std::net::IpAddr::V4(ip) if tls.is_some() && (ip.is_private() || ip.is_link_local())))
+        let Ok(socket_permit) = sockets.clone().try_acquire_owned() else {
+            continue;
+        };
+        if !(peer.ip().is_loopback()
+            || matches!(peer.ip(), std::net::IpAddr::V4(ip) if tls.is_some() && (ip.is_private() || ip.is_link_local())))
         {
             continue;
         }
         let tls = tls.clone();
         let backend = backend.clone();
         let mcp = mcp.clone();
-        let jobs = jobs.clone();
-        connections.spawn(timeout(Duration::from_secs(30), async move {
+        let limits = limits.clone();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        connections.spawn(async move {
             if let Some(tls) = tls {
-                if let Ok(stream) = tls.accept(socket).await {
-                    serve_connection(stream, backend, mcp, jobs).await;
+                if let Ok(Ok(stream)) = timeout_at(deadline, tls.accept(socket)).await {
+                    serve_connection(stream, backend, mcp, limits, socket_permit, deadline).await;
                 }
             } else {
-                serve_connection(socket, backend, mcp, jobs).await;
+                serve_connection(socket, backend, mcp, limits, socket_permit, deadline).await;
             }
-        }));
+        });
     }
 }
