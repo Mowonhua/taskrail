@@ -336,17 +336,15 @@ struct Event {
 
 impl Event {
     fn payload(&self, config: &Config, key: String) -> serde_json::Value {
-        let label = match self.kind.as_str() {
-            "cancelling" => "停止请求，请优先处理",
-            "pending" => "新委托",
-            "delivery" => "交付待验收",
-            "reply" => "新回复",
-            _ => "新提及",
+        let summary = match self.kind.as_str() {
+            "cancelling" => "有人请求停止当前委托，请立即处理",
+            "pending" => "有新的任务委托给你",
+            "delivery" => "有一项交付等待你验收",
+            "reply" => "有人回复了你的评论",
+            "mention" => "有人在讨论中 @ 了你",
+            _ => "有新通知",
         };
-        let args = json!({"eventId": self.id});
-        let message = format!(
-            "Taskrail {label}。仅用 taskrail_inbox {args} 读取本条，若仍可见，处理后用 taskrail_ack {args} 单独确认。"
-        );
+        let message = format!("Taskrail {summary}。eventId 为 {}。", self.id);
         json!({
             "version": 1, "bindingId": config.id, "agentId": config.agent,
             "idempotencyKey": key, "kind": self.kind, "message": message,

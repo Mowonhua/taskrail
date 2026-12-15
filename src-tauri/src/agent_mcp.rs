@@ -70,7 +70,9 @@ impl ToolServer {
 impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
         let workflow = concat!(
-            "先用 taskrail_profile 核对身份。用 taskrail_inbox 按顺序处理通知，再确认已处理的最后一个编号。",
+            "先用 taskrail_profile 核对身份。收到带 eventId 的通知时，调用 taskrail_inbox 仅传 eventId 读取该事件。",
+            "若返回空列表，忽略该通知。处理后调用 taskrail_ack 仅传同一 eventId 单独确认。",
+            "仅在顺序处理整个收件箱时，才用 taskrail_ack 的 through 累计确认至最后一个已处理的事件编号。",
             "收到讨论邀请后用 taskrail_task 读取待办和参与者。显式提及用 taskrail_comments 的 thread 模式，带 rootId 和 commentId 读至目标，",
             "直接回复用 single 模式按 commentId 读单条。",
             "受邀、接取、制定方案、遇到疑问、恢复执行及交付前，都主动查看 taskrail_comments。",

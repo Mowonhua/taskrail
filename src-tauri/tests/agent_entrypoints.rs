@@ -731,10 +731,11 @@ async fn invited_agent_reads_discussion_and_recovers_expired_sync() {
         .json()
         .await
         .unwrap();
-    assert!(initialized["result"]["instructions"]
-        .as_str()
-        .unwrap()
-        .contains("主动查看"));
+    let instructions = initialized["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("主动查看"));
+    assert!(instructions.contains("taskrail_inbox 仅传 eventId"));
+    assert!(instructions.contains("taskrail_ack 仅传同一 eventId"));
+    assert!(instructions.contains("through"));
     let http_task: Value = http(2, "task", scope.clone()).await.json().await.unwrap();
     let detail = &http_task["result"]["structuredContent"]["data"];
     assert_eq!(detail["text"], "- [ ] P\n  - [ ] A");
@@ -748,7 +749,8 @@ async fn invited_agent_reads_discussion_and_recovers_expired_sync() {
     assert_eq!(result(cli("task", scope.clone()))["tasks"], detail["tasks"]);
 
     let mut host = StdioMcp::spawn(env_cli(&url, token));
-    host.exchange(initialize());
+    let stdio = host.exchange(initialize());
+    assert_eq!(stdio["result"]["instructions"], instructions);
     host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let stdio_index = host.exchange(tool(2, "inbox", json!({})));
     assert_eq!(
@@ -1133,7 +1135,13 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
     )
     .await;
     let pending = notification(&log, 2).await;
-    assert!(pending["message"].as_str().unwrap().contains("委托"));
+    assert_eq!(
+        pending["message"],
+        format!(
+            "Taskrail 有新的任务委托给你。eventId 为 {}。",
+            pending["eventId"]
+        )
+    );
     assert!(!pending.to_string().contains("Private"));
     let unread = bot.exchange(tool(4, "inbox", json!({})));
     assert_eq!(
@@ -1317,10 +1325,13 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
         assert_eq!(event["topicId"], topic);
         assert!(!event.to_string().contains("Private"));
         assert!(!event.to_string().contains(token));
-        assert!(event["message"]
-            .as_str()
-            .unwrap()
-            .contains(&event["eventId"].to_string()));
+        assert_eq!(
+            event["message"],
+            format!(
+                "Taskrail 有人在讨论中 @ 了你。eventId 为 {}。",
+                event["eventId"]
+            )
+        );
     }
     assert_eq!(second["taskId"], child);
     assert_ne!(first["idempotencyKey"], second["idempotencyKey"]);
