@@ -1,6 +1,6 @@
 # Agent 接入
 
-> 模块职责：外部 Agent 宿主经桌面命令行、工作区连接管理、STDIO MCP 与 Streamable HTTP MCP 接入 Taskrail 服务，不包含 Agent 授权模型、委托内核及编辑器界面。
+> 模块职责：外部 Agent 宿主通过 CLI 与两种 MCP 接入，后台服务向独立 Bot 投递定向通知。身份授权与委托内核分别见 auth.md 和 assignments.md。
 
 ## F-AGT-001 Agent 命令行与工作区连接管理
 
@@ -13,6 +13,7 @@
 | 类型 | 功能编号 |
 |---|---|
 | 依赖 | F-AUTH-003, F-AGT-002, F-ASN-002 |
+| 触发 | F-AGT-005 |
 
 ### 实现
 
@@ -54,7 +55,7 @@
 | 类型 | 功能编号 |
 |---|---|
 | 依赖 | F-AGT-001, F-AGT-004, F-AUTH-001 |
-| 依赖 | F-AUTH-003, F-ASN-002 |
+| 依赖 | F-AUTH-003, F-ASN-002, F-AGT-005 |
 
 ### 实现
 
@@ -83,6 +84,7 @@
 | S-07 | 边界 | 独立绑定仅保存 `serviceId`、`bindingId`、`agentId` 和 `refreshToken`。本机服务标识为 `local`，通过桌面 IPC 获取当前端口。手动配对时按绑定 ID 与 Agent ID 核对本机归属，远端地址与证书唯一匹配已保存的服务时引用该服务，否则使用独立直连配置 | src-tauri/src/topics/client/vault/registration/tests.rs::paired_binding_follows_desktop_restart_and_releases_name, src-tauri/tests/agent_entrypoints.rs::stdio_pairing_is_private_to_each_binding |
 | S-08 | 正常 | 桌面端关闭时，远程绑定仍按服务标识读取本机服务配置。原服务同一账户在新地址认证并保存连接后，运行中的 MCP、重连和注销均使用新地址及对应证书。删除该连接后返回 `SERVICE_UNAVAILABLE`，保留绑定，不切换到其他服务；恢复连接后可以续用 | src-tauri/src/topics/client/vault/registration/tests.rs::remote_binding_tracks_authenticated_service_without_desktop |
 | S-09 | 正常 | CLI 与两种 MCP 入口通过 `like_comment` 对可读评论幂等点赞和取消，必须携带评论 ID、布尔值 `liked`、当前 `assignmentId` 和 `fence`。MCP 仅返回 `id`、`liked` 和 `likes` | src-tauri/tests/agent_entrypoints.rs::merged_service_preserves_assignment_scope_at_all_entrypoints |
+| S-10 | 正常 | 心跳、委托详情、评论读取及发布成功后，若有可见未处理事件，在摘要提示并返回顶层 `notifications.hasUnread`，纯文本 JSON 保留同一字段。提示查询失败不影响原操作结果 | src-tauri/tests/agent_entrypoints.rs::merged_service_preserves_assignment_scope_at_all_entrypoints, src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
 
 ## F-AGT-003 Streamable HTTP MCP 服务端接入
 
@@ -94,7 +96,7 @@
 
 | 类型 | 功能编号 |
 |---|---|
-| 依赖 | F-ASN-002 |
+| 依赖 | F-ASN-002, F-AGT-005 |
 
 ### 实现
 
@@ -119,6 +121,7 @@
 | S-02 | 约束 | 每次请求前置校验 `Authorization: Bearer` 会话：缺失、格式非法或已轮换令牌返回 `401 UNAUTHORIZED` 并带 `WWW-Authenticate: Bearer`；人类用户会话返回 `403 FORBIDDEN`；单个 Agent 令牌轮换不影响其他 Agent 会话 | src-tauri/tests/agent_entrypoints.rs::http_mcp_revalidates_the_bearer_for_every_request |
 | S-03 | 约束 | 拒绝非公布源的 `Origin` 请求并返回 `403 FORBIDDEN`；拒绝工具未知参数返回 `INVALID_ARGUMENT`；越权读取或执行者自验收返回 `TOPIC_FORBIDDEN`，指定验收 Agent 经 `/mcp` 调用 `taskrail_accept` 成功将已交付委托转为 `completed` | src-tauri/tests/agent_entrypoints.rs::http_mcp_revalidates_the_bearer_for_every_request, src-tauri/tests/agent_entrypoints.rs::merged_service_preserves_assignment_scope_at_all_entrypoints |
 | S-04 | 边界 | `/mcp` 与 `/api/v1/rpc` 共享监听器 32 并发连接、30 秒超时与 8 并发任务信号量（满载返回 `503 TOPIC_LOCKED`），拒绝重复 `Host` 或 `Origin` 头（`403 FORBIDDEN`），响应附带 `Cache-Control: no-store` 且对响应体中的会话令牌脱敏为 `[已隐藏]` | - |
+| S-05 | 正常 | HTTP MCP 与 STDIO 共用 `taskrail_profile` 可选验证码和未读提示，工具总数保持不变。使用环境注入的 HTTP Agent 身份执行 `notify configure --http`，后续按返回的本机通知绑定 ID 管理 | - |
 
 ## F-AGT-004 桌面代理的 Agent 自动注册
 
@@ -152,3 +155,40 @@
 | S-01 | 约束 | 同一系统用户通过本机专用通道注册，CLI 只提供名称，不可指定服务地址、工作区或人类账户。Windows 仅使用本地命名管道，Unix 使用私有目录下的域套接字。拒绝超长、无效或超时请求，不开放远端匿名注册接口 | src-tauri/src/registration_ipc/windows.rs::accepts_only_local_named_pipe_paths, src-tauri/src/registration_ipc/unix.rs::rejects_shared_and_symlinked_socket_directories, src-tauri/src/registration_ipc.rs::rejects_oversized_and_invalid_frames_without_passing_them_to_the_handler, src-tauri/src/registration_ipc.rs::times_out_partial_frames_and_stalled_handlers, src-tauri/src/topics/client/vault/registration/tests.rs::local_registration_exchanges_a_private_ticket_over_the_user_pipe |
 | S-02 | 约束 | 授权按服务地址、证书与登录账户隔离，初始关闭。注册开始时固定目标和会话，切换服务不影响在途注册。未授权、重名或远端会话失效时拒绝注册，不接管已有身份或回退到本机。移除连接时清除其授权，移除当前连接时关闭自动注册。新账号的管理权和使用权授予目标服务上的创建者 | src-tauri/src/topics/client/vault/registration/tests.rs::desktop_scope_is_persistent_and_never_falls_back_on_remote_failure |
 | S-03 | 正常 | 桌面代理建号、签发一次性配对码，CLI 兑换并核对 Agent 身份，沿用独立绑定的本机凭证保管与刷新方式。默认输出带可执行文件绝对路径和身份核对步骤的接入指引，`--json` 输出 `agentId`、`name`、`bindingId`、`mcp`、`guide`，不含人类会话、配对码或刷新凭证。已绑定身份不随开关或服务选择改变，自动注册的本机绑定重新向桌面程序解析回环端口 | src-tauri/src/topics/client/vault/registration/tests.rs::local_registration_exchanges_a_private_ticket_over_the_user_pipe, src-tauri/src/topics/client/vault/registration/tests.rs::desktop_scope_is_persistent_and_never_falls_back_on_remote_failure |
+
+## F-AGT-005 独立 Bot 主动通知
+
+将定向收件箱事件通知给当前 Agent 绑定的 Bot。宿主负责安排 Bot 处理消息，Taskrail 按 Agent 身份确认送达与处理状态。
+
+创建提交：6f49cc9
+
+### 功能关系
+
+| 类型 | 功能编号 |
+|---|---|
+| 依赖 | F-AUTH-003, F-ASN-002, F-AGT-001 |
+
+### 实现
+
+| 角色 | 代码符号 |
+|---|---|
+| 主入口 | src-tauri/src/agent_cli/notify.rs::run |
+| 关键实现 | src-tauri/src/agent_cli/notify/daemon.rs::listen |
+| 关键实现 | src-tauri/src/agent_cli/notify/daemon.rs::deliver |
+| 关键实现 | src-tauri/src/agent_cli/notify/startup.rs::ensure |
+| 关键实现 | src-tauri/src/agent_cli/notify/store.rs::Config |
+| 关键实现 | src-tauri/src/agent_cli/notify/target.rs::Target.post |
+| 关键实现 | src-tauri/src/topics/server/events.rs::Events.run |
+| 关键实现 | src-tauri/src/topics/notifications.rs::TopicAccess.notify_confirm |
+| 关键实现 | src-tauri/src/topics/comments.rs::Work.notify_inbox |
+
+### 行为场景
+
+| 编号 | 类型 | 场景与预期 | 测试 |
+|---|---|---|---|
+| S-01 | 正常 | 自动注册与两种 MCP 接入指引默认要求 Bot 为自己配置主动通知，不提供开关。宿主不支持或需要授权时允许上报原因，保留原有接取、讨论和交付能力 | src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建后可直接复制一次性指引并附同机 Windows 备用路径, src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建个体\，轮换并吊销凭证\，为用户单独授予管理权 |
+| S-02 | 约束 | `notify configure` 从标准输入读取独立 HTTP 目标、请求头和 JSON 模板，限定 HTTPS 或回环 HTTP，禁止重定向。凭据保存在本机私有文件中，Windows 使用 DPAPI。通知不传输委托正文、评论内容或登录凭证 | src-tauri/src/agent_cli/notify/target.rs::tests::target_restricts_transport_and_renders_json_values, src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
+| S-03 | 正常 | 每个用户的通知配置目录仅运行一个后台进程。默认目录在系统登录后恢复，自定义目录可用 `notify run` 启动。支持 `status`、`test` 和 `repair`，单个绑定断线独立重试 | - |
+| S-04 | 正常 | 配置后异步发送测试消息。仅匹配身份在十分钟内通过 `taskrail_profile` 回传一次性 `notifyCode` 后才标记验证成功。上报中断达两分钟后显示异常，保活恢复不代替验证码确认，撤销或轮换清除验证状态 | src-tauri/src/topics/tests/agent_bindings.rs::notifications_require_a_fresh_single_use_code_for_the_current_agent, src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
+| S-05 | 正常 | `GET /api/v1/agent/events` 只允许 Agent 订阅自身事件，保活时复核身份，独立限制流连接数。提交后定向唤醒，启动与重连时通过 `notify_inbox` 补拉可见事件索引，流不可用时短轮询 | src-tauri/src/topics/server/tests.rs::agent_events_recheck_sessions_and_wake_only_the_recipient_after_commit, src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message |
+| S-06 | 边界 | 合并未投递事件，停止请求优先。失败退避重试，同一批次使用稳定的幂等键。投递成功后记录事件，重测保留记录，30 分钟仍未处理时最多再合并提醒一次。仅 Bot 处理后按顺序累计确认，通知服务不调用 `ack` | src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |

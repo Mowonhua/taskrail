@@ -34,4 +34,4 @@
 | 定向委托与待办评论 | [assignments.md](assignments.md) | 待办定向委托内核与防重叠锁定、楼中楼评论与定向通知收件箱、待办行原位交互时间轴及委托设置列表面板 |
 | 行内 Markdown | [markdown-inline.md](markdown-inline.md) | 行内语法排版与删除线定界符判定 |
 | 阅读排版 | [reading.md](reading.md) | 正文字体、字号、宽度与段首缩进等本机阅读参数 |
-| Agent 接入 | [agent.md](agent.md) | 外部 Agent 宿主命令行、工作区连接管理、STDIO MCP 与 Streamable HTTP MCP 接入 |
+| Agent 接入 | [agent.md](agent.md) | 外部 Agent 宿主命令行、工作区连接管理、STDIO MCP、Streamable HTTP MCP 与独立 Bot 主动通知 |
