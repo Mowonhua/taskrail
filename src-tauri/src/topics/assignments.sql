@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS topic_comment_likes (
     PRIMARY KEY(comment_id,actor)
 );
 
--- 队列只记录投递边界。重连时按当前权限读取评论，已确认记录仍用于判定 Agent 可读范围。
+-- 队列只记录投递边界。重连时按当前权限读取评论，讨论资格独立校验。
 CREATE TABLE IF NOT EXISTS topic_inbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     recipient TEXT NOT NULL REFERENCES accounts(id),

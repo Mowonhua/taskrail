@@ -414,6 +414,9 @@ fn restore_topics(conn: &Connection, children: &[&str], snapshot: &[&str]) -> Re
         (SELECT id FROM main.topics WHERE owner_id='local')",
         [],
     )?;
+    conn.execute_batch("DELETE FROM discussion_agents WHERE topic_id IN (SELECT id FROM topics WHERE owner_id='local');
+        DELETE FROM discussion_sync WHERE task IN (SELECT id FROM topic_task_ids WHERE topic_id IN
+        (SELECT id FROM topics WHERE owner_id='local'));")?;
     for table in children.iter().rev() {
         if *table == "topic_task_ids" {
             continue;
@@ -456,7 +459,9 @@ fn restore_topics(conn: &Connection, children: &[&str], snapshot: &[&str]) -> Re
         ))?;
     }
     conn.execute_batch(
-        "INSERT INTO delegation_events(topic_id,assignment_id,actor,state,created_at,reason)
+        "DELETE FROM discussion_changes WHERE task IN (SELECT id FROM topic_task_ids WHERE topic_id IN
+        (SELECT id FROM topics WHERE owner_id='local'));
+        INSERT INTO delegation_events(topic_id,assignment_id,actor,state,created_at,reason)
          SELECT topic_id,id,'local','force_ended',unixepoch()*1000,'备份恢复，未确认停止'
          FROM topic_delegations WHERE state IN ('pending','running','cancelling','delivered')
            AND topic_id IN (SELECT id FROM main.topics WHERE owner_id='local');

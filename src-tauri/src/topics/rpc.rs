@@ -206,9 +206,19 @@ pub(super) enum Rpc {
     TaskActivity {
         topic: String,
     },
-    Comments {
+    Comments(super::reading::Query),
+    Task {
         topic: String,
         task: String,
+    },
+    DiscussionAgents {
+        topic: String,
+        task: String,
+    },
+    RemoveDiscussionAgent {
+        topic: String,
+        task: String,
+        agent: String,
     },
     PostComment(Post),
     EditComment {
@@ -284,6 +294,7 @@ impl Rpc {
                 | Self::ConfirmStop { .. }
                 | Self::ForceEnd { .. }
                 | Self::RestoreTodo { .. }
+                | Self::RemoveDiscussionAgent { .. }
                 | Self::PostComment(_)
                 | Self::EditComment { .. }
                 | Self::LikeComment { .. }
@@ -398,9 +409,11 @@ impl Rpc {
                     Self::Assignments { .. }
                         | Self::Assignment { .. }
                         | Self::TaskActivity { .. }
-                        | Self::Comments { .. }
+                        | Self::DiscussionAgents { .. }
+                        | Self::Task { .. }
                         | Self::NotifyInbox { .. }
                 );
+                let reading = matches!(action, Self::Comments(_));
                 let dispatch = |tx: &rusqlite::Transaction<'_>| {
                     let (actor, kind) = access.identity(tx)?;
                     let work = Work { tx, actor, kind };
@@ -412,7 +425,7 @@ impl Rpc {
                         Self::Assignments { topic, after } => {
                             data(work.assignments(topic.as_deref(), after)?)
                         }
-                        Self::Assignment { id } => work.detail(&id),
+                        Self::Assignment { id } => work.detail(&id, false),
                         Self::Claim { id } => work.change(&id, Change::Claim),
                         Self::Decline { id, reason } => work.change(&id, Change::Decline(reason)),
                         Self::Heartbeat { id, fence } => work.change(&id, Change::Heartbeat(fence)),
@@ -428,7 +441,14 @@ impl Rpc {
                         Self::ForceEnd { id } => work.change(&id, Change::ForceEnd),
                         Self::RestoreTodo { id } => work.change(&id, Change::RestoreTodo),
                         Self::TaskActivity { topic } => work.activity(&topic),
-                        Self::Comments { topic, task } => data(work.comments(&topic, &task)?),
+                        Self::Comments(q) => work.query_comments(q),
+                        Self::Task { topic, task } => work.task_detail(&topic, &task),
+                        Self::DiscussionAgents { topic, task } => {
+                            work.discussion_agents(&topic, &task)
+                        }
+                        Self::RemoveDiscussionAgent { topic, task, agent } => {
+                            work.remove_discussion_agent(&topic, &task, &agent)
+                        }
                         Self::PostComment(input) => data(work.post(input)?),
                         Self::EditComment {
                             id,
@@ -467,7 +487,14 @@ impl Rpc {
                         _ => Err(TopicError::invalid("不支持的委托操作。")),
                     }
                 };
-                if read_only {
+                if reading {
+                    let mut conn = repo.connect()?;
+                    let tx =
+                        conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    let result = dispatch(&tx)?;
+                    tx.commit()?;
+                    Ok(result)
+                } else if read_only {
                     let mut connection = repo.connect()?;
                     let tx = connection.transaction()?;
                     dispatch(&tx)

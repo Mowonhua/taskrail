@@ -210,6 +210,20 @@ pub(super) async fn serve(
         .map_err(std::io::Error::other)?;
     let mcp = backend.mcp(origin)?;
     let mut connections = JoinSet::new();
+    let repo = backend.repo().clone();
+    connections.spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(86400)).await;
+            let repo = repo.clone();
+            if let Err(err) =
+                tokio::task::spawn_blocking(move || repo.write(super::super::reading::purge))
+                    .await
+                    .unwrap_or_else(|e| Err(TopicError::storage(e)))
+            {
+                eprintln!("清理讨论阅读记录失败：{err:?}");
+            }
+        }
+    });
     let sockets = Arc::new(Semaphore::new(32));
     let limits = Limits {
         jobs: Arc::new(Semaphore::new(8)),

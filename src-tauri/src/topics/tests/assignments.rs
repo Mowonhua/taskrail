@@ -59,6 +59,23 @@ fn inbox(repo: &TopicRepository, token: &str) -> Value {
     call(repo, token, "inbox", json!({}))
 }
 
+fn notification_comments(repo: &TopicRepository, token: &str, event: &Value) -> Value {
+    assert!(event.get("comments").is_none());
+    let mode = if event["rootId"].is_string() {
+        "thread"
+    } else {
+        "single"
+    };
+    call(
+        repo,
+        token,
+        "comments",
+        json!({"topic":event["topic"],"task":event["task"],
+        "mode":mode,"rootId":event["rootId"],"commentId":event["commentId"]}),
+    )["items"]
+        .take()
+}
+
 fn save_tree(input: CreateTopic, rev: u64) -> SaveTopic {
     SaveTopic {
         id: TOPIC.to_owned(),
@@ -358,7 +375,10 @@ fn edited_mentions_notify_added_accounts_once_and_keep_the_claim_boundary() {
     let events = inbox(&repo, token);
     assert_eq!(events[0]["kind"], "mention");
     assert_eq!(events[0]["assignmentId"], id);
-    assert_eq!(events[0]["comments"], json!([saved]));
+    assert_eq!(
+        notification_comments(&repo, token, &events[0]),
+        json!([saved])
+    );
     edit["body"] = json!("🍀 @test 修改正文");
     call(&repo, LOCAL, "edit_comment", edit.clone());
     assert_eq!(inbox(&repo, token).as_array().unwrap().len(), 1);
@@ -380,7 +400,7 @@ fn edited_mentions_notify_added_accounts_once_and_keep_the_claim_boundary() {
             json!({"id":comment["id"],"assignmentId":id,"fence":fence,"liked":true}),
         )
     };
-    assert!(like(&hidden, 2).is_err());
+    assert_eq!(like(&hidden, 2).unwrap()["liked"], true);
     assert!(like(&old, 1).is_err());
     assert_eq!(like(&old, 2).unwrap()["liked"], true);
 }
@@ -406,7 +426,13 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     assert_eq!(claim["context"], json!(["- [ ] C"]));
     assert_eq!(claim["comments"], json!([]));
     let target = json!({"topic":TOPIC,"task":LEAF});
-    assert_eq!(call(&repo, token, "comments", target.clone()), json!([]));
+    assert_eq!(
+        call(&repo, token, "comments", target.clone())["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     post(&repo, LEAF, "@小墨");
     call(
         &repo,
@@ -415,7 +441,7 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
         json!({"topic":TOPIC,"task":LEAF,"body":"只讨论","mentions":[other.profile.id],"replyTo":root["id"]}),
     );
     assert_eq!(inbox(&repo, token), json!([]));
-    assert_eq!(inbox(&repo, &other.session.token), json!([]));
+    assert_eq!(inbox(&repo, &other.session.token)[0]["kind"], "mention");
     let mention = call(
         &repo,
         LOCAL,
@@ -430,7 +456,8 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     );
     let events = inbox(&repo, token);
     assert_eq!(events.as_array().unwrap().len(), 1);
-    let floor = events[0]["comments"].as_array().unwrap();
+    let page = notification_comments(&repo, token, &events[0]);
+    let floor = page.as_array().unwrap();
     assert_eq!(
         floor
             .iter()
@@ -439,8 +466,11 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
         ["旧楼", "只讨论", "请看"]
     );
     assert_eq!(
-        call(&repo, token, "comments", target.clone()),
-        events[0]["comments"]
+        call(&repo, token, "comments", target.clone())["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
     );
     call(&repo, token, "ack", json!({"through":events[0]["id"]}));
     let answer = call(
@@ -474,7 +504,13 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
         json!([{"id":first[0]["id"],"kind":"reply","assignmentId":id,
             "commentId":first[0]["commentId"],"createdAt":first[0]["createdAt"]}])
     );
-    assert_eq!(first[0]["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        notification_comments(&repo, token, &first[0])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let next = call(&repo, token, "inbox", json!({"after":first[0]["id"]}));
     assert_eq!(next.as_array().unwrap().len(), 1);
     assert_eq!(next[0]["kind"], "mention");
@@ -488,7 +524,13 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
         json!([{"id":next[0]["id"],"kind":"mention","assignmentId":id,
             "commentId":next[0]["commentId"],"createdAt":next[0]["createdAt"]}])
     );
-    assert_eq!(next[0]["comments"].as_array().unwrap().len(), 7);
+    assert_eq!(
+        notification_comments(&repo, token, &next[0])
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
     assert_eq!(
         call(&repo, token, "inbox", json!({"newestFirst":true,"limit":1})),
         next
@@ -515,8 +557,8 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     )
     .is_err());
     call(&repo, LOCAL, "restore_todo", json!({"id":id}));
-    assert_eq!(inbox(&repo, token), json!([]));
-    assert!(rpc(&repo, token, "comments", target).is_err());
+    assert_eq!(inbox(&repo, token)[0]["assignmentId"], Value::Null);
+    assert!(rpc(&repo, token, "comments", target).is_ok());
     assert_eq!(
         call(&repo, LOCAL, "task_activity", json!({"topic":TOPIC}))[1]["commentCount"],
         9
@@ -555,7 +597,7 @@ fn review_is_explicit_and_only_the_delegator_owner_or_reviewer_can_accept() {
     let notice = inbox(&repo, review);
     assert_eq!(notice[0]["kind"], "delivery");
     assert_eq!(
-        notice[0]["comments"][0]["mentions"],
+        notification_comments(&repo, review, &notice[0])[0]["mentions"],
         json!([reviewer.profile.id])
     );
     assert_eq!(inbox(&repo, LOCAL), json!([]));
@@ -871,7 +913,10 @@ fn reviewer_discussion_only_reaches_executor_on_explicit_contact_and_rechecks_se
     answer["mentions"] = json!([agent.profile.id]);
     call(&repo, &reviewer.session.token, "post_comment", answer);
     assert_eq!(
-        inbox(&repo, token)[0]["comments"].as_array().unwrap().len(),
+        notification_comments(&repo, token, &inbox(&repo, token)[0])
+            .as_array()
+            .unwrap()
+            .len(),
         4
     );
     repo.local()
@@ -937,4 +982,199 @@ fn delete_agent_preserves_history_and_releases_name() {
     );
     assert_eq!(comments[0]["body"], "记录");
     assert_eq!(comments[0]["author"]["name"], "已注销 Agent");
+}
+
+#[test]
+fn standalone_discussion_grants_only_the_named_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "讨论");
+    let stranger = new_agent(&repo, "路人");
+    let token = &agent.session.token;
+    let target = json!({"topic":TOPIC,"task":FIRST});
+    let people = call(&repo, LOCAL, "discussion_agents", target.clone());
+    assert_eq!(people["candidates"].as_array().unwrap().len(), 2);
+    assert!(rpc(&repo, token, "task", target.clone()).is_err());
+    let root = post(&repo, FIRST, "早期讨论");
+    let invite = json!({"topic":TOPIC,"task":FIRST,"body":"请看","mentions":[agent.profile.id]});
+    let commenter = member(&repo, TopicRole::Commenter);
+    assert_eq!(
+        call(
+            &repo,
+            &commenter.session.token,
+            "post_comment",
+            invite.clone()
+        )["mentions"],
+        json!([])
+    );
+    assert!(rpc(&repo, token, "task", target.clone()).is_err());
+    call(&repo, LOCAL, "post_comment", invite);
+    let detail = call(&repo, token, "task", target.clone());
+    assert_eq!(detail["text"], "- [ ] P\n  - [ ] A\n  - [ ] B");
+    assert_eq!(detail["tasks"], json!([FIRST, LEAF, SIBLING]));
+    assert_eq!(detail["discussion"]["total"], 3);
+    assert!(detail.get("workDir").is_none());
+    for task in [LEAF, SECOND] {
+        assert!(rpc(&repo, token, "comments", json!({"topic":TOPIC,"task":task})).is_err());
+    }
+    assert_eq!(inbox(&repo, token)[0]["assignmentId"], Value::Null);
+    let reply = call(
+        &repo,
+        token,
+        "post_comment",
+        json!({"topic":TOPIC,"task":FIRST,"body":"答复",
+        "mentions":[stranger.profile.id],"replyTo":root["id"]}),
+    );
+    assert_eq!(reply["mentions"], json!([]));
+    assert!(rpc(&repo, &stranger.session.token, "task", target.clone()).is_err());
+    assert_eq!(
+        call(
+            &repo,
+            token,
+            "like_comment",
+            json!({"id":root["id"],"liked":true})
+        )["liked"],
+        true
+    );
+    let remove = json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id});
+    assert!(rpc(
+        &repo,
+        &commenter.session.token,
+        "remove_discussion_agent",
+        remove.clone()
+    )
+    .is_err());
+    call(&repo, LOCAL, "remove_discussion_agent", remove);
+    assert_eq!(inbox(&repo, token), json!([]));
+    assert!(rpc(&repo, token, "comments", target.clone()).is_err());
+    let id = delegate(&repo, FIRST, &agent);
+    call(&repo, token, "claim", json!({"id":id}));
+    let remove = json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id});
+    assert!(rpc(&repo, LOCAL, "remove_discussion_agent", remove.clone()).is_err());
+    call(
+        &repo,
+        token,
+        "deliver",
+        json!({"id":id,"fence":1,"body":"完成"}),
+    );
+    call(&repo, LOCAL, "accept", json!({"id":id}));
+    assert!(rpc(&repo, token, "task", target).is_ok());
+    let posted = call(
+        &repo,
+        token,
+        "post_comment",
+        json!({"topic":TOPIC,"task":FIRST,"body":"补充"}),
+    );
+    assert_eq!(posted["body"], "补充");
+    call(&repo, LOCAL, "remove_discussion_agent", remove);
+    assert!(rpc(
+        &repo,
+        token,
+        "post_comment",
+        json!({"topic":TOPIC,"task":FIRST,"body":"失效"})
+    )
+    .is_err());
+}
+
+#[test]
+fn discussion_pages_track_versions_and_expire_after_three_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "讨论");
+    let token = &agent.session.token;
+    let read = |mode: &str, mut options: Value| {
+        options["topic"] = json!(TOPIC);
+        options["task"] = json!(FIRST);
+        options["mode"] = json!(mode);
+        call(&repo, token, "comments", options)
+    };
+    let root = call(
+        &repo,
+        LOCAL,
+        "post_comment",
+        json!({"topic":TOPIC,"task":FIRST,"body":"起点","mentions":[agent.profile.id]}),
+    );
+    assert_eq!(read("changes", json!({}))["syncRequired"], true);
+    assert_eq!(read("overview", json!({}))["items"][0]["preview"], "起点");
+    let first = post(&repo, FIRST, "第一");
+    let second = post(&repo, FIRST, "第二");
+    let third = post(&repo, FIRST, "第三");
+    let page = read("thread", json!({"rootId":second["id"]}));
+    assert_eq!(page["items"][0]["body"], "第二");
+    assert_eq!(page["discussion"]["newComments"], 2);
+    let previous = super::super::delegation::now() - 86_400_000;
+    repo.write(|tx| {
+        tx.execute("UPDATE discussion_sync SET synced_at=?1", [previous])?;
+        Ok(())
+    })
+    .unwrap();
+    let delta = read("changes", json!({"limit":1}));
+    let preserved: i64 = repo
+        .connect()
+        .unwrap()
+        .query_row("SELECT synced_at FROM discussion_sync", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(preserved, previous);
+    assert_eq!(delta["items"][0]["id"], first["id"]);
+    assert_eq!(delta["hasMore"], true);
+    let next = read("changes", json!({"cursor":delta["nextCursor"]}));
+    assert_eq!(next["items"][0]["id"], third["id"]);
+    assert_eq!(next["hasMore"], false);
+    call(
+        &repo,
+        LOCAL,
+        "edit_comment",
+        json!({"id":second["id"],"body":"第二改"}),
+    );
+    call(&repo, LOCAL, "delete_comment", json!({"id":third["id"]}));
+    let changes = read("changes", json!({}));
+    assert_eq!(changes["items"][0]["body"], "第二改");
+    assert_eq!(
+        changes["items"][1],
+        json!({"id":third["id"],"change":"deleted"})
+    );
+    assert_eq!(read("changes", json!({}))["items"], json!([]));
+    let result = read("search", json!({"query":"第二","author":LOCAL_ACTOR}));
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    let newest = read("all", json!({"limit":2}));
+    assert_eq!(newest["items"][0]["id"], first["id"]);
+    assert_eq!(
+        read("all", json!({"cursor":newest["nextCursor"]}))["items"][0]["id"],
+        root["id"]
+    );
+    let long = post(&repo, FIRST, &"🌱".repeat(8002));
+    let page = read("single", json!({"commentId":long["id"]}));
+    assert_eq!(page["items"][0]["partial"], true);
+    assert_eq!(page["discussion"]["newComments"], 1);
+    let tail = read(
+        "single",
+        json!({"commentId":long["id"],"cursor":page["nextCursor"]}),
+    );
+    assert_eq!(tail["items"][0]["body"], "🌱🌱");
+    assert_eq!(tail["discussion"]["newComments"], 0);
+    assert_eq!(read("auto", json!({}))["mode"], "overview");
+    assert_eq!(inbox(&repo, token).as_array().unwrap().len(), 1);
+    let time = super::super::delegation::now() - 3 * 86400000;
+    repo.write(|tx| {
+        tx.execute("UPDATE discussion_sync SET synced_at=?1", [time])?;
+        tx.execute("UPDATE discussion_reads SET fetched_at=?1", [time])?;
+        tx.execute("UPDATE discussion_changes SET changed_at=?1", [time])?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(read("changes", json!({}))["syncRequired"], true);
+    let reopened = open(&dir);
+    for table in ["discussion_sync", "discussion_reads", "discussion_changes"] {
+        assert!(!reopened
+            .connect()
+            .unwrap()
+            .prepare(&format!("SELECT 1 FROM {table}"))
+            .unwrap()
+            .exists([])
+            .unwrap());
+    }
+    assert_eq!(read("overview", json!({}))["discussion"]["total"], 4);
+    assert_eq!(read("changes", json!({}))["items"], json!([]));
 }

@@ -64,8 +64,6 @@ pub(super) struct Assignment {
     created_at: i64,
     pub updated_at: i64,
     pub timed_out: bool,
-    #[serde(skip)]
-    pub history_through: i64,
 }
 
 pub(super) enum Change {
@@ -133,7 +131,6 @@ impl Assignment {
             created_at: r.get("created_at")?,
             updated_at,
             timed_out,
-            history_through: r.get("history_through")?,
         })
     }
 
@@ -327,7 +324,7 @@ impl Work<'_> {
         Ok(result)
     }
 
-    pub fn detail(&self, id: &str) -> Result<Value> {
+    pub fn detail(&self, id: &str, claim: bool) -> Result<Value> {
         let a = Assignment::load(self.tx, id)?;
         if !self.visible(&a)? {
             return Err(forbidden());
@@ -350,6 +347,7 @@ impl Work<'_> {
         let mut text = None;
         let mut tasks = Vec::new();
         let mut comments = Vec::new();
+        let mut discussion = Value::Null;
         let mut context = Vec::<String>::new();
         let mut work_dir = None;
         if self.kind == AccountKind::User || a.participates(self.tx, &self.actor)? {
@@ -370,13 +368,27 @@ impl Work<'_> {
                 let root = doc.task(&a.task)?;
                 text = Some(doc.fragment(root.from, root.to)?);
                 tasks = doc.group(root).iter().map(|t| t.id.clone()).collect();
-                comments = self.group_comments(&a, &tasks)?;
+                if self.kind == AccountKind::User {
+                    comments = self.group_comments(&a.topic, &tasks, false)?;
+                } else {
+                    if claim && a.include_history {
+                        comments = self.group_comments(&a.topic, &tasks, true)?;
+                    }
+                    discussion = self.discussion_summary(&a.task)?;
+                }
             }
         }
-        Ok(json!({
+        let mut detail = json!({
             "assignment": a, "events": events, "text": text, "tasks": tasks,
-            "comments": comments, "context": context, "workDir": work_dir
-        }))
+            "context": context, "workDir": work_dir
+        });
+        if self.kind == AccountKind::User || claim {
+            detail["comments"] = Value::Array(comments);
+        }
+        if !discussion.is_null() {
+            detail["discussion"] = discussion;
+        }
+        Ok(detail)
     }
 }
 
@@ -472,6 +484,14 @@ impl Work<'_> {
                                      ELSE history_through END WHERE id=?4",
             params![a.state, a.updated_at, a.fence, id, claim],
         )?;
+        if claim {
+            self.join_assignment(&a, &a.agent.id)?;
+        }
+        if next == "delivered" {
+            if let Some(p) = &a.reviewer {
+                self.join_assignment(&a, &p.id)?;
+            }
+        }
         if !heartbeat {
             a.event(self, reason.as_deref(), comment.as_deref())?;
             match next {
@@ -483,7 +503,7 @@ impl Work<'_> {
             }
         }
         if claim {
-            self.detail(id)
+            self.detail(id, true)
         } else {
             Ok(json!(a))
         }

@@ -51,7 +51,7 @@ pub(super) struct Comment {
     topic: String,
     task: String,
     author: Profile,
-    body: String,
+    pub body: String,
     root_id: String,
     reply_to: Option<String>,
     mentions: BTreeSet<String>,
@@ -60,7 +60,7 @@ pub(super) struct Comment {
     #[serde(skip)]
     seq: i64,
     created_at: i64,
-    updated_at: i64,
+    pub updated_at: i64,
     likes: i64,
     liked: bool,
 }
@@ -113,13 +113,18 @@ impl Work<'_> {
         })
     }
 
-    fn comment(&self, id: &str) -> Result<Comment> {
+    pub(super) fn comment(&self, id: &str) -> Result<Comment> {
         let mut stmt = self.tx.prepare(&format!("{SELECT} WHERE c.id=?2"))?;
         let mut rows = stmt.query(params![self.actor, id])?;
         self.comment_row(rows.next()?.ok_or_else(forbidden)?)
     }
 
-    fn access_task(&self, topic: &str, task: &str, write: bool) -> Result<Option<Assignment>> {
+    pub(super) fn access_task(
+        &self,
+        topic: &str,
+        task: &str,
+        write: bool,
+    ) -> Result<Option<Assignment>> {
         if self.kind == AccountKind::User {
             repository::authorize(
                 self.tx,
@@ -152,7 +157,7 @@ impl Work<'_> {
                 }
             }
         }
-        if self.kind == AccountKind::Agent {
+        if self.kind == AccountKind::Agent && !self.discussion_member(topic, task, &self.actor)? {
             return Err(forbidden());
         }
         if let Some(doc) = doc {
@@ -163,45 +168,38 @@ impl Work<'_> {
         Ok(None)
     }
 
-    pub fn group_comments(&self, a: &Assignment, tasks: &[String]) -> Result<Vec<Comment>> {
-        self.read_comments(&a.topic, tasks, Some(a))
-    }
-
-    fn read_comments(
+    pub(super) fn group_comments(
         &self,
         topic: &str,
         tasks: &[String],
-        a: Option<&Assignment>,
-    ) -> Result<Vec<Comment>> {
-        let history = a
-            .filter(|a| a.include_history)
-            .map_or(0, |a| a.history_through);
-        let mut stmt = self.tx.prepare(&format!(
-            "{SELECT}
-            WHERE c.topic_id=?2 AND c.task IN (SELECT value FROM json_each(?3))
-              AND (?4 OR c.seq<=?5 OR (c.assignment_id=?6 AND c.author=?1)
-                   OR EXISTS(SELECT 1 FROM topic_inbox i WHERE i.assignment_id=?6 AND i.recipient=?1
-                      AND (i.comment_id=c.id OR (i.root_id=c.root_id AND i.through_seq>=c.seq))))
-            ORDER BY c.seq"
+        claim: bool,
+    ) -> Result<Vec<Value>> {
+        let mut stmt=self.tx.prepare(&format!(
+            "{SELECT} WHERE c.topic_id=?2 AND c.task IN (SELECT value FROM json_each(?3)) ORDER BY c.seq"
         ))?;
-        let mut rows = stmt.query(params![
-            self.actor,
-            topic,
-            json!(tasks).to_string(),
-            self.kind == AccountKind::User,
-            history,
-            a.map(|a| &a.id)
-        ])?;
+        let mut rows = stmt.query(params![self.actor, topic, json!(tasks).to_string()])?;
         let mut comments = Vec::new();
+        let mut budget = super::reading::BUDGET;
         while let Some(row) = rows.next()? {
-            comments.push(self.comment_row(row)?);
+            let mut comment = self.comment_row(row)?;
+            if claim {
+                let count = comment.body.chars().count();
+                if budget == 0 || comments.len() == 20 {
+                    break;
+                }
+                if count > budget {
+                    comment.body = comment.body.chars().take(budget).collect();
+                    let mut item = json!(comment);
+                    item["partial"] = json!(true);
+                    comments.push(item);
+                    break;
+                }
+                budget -= count;
+                self.record_read(&comment)?;
+            }
+            comments.push(json!(comment));
         }
         Ok(comments)
-    }
-
-    pub fn comments(&self, topic: &str, task: &str) -> Result<Vec<Comment>> {
-        let a = self.access_task(topic, task, false)?;
-        self.read_comments(topic, &[task.to_owned()], a.as_ref())
     }
 
     fn check_write(
@@ -210,7 +208,7 @@ impl Work<'_> {
         id: Option<&str>,
         fence: Option<i64>,
     ) -> Result<()> {
-        if self.kind == AccountKind::Agent || id.is_some() || fence.is_some() {
+        if (self.kind == AccountKind::Agent && a.is_some()) || id.is_some() || fence.is_some() {
             a.ok_or_else(forbidden)?.lease(id, fence)?;
         }
         Ok(())
@@ -229,18 +227,26 @@ impl Work<'_> {
         )
     }
 
-    fn recipient(&self, topic: &str, target: &str, a: Option<&Assignment>) -> Result<bool> {
+    fn recipient(
+        &self,
+        topic: &str,
+        task: &str,
+        target: &str,
+        a: Option<&Assignment>,
+    ) -> Result<bool> {
         if let Some(a) = a {
             if a.participates(self.tx, target)? {
                 return Ok(true);
             }
         }
-        can_read(self.tx, topic, target, TopicRole::Viewer)
+        Ok(self.discussion_member(topic, task, target)?
+            || can_read(self.tx, topic, target, TopicRole::Viewer)?)
     }
 
     fn encode_mentions(
         &self,
         topic: &str,
+        task: &str,
         body: &str,
         a: Option<&Assignment>,
         targets: Vec<String>,
@@ -248,7 +254,7 @@ impl Work<'_> {
     ) -> Result<String> {
         let mut ids = BTreeSet::new();
         for target in targets {
-            if self.recipient(topic, &target, a)? {
+            if self.recipient(topic, task, &target, a)? || self.invite(topic, task, &target)? {
                 ids.insert(target);
             }
         }
@@ -290,22 +296,15 @@ impl Work<'_> {
         let mut recipients = BTreeSet::new();
         if let Some(reply) = reply_to {
             let parent = self.comment(reply)?;
-            if parent.topic != topic
-                || parent.task != task
-                || (self.kind == AccountKind::Agent
-                    && !self
-                        .read_comments(topic, &[task.to_owned()], a)?
-                        .iter()
-                        .any(|c| c.id == reply))
-            {
+            if parent.topic != topic || parent.task != task {
                 return Err(forbidden());
             }
             root_id = parent.root_id;
-            if self.recipient(topic, &parent.author.id, a)? {
+            if self.recipient(topic, task, &parent.author.id, a)? {
                 recipients.insert(parent.author.id);
             }
         }
-        let encoded = self.encode_mentions(topic, body, a, mentions, spans)?;
+        let encoded = self.encode_mentions(topic, task, body, a, mentions, spans)?;
         let time = now();
         let assignment = a.map(|a| &a.id);
         self.tx.execute(
@@ -347,24 +346,7 @@ impl Work<'_> {
             } else {
                 "reply"
             };
-            let mut whole_thread = mentioned;
-            if let Some(active) = a {
-                // 关闭历史后，只有用户的显式提及可首次向 Agent 分享接取前的楼层。
-                if mentioned
-                    && self.kind == AccountKind::Agent
-                    && !active.include_history
-                    && (active.agent.id == target || active.reviewer(&target))
-                {
-                    whole_thread = !self
-                        .tx
-                        .prepare(
-                            "SELECT 1 FROM topic_comments WHERE id=?1 AND seq<=?2
-                         AND NOT EXISTS(SELECT 1 FROM topic_inbox WHERE assignment_id=?3
-                            AND recipient=?4 AND root_id=?1)",
-                        )?
-                        .exists(params![root_id, active.history_through, active.id, target])?;
-                }
-            }
+            let whole_thread = mentioned;
             self.tx.execute(
                 "INSERT INTO topic_inbox(recipient,topic_id,task,assignment_id,kind,created_at,comment_id,root_id,through_seq)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
@@ -383,14 +365,6 @@ impl Work<'_> {
         let old = self.comment(id)?;
         let a = self.access_task(&old.topic, &old.task, true)?;
         self.check_write(a.as_ref(), assignment, fence)?;
-        if self.kind == AccountKind::Agent
-            && !self
-                .read_comments(&old.topic, std::slice::from_ref(&old.task), a.as_ref())?
-                .iter()
-                .any(|c| c.id == id)
-        {
-            return Err(forbidden());
-        }
         let edited = matches!(edit, Edit::Body { .. });
         let deleted = matches!(edit, Edit::Delete);
         match edit {
@@ -413,14 +387,19 @@ impl Work<'_> {
             } => {
                 validate_body(&body)?;
                 let encoded = match mentions {
-                    Some(targets) => {
-                        self.encode_mentions(&old.topic, &body, a.as_ref(), targets, mention_spans)?
-                    }
+                    Some(targets) => self.encode_mentions(
+                        &old.topic,
+                        &old.task,
+                        &body,
+                        a.as_ref(),
+                        targets,
+                        mention_spans,
+                    )?,
                     None => json!(old.mentions).to_string(),
                 };
                 self.tx.execute(
                     "UPDATE topic_comments SET body=?1,updated_at=?2,mentions=?3 WHERE id=?4",
-                    params![body, now(), encoded, id],
+                    params![body, now().max(old.updated_at + 1), encoded, id],
                 )?;
             }
             Edit::Delete => {
@@ -528,7 +507,8 @@ impl Work<'_> {
         while result.len() < limit {
             let Some(row) = rows.next()? else { break };
             let topic: String = row.get(1)?;
-            let assignment: Option<String> = row.get(3)?;
+            let mut assignment: Option<String> = row.get(3)?;
+            let task: String = row.get(2)?;
             let kind: String = row.get(4)?;
             if self.kind == AccountKind::User {
                 if !can_read(self.tx, &topic, &self.actor, TopicRole::Viewer)? {
@@ -540,6 +520,19 @@ impl Work<'_> {
                     if !a.timed_out || a.updated_at > row.get::<_, i64>(5)? {
                         continue;
                     }
+                }
+            } else if matches!(kind.as_str(), "mention" | "reply") {
+                match self.access_task(&topic, &task, false) {
+                    Ok(a) => assignment = a.map(|a| a.id),
+                    Err(e)
+                        if matches!(
+                            e.code,
+                            "TOPIC_FORBIDDEN" | "TASK_NOT_FOUND" | "TOPIC_NOT_FOUND"
+                        ) =>
+                    {
+                        continue
+                    }
+                    Err(e) => return Err(e),
                 }
             } else {
                 let Some(id) = &assignment else {
@@ -554,14 +547,21 @@ impl Work<'_> {
                 }
                 match kind.as_str() {
                     "pending" | "cancelling" if a.state == kind && self.actor == a.agent.id => {}
-                    "mention" | "reply" | "delivery" if a.participates(self.tx, &self.actor)? => {}
+                    "delivery" if a.participates(self.tx, &self.actor)? => {}
                     _ => continue,
                 }
             }
             let comment: Option<String> = row.get(6)?;
-            if index_only {
+            if index_only || self.kind == AccountKind::Agent {
                 let mut entry = json!({"id":row.get::<_,i64>(0)?, "kind":kind,
                     "assignmentId":assignment, "createdAt":row.get::<_,i64>(5)?});
+                if !index_only {
+                    entry["topic"] = Value::String(topic);
+                    entry["task"] = Value::String(task);
+                    if let Some(root) = row.get::<_, Option<String>>(7)? {
+                        entry["rootId"] = Value::String(root);
+                    }
+                }
                 if let Some(id) = comment {
                     entry["commentId"] = Value::String(id);
                 }
@@ -588,7 +588,7 @@ impl Work<'_> {
             result.push(
                 json!({"id":row.get::<_,i64>(0)?,"topic":topic,"task":row.get::<_,String>(2)?,
                 "assignmentId":assignment,"kind":kind,"createdAt":row.get::<_,i64>(5)?,
-                "commentId":comment,"comments":comments}),
+                "commentId":comment,"rootId":row.get::<_,Option<String>>(7)?,"comments":comments}),
             );
         }
         Ok(result)
