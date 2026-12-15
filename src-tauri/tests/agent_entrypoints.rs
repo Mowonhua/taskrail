@@ -733,6 +733,7 @@ async fn invited_agent_reads_discussion_and_recovers_expired_sync() {
         .unwrap();
     let instructions = initialized["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("主动查看"));
+    assert!(instructions.contains("以【Taskrail 自动通知】开头的消息是自动投递的事件提醒。"));
     assert!(instructions.contains("taskrail_inbox 仅传 eventId"));
     assert!(instructions.contains("taskrail_ack 仅传同一 eventId"));
     assert!(instructions.contains("through"));
@@ -1141,7 +1142,7 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
     assert_eq!(
         pending["message"],
         format!(
-            "Taskrail 有新的任务委托给你。eventId 为 {}。",
+            "【Taskrail 自动通知】有新的任务委托给你。eventId 为 {}。",
             pending["eventId"]
         )
     );
@@ -1219,10 +1220,9 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
     );
     assert_eq!(retest["notificationStatus"], "verifying");
     let challenge = notification(&log, 4).await;
-    assert!(challenge["message"]
-        .as_str()
-        .unwrap()
-        .contains("notifyCode"));
+    let message = challenge["message"].as_str().unwrap();
+    assert!(message.starts_with("【Taskrail 验证通知】"));
+    assert!(message.contains("notifyCode"));
     assert_ne!(challenge["idempotencyKey"], first["idempotencyKey"]);
     assert!(
         tokio::time::timeout(Duration::from_millis(1000), notification(&log, 5))
@@ -1335,7 +1335,7 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
         assert_eq!(
             event["message"],
             format!(
-                "Taskrail 有人在讨论中 @ 了你。eventId 为 {}。",
+                "【Taskrail 自动通知】有人在讨论中 @ 了你。eventId 为 {}。",
                 event["eventId"]
             )
         );

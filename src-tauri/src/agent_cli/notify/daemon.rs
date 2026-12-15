@@ -277,7 +277,7 @@ async fn listen(
             let testing = !state.test_sent && now().saturating_sub(config.created) < 600;
             let result = if testing {
                 let message = format!(
-                    "Taskrail 主动通知验证。请仅在绑定的目标 Bot 调用 taskrail_profile，传入 notifyCode 为 {}。无需回复验证码。",
+                    "【Taskrail 验证通知】请仅在绑定的目标 Bot 调用 taskrail_profile，传入 notifyCode 为 {}。无需回复验证码。",
                     config.code
                 );
                 let result = config.target.send(json!({
@@ -344,7 +344,7 @@ impl Event {
             "mention" => "有人在讨论中 @ 了你",
             _ => "有新通知",
         };
-        let message = format!("Taskrail {summary}。eventId 为 {}。", self.id);
+        let message = format!("【Taskrail 自动通知】{summary}。eventId 为 {}。", self.id);
         json!({
             "version": 1, "bindingId": config.id, "agentId": config.agent,
             "idempotencyKey": key, "kind": self.kind, "message": message,
