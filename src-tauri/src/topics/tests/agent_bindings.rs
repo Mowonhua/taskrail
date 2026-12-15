@@ -38,7 +38,15 @@ fn notifications_require_a_fresh_single_use_code_for_the_current_agent() {
     let first = repo.local().create_agent("A", None).unwrap();
     let other = repo.local().create_agent("B", None).unwrap();
     let token = Some(first.session.token.as_str());
-    let status = || call(&repo, "agents", json!({}))[0]["notificationStatus"].clone();
+    let status = || {
+        let listed = call(&repo, "agents", json!({}))[0]["notificationStatus"].clone();
+        let binding = call(&repo, "agent_binding", json!({"agent":first.profile.id}));
+        assert_eq!(
+            binding["notificationStatus"].as_str().unwrap_or("pending"),
+            listed
+        );
+        listed
+    };
     let report = |params| rpc(&repo, token, "notify_status", params);
     let confirm =
         |token: Option<&str>, code: &str| rpc(&repo, token, "notify_confirm", json!({"code":code}));

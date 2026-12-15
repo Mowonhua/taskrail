@@ -20,6 +20,8 @@ pub(super) struct AgentBinding {
     state: String,
     binding_id: Option<String>,
     expires: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notification_status: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -41,14 +43,16 @@ pub(super) struct PairedAgent {
 fn binding(tx: &Transaction<'_>, agent: &str) -> Result<AgentBinding> {
     Ok(tx
         .query_row(
-            "SELECT state,binding_id,expires FROM active_agent_connections
-             WHERE agent_id=?1 ORDER BY expires DESC LIMIT 1",
+            "SELECT c.state,c.binding_id,c.expires,n.status FROM active_agent_connections c
+             LEFT JOIN agent_notification_status n ON n.agent_id=c.agent_id
+             WHERE c.agent_id=?1 ORDER BY c.expires DESC LIMIT 1",
             [agent],
             |row| {
                 Ok(AgentBinding {
                     state: row.get(0)?,
                     binding_id: row.get(1)?,
                     expires: row.get(2)?,
+                    notification_status: row.get(3)?,
                 })
             },
         )
@@ -57,6 +61,7 @@ fn binding(tx: &Transaction<'_>, agent: &str) -> Result<AgentBinding> {
             state: "none".into(),
             binding_id: None,
             expires: None,
+            notification_status: None,
         }))
 }
 

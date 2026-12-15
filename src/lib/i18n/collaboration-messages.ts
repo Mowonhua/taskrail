@@ -262,7 +262,6 @@ export const collaborationMessages: Readonly<Record<string, string>> = {
   "主动通知等待验证": "Notifications awaiting verification",
   "主动通知正常": "Notifications active",
   "主动通知连接异常": "Notification connection error",
-  "刷新状态": "Refresh status",
   "传输方式": "Transport",
   "接入状态": "Connection status",
   "尚未接入": "Not connected",

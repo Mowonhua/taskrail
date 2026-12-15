@@ -65,6 +65,7 @@ export interface AgentGrant {
 
 export interface AgentBinding {
   state: 'none' | 'pending' | 'paired' | 'http';
+  notificationStatus?: AgentGrant['notificationStatus'];
   bindingId: string | null;
   expires: number | null;
 }

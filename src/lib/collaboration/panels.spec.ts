@@ -406,13 +406,18 @@ describe('共享成员', () => {
 });
 
 describe('Agent 管理', () => {
-  it('刷新当前 Agent 的主动通知状态并保留选中项', async () => {
+  it('仅在接入 MCP 页自动更新当前 Agent 的主动通知状态', async () => {
+    vi.useFakeTimers();
     const next = { ...grant, profile: { ...agent, id: 'b', name: '小青' } };
-    replies.agents = [next, grant];
+    replies.agents = [next, { ...grant, notificationStatus: 'verified' }];
     component = mount(AgentPanel, { target, props: { remote } });
     await displayed('小墨');
     flushSync(() => target.querySelector<HTMLButtonElement>('.tr-agent-choice[aria-label^="小墨"]')!.click());
-    expect(target.querySelector('.tr-collab-agent-detail [role=status]')?.textContent).toContain('主动通知待配置');
+    expect(target.textContent).not.toMatch(/主动通知|刷新状态/);
+    click('接入 MCP');
+    await displayed('尚未接入');
+    expect(target.querySelector('.tr-mcp-status')?.textContent).not.toContain('主动通知');
+    const paired = { state: 'paired', bindingId, expires: null };
     const states = [
       ['authorization', '主动通知需要授权'],
       ['unsupported', '宿主不支持主动通知'],
@@ -422,13 +427,17 @@ describe('Agent 管理', () => {
       ['pending', '主动通知待配置'],
     ] as const;
     for (const [notificationStatus, label] of states) {
-      replies.agents = [next, { ...grant, notificationStatus }];
-      click('刷新状态');
-      await displayed(label);
-      expect(target.querySelector('.tr-collab-agent-detail')?.getAttribute('aria-label')).toBe(agent.name);
-      expect(button('接入 MCP').disabled).toBe(false);
+      replies.agent_binding = { ...paired, notificationStatus };
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(target.querySelector('.tr-mcp-status [role=status]')?.textContent).toContain(label);
+      expect(target.textContent).not.toContain('刷新状态');
     }
-    expect(requests.filter(item => item.action === 'agents')).toHaveLength(1 + states.length);
+    click('Streamable HTTP');
+    replies.agent_binding = { ...httpBinding, notificationStatus: 'verified' };
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(target.querySelector('.tr-mcp-status')?.textContent).toContain('主动通知正常');
+    expect(requests.filter(item => item.action === 'agents')).toHaveLength(1);
+    expect(requests.filter(item => item.action === 'agent_binding').every(item => 'agent' in item.params && item.params.agent === agent.id)).toBe(true);
   });
 
   it('仅在确认后注销所选 Agent 并切换到相邻个体', async () => {

@@ -55,14 +55,6 @@
   }: Props = $props();
 
   const native = $derived(enabled && isTauri());
-  const notificationLabels: Record<NonNullable<AgentGrant['notificationStatus']>, string> = {
-    pending: '主动通知待配置',
-    authorization: '主动通知需要授权',
-    unsupported: '宿主不支持主动通知',
-    verifying: '主动通知等待验证',
-    verified: '主动通知正常',
-    error: '主动通知连接异常',
-  };
   let loading = $state(true);
   let saving = $state(false);
   let notice = $state<{ message: string } | null>(null);
@@ -248,13 +240,6 @@
     } finally {
       if (!signal.aborted) saving = false;
     }
-  }
-
-  function refreshAgentList(): void {
-    void runTask(async signal => {
-      const list = await listAgents(remote);
-      if (!signal.aborted) applyAgentList(list, selectedAgentId ?? undefined);
-    });
   }
 
   function showSignedInSecret(signedIn: SignedIn): void {
@@ -658,14 +643,6 @@
                   <ProjectIcon icon="lucide:plug" />{$t('接入 MCP')}
                   <ProjectIcon icon="lucide:chevron-right" />
                 </button>
-
-                <div class="tr-agent-credential">
-                  <span class="tr-credential-state" class:valid={selectedAgent.notificationStatus === 'verified'} role="status">
-                    <ProjectIcon icon="lucide:bell" />{$t(notificationLabels[selectedAgent.notificationStatus ?? 'pending'])}
-                  </span>
-                  <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working || loading}
-                    onclick={refreshAgentList}>{$t('刷新状态')}</button>
-                </div>
 
                 <details class="tr-collab-details">
                   <summary><ProjectIcon icon="lucide:key-round" />{$t('登录凭证')}</summary>

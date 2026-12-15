@@ -993,9 +993,10 @@
   gap: 8px;
 }
 .tr-mcp-status { min-height: 34px; }
+.tr-mcp-status-values { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
 .tr-mcp-status, .tr-mcp-example-heading { justify-content: space-between; }
 .tr-mcp-status .tr-collab-btn { font-size: 12px; }
-.tr-mcp-status-label .quiet { color: var(--muted); }
+.tr-mcp-status-values .quiet { color: var(--muted); }
 .tr-mcp-status-label time { font-weight: 650; font-variant-numeric: tabular-nums; }
 .tr-mcp-source { margin: 0; padding: 12px 14px; color: var(--ink); line-height: 1.65; }
 .tr-mcp-source span { color: var(--accent); font-weight: 550; }

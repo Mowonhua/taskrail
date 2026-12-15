@@ -50,11 +50,20 @@
   let reading = false;
   let revision = 0;
   const transports = ['stdio', 'http'] as const;
+  const notificationLabels: Record<NonNullable<AgentBinding['notificationStatus']>, string> = {
+    pending: '主动通知待配置',
+    authorization: '主动通知需要授权',
+    unsupported: '宿主不支持主动通知',
+    verifying: '主动通知等待验证',
+    verified: '主动通知正常',
+    error: '主动通知连接异常',
+  };
 
   const remaining = $derived(Math.max(0, Math.ceil((binding?.expires ?? 0) - clock / 1000)));
   const waiting = $derived(binding?.state === 'pending' && remaining > 0);
   const paired = $derived(binding?.state === 'paired');
   const httpIssued = $derived(binding?.state === 'http');
+  const notificationStatus = $derived(binding?.notificationStatus ?? 'pending');
   const timedOut = $derived(expired || (binding?.state === 'pending' && !waiting));
   const hasCode = $derived(waiting && pairing?.bindingId === binding?.bindingId && !!pairing?.code);
   const address = $derived(endpoint ? endpoint.url + (transport === 'http' ? '/mcp' : '') : '');
@@ -432,14 +441,22 @@
 </div>
 
 {#snippet status(label: string, value: string, icon: string, valid = false, warning = false, countdown = false)}
-  <div class="tr-mcp-status-label">
-    <span>{label}</span>
-    <span class="tr-credential-state" class:valid class:quiet={!valid && !warning}>
-      <ProjectIcon {icon} />{value}
-      {#if countdown}
-        <time>{String(Math.floor(remaining / 60)).padStart(2, '0')}:{String(remaining % 60).padStart(2, '0')}</time>
-      {/if}
-    </span>
+  <div class="tr-mcp-status-values">
+    <div class="tr-mcp-status-label">
+      <span>{label}</span>
+      <span class="tr-credential-state" class:valid class:quiet={!valid && !warning}>
+        <ProjectIcon {icon} />{value}
+        {#if countdown}
+          <time>{String(Math.floor(remaining / 60)).padStart(2, '0')}:{String(remaining % 60).padStart(2, '0')}</time>
+        {/if}
+      </span>
+    </div>
+    {#if paired || httpIssued}
+      <span class="tr-credential-state" role="status" class:valid={notificationStatus === 'verified'}
+        class:quiet={notificationStatus !== 'error' && notificationStatus !== 'authorization' && notificationStatus !== 'verified'}>
+        <ProjectIcon icon="lucide:bell" />{$t(notificationLabels[notificationStatus])}
+      </span>
+    {/if}
   </div>
 {/snippet}
 
