@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProjectIcon from './ProjectIcon.svelte';
   import Toast from './Toast.svelte';
   /**
    * 文件职责：呈现更新进度与用户操作入口。
@@ -73,13 +74,22 @@
   </div>
   {#if supported}
     {#if ['idle', 'current', 'checking'].includes(status.kind)}
-      <button class="primary" disabled={status.kind === 'checking'} onclick={onCheck}>{$t('检查更新')}</button>
+      <button type="button" class="tr-collab-btn system-action" class:checking={status.kind === 'checking'}
+        disabled={status.kind === 'checking'} onclick={onCheck}>
+        <ProjectIcon icon="lucide:refresh-cw" />{$t('检查更新')}
+      </button>
     {:else if status.kind === 'available'}
-      <button class="primary" onclick={onDownload}>{$t('下载更新')}</button>
+      <button type="button" class="tr-collab-btn system-action" onclick={onDownload}>
+        <ProjectIcon icon="lucide:download" />{$t('下载更新')}
+      </button>
     {:else if status.kind === 'ready'}
-      <button class="primary" onclick={onInstall}>{$t(mobile ? '安装更新' : '安装并重启')}</button>
+      <button type="button" class="tr-collab-btn system-action" onclick={onInstall}>
+        <ProjectIcon icon="lucide:package-check" />{$t(mobile ? '安装更新' : '安装并重启')}
+      </button>
     {:else if status.kind === 'error'}
-      <button class="primary" onclick={onRetry}>{$t('重试')}</button>
+      <button type="button" class="tr-collab-btn system-action" onclick={onRetry}>
+        <ProjectIcon icon="lucide:rotate-cw" />{$t('重试')}
+      </button>
     {/if}
   {/if}
 </div>
@@ -109,18 +119,27 @@
 
 <style>
   .update-overview {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 12px;
-    padding: 4px 0 16px;
+    display: grid;
+    justify-items: center;
+    gap: 16px;
+    padding: 4px 0 24px;
+    text-align: center;
   }
-  .update-info { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
-  .update-version { margin: 0; font-size: 13px; line-height: 1.6; }
-  .update-version span { margin-left: 6px; font-variant-numeric: tabular-nums; font-weight: 550; }
-  .update-overview button { min-height: 38px; margin-left: auto; padding-inline: 16px; }
-  @media (max-width: 680px) {
-    .update-overview button { min-height: 44px; }
+  .update-info { width: 100%; min-width: 0; overflow-wrap: anywhere; }
+  .update-version { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .update-version span {
+    display: block;
+    margin-top: 4px;
+    color: var(--ink);
+    font-size: 26px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+  }
+  .update-overview .system-action { min-width: 136px; padding-inline: 20px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .checking :global(.project-icon) { animation: check-spin 1s linear infinite; }
+    @keyframes check-spin { to { transform: rotate(360deg); } }
   }
   .update-option {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -137,6 +156,7 @@
   .update-status {margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.65}
   .update-status p {margin:0}
   .update-status:empty {display:none}
+  .download-stats { text-align: start; }
   .download-stats, .download-metrics {
     display: flex;
     flex-wrap: wrap;

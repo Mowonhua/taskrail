@@ -41,7 +41,7 @@
 
   function handleEscape(event: KeyboardEvent) {
     if (!inDetail || event.key !== 'Escape' || event.isComposing) return;
-    if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
+    if (event.target instanceof Element && event.target.closest('dialog[open], [role="alertdialog"]')) return;
     event.preventDefault();
     event.stopPropagation();
     if (!busy) back();

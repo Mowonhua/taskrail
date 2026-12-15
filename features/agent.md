@@ -214,7 +214,7 @@ Windows 安装器和开发版分别维护 Agent 与独立服务端工具。桌�
 
 | 角色 | 代码符号 |
 |---|---|
-| 主入口 | src/lib/CliToolsPanel.svelte::<module> |
+| 主入口 | src/lib/SystemSettings.svelte::<module> |
 | 主入口 | src-tauri/installer/cli.nsh::<module> |
 | 主入口 | src-tauri/src/main.rs::main |
 | 关键实现 | src-tauri/build.rs::emit_build_id |
@@ -233,7 +233,7 @@ Windows 安装器和开发版分别维护 Agent 与独立服务端工具。桌�
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
 | S-01 | 正常 | Windows 正式 NSIS 安装和更新在根目录保留两个工具原件，部署 bin 副本，三程序版本及构建标识一致。当前用户 PATH 自动登记一次，迁移和卸载仅清理自己登记的路径 | scripts/check-windows-cli.ps1::<module>, src-tauri/src/cli_tools/path.rs::tests::manages_only_its_own_entry_and_preserves_expandable_path |
-| S-02 | 正常 | 设置的系统页自动检测版本和 PATH。二级页面显示 Agent 的绝对路径和实际命中路径，支持复制。修复仅在异常且可修复时显示，完成后重检并提示重启宿主 | src/lib/session/app-integration.test.ts::命令行工具设置 > 自动检测正式版\，展示冲突路径并按需修复 |
+| S-02 | 正常 | 系统页按更新、命令行工具、数据备份的顺序显示带图标的入口。进入系统页时自动检测工具版本和 PATH。二级页面显示 Agent 的绝对路径和实际命中路径，支持复制。修复仅在异常且可修复时显示，完成后重检并提示重启宿主 | src/lib/session/app-integration.test.ts::命令行工具设置 > 自动检测正式版\，展示冲突路径并按需修复 |
 | S-03 | 约束 | 检测不运行 PATH 中找到的其他程序。用户路径优先级可修复，系统路径优先冲突时提示使用绝对路径，保留系统 PATH 和第三方程序 | src-tauri/src/cli_tools/path.rs::tests::resolves_path_without_running_untrusted_tools |
 | S-04 | 异常 | 工具缺失或损坏时从同构建的本机原件恢复。待恢复文件全部通过摘要校验才替换，原件损坏提示重装。卸载保留其他文件 | src-tauri/src/cli_tools/files.rs::tests::restore_verifies_both_sources_and_preserves_other_files |
 | S-05 | 边界 | 更换运行中的程序时保留现有 MCP 和独立服务进程，重启后使用新版。升级接续本安装登记的主动通知，卸载清除对应登录项 | src-tauri/src/cli_tools/files.rs::tests::replaces_running_image_without_terminating_process, src-tauri/src/cli_tools/path.rs::tests::login_changes_only_for_the_installed_agent |

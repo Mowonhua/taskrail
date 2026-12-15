@@ -203,8 +203,10 @@ describe('命令行工具设置', () => {
 
   async function openSystem(): Promise<void> {
     button('更多操作').click(); await tick();
-    button('检查更新').click(); await tick();
-    expect(document.querySelector('#settings-update-heading')?.textContent).toBe('应用更新');
+    button('设置').click(); await tick();
+    button('系统').click(); await tick();
+    expect(document.querySelector('#settings-system-heading')?.textContent).toBe('系统');
+    expect(document.querySelector('.update-overview')).toBeNull();
   }
 
   it('自动检测正式版，展示冲突路径并按需修复', async () => {
@@ -229,6 +231,9 @@ describe('命令行工具设置', () => {
     expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_status');
     await openSystem();
     const entry = await vi.waitFor(() => button(/命令行工具.*路径冲突/));
+    const rows = [...document.querySelectorAll('.settings-section .tr-agent-profile-link')];
+    expect(rows.map(row => row.querySelector('span:not(.project-icon)')?.textContent)).toEqual(['更新', '命令行工具', '数据备份']);
+    expect(rows.every(row => row.querySelectorAll('.project-icon').length === 2)).toBe(true);
     entry.focus(); entry.click(); await tick();
     await vi.waitFor(() => expect(detail()?.textContent).toContain(olderPath));
     expect(desktopBoundary.invoke.mock.calls.filter(([command]) => command === 'cli_status')).toEqual([['cli_status'], ['cli_status']]);
@@ -399,6 +404,14 @@ describe('应用更新', () => {
     await start(['- [ ] 任务\n']);
     await vi.waitFor(() => expect(desktopBoundary.updateCheck).toHaveBeenCalledTimes(1));
     button('更多操作').click(); await tick(); button('检查更新').click(); await tick();
+    expect(document.querySelector('.tr-subpage-heading h3')?.textContent).toBe('更新');
+    expect(document.querySelector('.tr-subpage-heading .system-action')).toBeNull();
+    button('返回').click(); await tick();
+    expect(document.querySelector('.update-overview')).toBeNull();
+    const updateEntry = document.querySelector<HTMLButtonElement>('.settings-section .tr-agent-profile-link')!;
+    expect(updateEntry.textContent?.trim()).toMatch(/^更新/);
+    updateEntry.click(); await tick();
+    expect(document.querySelector('.update-overview .system-action')?.textContent?.trim()).toBe('检查更新');
     const check = document.querySelector<HTMLInputElement>('[aria-label="启动时检查更新"]')!;
     check.click(); await tick();
     await vi.waitFor(async () => expect((await files.loadConfig())?.preferences.autoCheckUpdates).toBe(false));
@@ -3433,7 +3446,7 @@ it('原生设置取消恢复不触发写入，备份等待正文与配置保存�
   await paste('本地编辑');
   button('设置').click(); await tick();
   button('系统').click(); await tick();
-  document.querySelector<HTMLElement>('.settings-backups summary')!.click();
+  button(/^数据备份/).click();
   await vi.waitFor(() => expect(button(/^恢复 .* 的备份/)).toBeDefined());
   button(/^恢复 .* 的备份/).click(); await tick();
   button('取消').click(); await tick();

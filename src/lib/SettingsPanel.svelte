@@ -13,8 +13,7 @@
   import { composeFontStack, DEFAULT_FONT_STACK, GENERIC_FAMILIES, parseFontStack, probeFontInstalled, quoteFontFamily } from './font-stack';
   import FontSelect from './FontSelect.svelte';
   import ThemeSelect from './ThemeSelect.svelte';
-  import CliToolsPanel from './CliToolsPanel.svelte';
-  import TopicBackups from './topics/TopicBackups.svelte';
+  import SystemSettings from './SystemSettings.svelte';
   import type { TopicBackupController } from './topics/backups';
 
   /**
@@ -35,12 +34,13 @@
     onImport: (event: Event) => Promise<void>;
     onExport: () => Promise<void>;
     onRemove: () => void;
-    startPage: 'appearance' | 'account' | 'services' | 'updates';
+    startPage: 'appearance' | 'account' | 'services' | 'system' | 'updates';
     showServices: boolean;
     showAgents: boolean;
     servicePanel?: Snippet<['account' | 'services']>;
     agentPanel?: Snippet;
     updatePanel?: Snippet;
+    updateSummary?: string;
     showCliTools?: boolean;
     backups?: TopicBackupController;
     backupBusy?: boolean;
@@ -49,7 +49,7 @@
   let {
     preferences = $bindable(), themes, selectedTheme, material, desktop, configReady,
     importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove,
-    startPage, showServices, showAgents, servicePanel, agentPanel, updatePanel, showCliTools = false, backups, backupBusy = false,
+    startPage, showServices, showAgents, servicePanel, agentPanel, updatePanel, updateSummary, showCliTools = false, backups, backupBusy = false,
   }: Props = $props();
 
   const modes = $derived([
@@ -65,10 +65,10 @@
       { id: 'services', label: $t('服务'), icon: 'lucide:cloud' },
     ] : []),
     ...(showAgents ? [{ id: 'agents', label: 'Agent', icon: 'lucide:bot' }] : []),
-    { id: 'updates', label: $t('系统'), icon: 'lucide:settings-2' },
+    { id: 'system', label: $t('系统'), icon: 'lucide:settings-2' },
   ]);
   let selected = $state<string>(untrack(() => startPage));
-  const page = $derived(pages.find(item => item.id === selected) ?? pages[0]);
+  const page = $derived(pages.find(item => item.id === (selected === 'updates' ? 'system' : selected)) ?? pages[0]);
 
   function navigate(event: KeyboardEvent, index: number) {
     const keys: Record<string, number> = {
@@ -186,7 +186,7 @@
       {/each}
     </nav>
   </div>
-  {#key page.id}
+  {#key selected}
     <div class="settings-content">
       {#if page.id === 'appearance'}
         <section class="settings-section" aria-labelledby="settings-interface-heading">
@@ -296,21 +296,9 @@
         {@render servicePanel?.(page.id)}
       {:else if page.id === 'agents'}
         {@render agentPanel?.()}
-      {:else if page.id === 'updates'}
-        {#snippet systemSettings()}
-          <section class="settings-section" aria-labelledby="settings-update-heading" inert={backupBusy}>
-            <h3 id="settings-update-heading">{$t('应用更新')}</h3>
-            {@render updatePanel?.()}
-          </section>
-          {#if backups}
-            <TopicBackups controller={backups} {configReady} busy={backupBusy} />
-          {/if}
-        {/snippet}
-        {#if showCliTools}
-          <CliToolsPanel home={systemSettings} disabled={backupBusy} />
-        {:else}
-          {@render systemSettings()}
-        {/if}
+      {:else if page.id === 'system'}
+        <SystemSettings directUpdate={selected === 'updates'} {updatePanel} {updateSummary}
+          {showCliTools} {backups} {backupBusy} {configReady} />
       {/if}
     </div>
   {/key}

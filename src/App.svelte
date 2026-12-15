@@ -143,6 +143,14 @@
   let configError = $state('');
   let updater: UpdateCoordinator | undefined;
   let updateStatus = $state<UpdateStatus>({ kind: 'idle' });
+  const updateNotice = $derived.by(() => {
+    switch (updateStatus.kind) {
+      case 'ready': return $t('更新已就绪');
+      case 'available': return $t('发现新版本');
+      case 'downloading': return $t('正在下载更新…');
+      default: return '';
+    }
+  });
   /** 底部栏下载提示只追加已下载/总大小；服务器未给总大小时仅显示已下载部分。 */
   const updateDownloadSize = $derived(updateStatus.kind === 'downloading' && updateStatus.downloadedBytes !== undefined
     ? ` ${formatBytes(updateStatus.downloadedBytes)}${updateStatus.totalBytes ? ` / ${formatBytes(updateStatus.totalBytes)}` : ''}`
@@ -3065,7 +3073,9 @@
           {#if screen === 'project' && activeTopic && offline}
             <span role="status">{$t(activeTopic.revision < 0 ? '已保存到本机，等待同步' : '离线')}</span>
           {/if}
-          {#if desktop && ['available', 'ready', 'downloading'].includes(updateStatus.kind)}<button onclick={() => openDialog('updates')}>{updateStatus.kind === 'ready' ? $t("更新已就绪") : updateStatus.kind === 'downloading' ? `${$t("正在下载更新…")}${updateDownloadSize}` : $t("发现新版本")}</button>{/if}
+          {#if desktop && updateNotice}
+            <button onclick={() => openDialog('updates')}>{updateNotice}{updateDownloadSize}</button>
+          {/if}
           {#if mobile}
             <span>{$t('{count} 字', { count: characterCount })}</span>
           {:else}
@@ -3268,6 +3278,7 @@
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
+          updateSummary={updateNotice || packageInfo.version}
           showCliTools={!mobile && isWindowsDesktop(desktop)} backups={backupController} {backupBusy}>
           {#snippet servicePanel(page: 'account' | 'services')}
             <ServicePanel {page} {desktop} {connections} {localProfile}

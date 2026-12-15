@@ -24,7 +24,7 @@ function mountSettings(options: {
   const instance = mount(SettingsPanel, {
     target,
     props: {
-      startPage: 'updates',
+      startPage: 'system',
       showServices: false,
       showAgents: false,
       preferences: { ...defaultPreferences },
@@ -47,10 +47,10 @@ function mountSettings(options: {
   return target;
 }
 
-function openBackupsSection(root: HTMLElement): HTMLDetailsElement {
-  const details = root.querySelector<HTMLDetailsElement>('.settings-backups')!;
-  details.querySelector<HTMLElement>('summary')!.click();
-  return details;
+function openBackupsSection(root: HTMLElement): void {
+  const entry = [...root.querySelectorAll('button')].find(button => button.textContent?.includes('数据备份'));
+  expect(entry).toBeDefined();
+  entry!.click();
 }
 
 const SNAPSHOT_OLD: TopicBackup = {
@@ -80,7 +80,7 @@ describe('SettingsPanel 数据备份入口与交互', () => {
   it('浏览器预览不显示数据备份入口', async () => {
     const root = mountSettings({ desktop: false, backups: undefined });
     await tick();
-    expect(root.querySelector('.settings-backups')).toBeNull();
+    expect(root.querySelector('.settings-backups-body')).toBeNull();
     expect(root.textContent).not.toContain('数据备份');
   });
 
@@ -100,9 +100,7 @@ describe('SettingsPanel 数据备份入口与交互', () => {
     // desktop=false 但提供 backups，对应 Android 原生环境
     const root = mountSettings({ desktop: false, backups: controller });
     await tick();
-    const details = root.querySelector<HTMLDetailsElement>('.settings-backups');
-    expect(details).not.toBeNull();
-    expect(details!.open).toBe(false);
+    expect(root.querySelector('.settings-backups-body')).toBeNull();
     expect(port.list).not.toHaveBeenCalled();
 
     openBackupsSection(root);
@@ -122,7 +120,7 @@ describe('SettingsPanel 数据备份入口与交互', () => {
 
     setLocalePreference('en');
     await tick();
-    expect(root.querySelector('.settings-backups summary')!.textContent).toContain('Data backups');
+    expect(root.querySelector('.tr-subpage-heading h3')!.textContent).toBe('Data backups');
     expect(root.querySelector('.settings-backup-row')!.textContent).toContain('Manual');
   });
 
