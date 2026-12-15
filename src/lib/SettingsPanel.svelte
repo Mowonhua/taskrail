@@ -290,7 +290,7 @@
           <h3 id="settings-edit-heading">{$t('正文编辑')}</h3>
           <ThemeSelect inline id="settings-canvas-preview" label={$t('画布预览')} bind:value={() => preferences.canvasPreview ?? 'compact', value => preferences.canvasPreview = value as CanvasPreviewDensity}
             options={[{ value: 'compact', label: $t('紧凑') }, { value: 'medium', label: $t('适中') }, { value: 'spacious', label: $t('宽松') }]} />
-          <div class="settings-row"><label for="settings-heading-add">{$t('标题后新增任务按钮')}</label><div class="settings-switch-control"><span class="settings-switch-status" aria-hidden="true">{preferences.headingAdd ? $t('开启') : $t('关闭')}</span><label class="settings-switch"><input id="settings-heading-add" type="checkbox" role="switch" bind:checked={preferences.headingAdd}/><span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span></label></div></div>
+          <div class="settings-row"><label for="settings-heading-add">{$t('标题后新增任务按钮')}</label><div class="settings-switch-control"><label class="settings-switch"><input id="settings-heading-add" type="checkbox" role="switch" bind:checked={preferences.headingAdd}/><span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span></label></div></div>
         </section>
       {:else if page.id === 'account' || page.id === 'services'}
         {@render servicePanel?.(page.id)}

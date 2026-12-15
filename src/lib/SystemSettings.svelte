@@ -119,7 +119,7 @@
         {@render entry('命令行工具', 'lucide:terminal', $t(cliSummary))}
       {/if}
       {#if backups}
-        {@render entry('数据备份', 'lucide:database-backup', $t('本地快照'))}
+        {@render entry('数据备份', 'lucide:database-backup')}
       {/if}
     </section>
   {/snippet}
