@@ -860,6 +860,8 @@ async fn invited_agent_reads_discussion_and_recovers_expired_sync() {
         .json()
         .await
         .unwrap();
+    let summary = expired["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(summary.starts_with("评论同步已失效。"));
     let expired = &expired["result"]["structuredContent"]["data"];
     assert_eq!(expired["items"], json!([]));
     assert_eq!(expired["hasMore"], false);
@@ -1098,6 +1100,7 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
     configure.args(["notify", "configure", "--binding", id]);
     let receipt = result(cli_input(configure, &target.to_string()));
     assert_eq!(receipt["notificationStatus"], "verifying");
+    assert_eq!(receipt["guide"], "验证消息将在后台发送，无需等待。");
     let first = notification(&log, 0).await;
     assert_eq!(first, notification(&log, 1).await);
     let code = &first["notifyCode"];
@@ -1203,6 +1206,10 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
     assert_eq!(
         heartbeat["result"]["structuredContent"]["notifications"]["hasUnread"],
         true
+    );
+    assert_eq!(
+        heartbeat["result"]["content"][0]["text"],
+        "heartbeat 成功。收件箱有未处理事件。"
     );
     let retest = result(
         command()

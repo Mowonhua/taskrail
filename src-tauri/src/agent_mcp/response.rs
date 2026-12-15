@@ -44,7 +44,7 @@ impl View {
                 let summary = match &data {
                     Value::Object(page) if action == "comments" => {
                         if page.get("syncRequired").and_then(Value::as_bool) == Some(true) {
-                            "评论同步已失效，请用 overview 重查概览。".into()
+                            "评论同步已失效。".into()
                         } else {
                             let len = page
                                 .get("items")
@@ -70,7 +70,7 @@ impl View {
         };
         if self.unread {
             payload["notifications"] = json!({"hasUnread":true});
-            summary.push_str("收件箱有未处理事件，请调用 taskrail_inbox。");
+            summary.push_str("收件箱有未处理事件。");
         }
         let text = if self.text_only {
             payload.to_string()

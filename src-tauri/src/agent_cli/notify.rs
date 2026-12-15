@@ -202,6 +202,6 @@ pub(super) async fn run(args: &ArgMatches) -> ToolResult {
     config.save(&root)?;
     startup::ensure(&root).await?;
     Ok(
-        json!({"bindingId":id,"notificationStatus":"verifying","guide":"测试消息由后台投递。请在目标 Bot 收到消息后通过 taskrail_profile 回传 notifyCode，无需等待。"}),
+        json!({"bindingId":id,"notificationStatus":"verifying","guide":"验证消息将在后台发送，无需等待。"}),
     )
 }
