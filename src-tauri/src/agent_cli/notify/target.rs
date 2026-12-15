@@ -5,12 +5,137 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, env, path::Path, process::Stdio, time::Duration};
+use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 use url::{Host, Url};
 
 #[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Target {
+    Http(Webhook),
+    Command(Adapter),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Transport {
+    Command,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Target {
+pub(super) struct Adapter {
+    r#type: Transport,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+pub(super) enum Delivery<'a> {
+    Http(&'a Webhook, Client),
+    Command(&'a Adapter),
+}
+
+impl Target {
+    pub(super) fn prepare(&mut self) -> Result<(), ToolError> {
+        match self {
+            Self::Http(hook) => hook.client().map(|_| ()),
+            Self::Command(adapter) => adapter.resolve(),
+        }
+    }
+
+    pub(super) fn delivery(&self) -> Result<Delivery<'_>, ToolError> {
+        match self {
+            Self::Http(hook) => Ok(Delivery::Http(hook, hook.client()?)),
+            Self::Command(adapter) => Ok(Delivery::Command(adapter)),
+        }
+    }
+}
+
+impl Adapter {
+    fn resolve(&mut self) -> Result<(), ToolError> {
+        let invalid =
+            || config_error("请指定可执行文件的绝对路径或 PATH 中的程序名，并检查固定参数。");
+        let path = Path::new(&self.command);
+        if self.command.trim().is_empty() || self.args.iter().any(|arg| arg.contains('\0')) {
+            return Err(invalid());
+        }
+        #[cfg(windows)]
+        let path = {
+            let mut exe = path.to_owned();
+            if exe.extension().is_none() {
+                exe.set_extension("exe");
+            }
+            if !exe
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Err(invalid());
+            }
+            exe
+        };
+        let file = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            if path.components().count() != 1 || path.file_name().is_none() {
+                return Err(invalid());
+            }
+            env::split_paths(&env::var_os("PATH").ok_or_else(invalid)?)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(&path))
+                .find(|file| file.is_file())
+                .ok_or_else(invalid)?
+        };
+        if !file.is_file() {
+            return Err(invalid());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if file.metadata().map_err(|_| invalid())?.permissions().mode() & 0o111 == 0 {
+                return Err(invalid());
+            }
+        }
+        self.command = file.into_os_string().into_string().map_err(|_| invalid())?;
+        Ok(())
+    }
+
+    pub(super) async fn send(&self, payload: Value) -> Result<(), ToolError> {
+        let mut command = Command::new(&self.command);
+        command
+            .args(&self.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        for (name, _) in env::vars_os() {
+            let key = name.to_string_lossy().to_ascii_uppercase();
+            if key.starts_with("TASKRAIL_") {
+                command.env_remove(name);
+            }
+        }
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        let run = async {
+            let mut child = command.spawn()?;
+            let mut input = child.stdin.take().expect("已配置标准输入管道");
+            input.write_all(payload.to_string().as_bytes()).await?;
+            drop(input);
+            child.wait().await
+        };
+        match timeout(Duration::from_secs(30), run).await {
+            Ok(Ok(status)) if status.success() => Ok(()),
+            _ => Err(ToolError::new(
+                "NOTIFY_FAILED",
+                "本地通知命令未成功接收消息。",
+            )),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Webhook {
     url: String,
     #[serde(default)]
     headers: BTreeMap<String, String>,
@@ -50,8 +175,8 @@ fn render(value: &mut Value, message: &str) -> bool {
     found
 }
 
-impl Target {
-    pub(super) fn client(&self) -> Result<Client, ToolError> {
+impl Webhook {
+    fn client(&self) -> Result<Client, ToolError> {
         let url = Url::parse(&self.url).map_err(|_| invalid())?;
         let local = match url.host() {
             Some(Host::Ipv4(ip)) => ip.is_loopback(),
@@ -138,6 +263,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn command_requires_explicit_type_and_fixed_arguments() {
+        for invalid in [
+            json!({"command":"node"}),
+            json!({"type":"shell","command":"node"}),
+            json!({"type":"command","command":"node","url":"https://example.org"}),
+            json!({"type":"command","command":"node","args":"run"}),
+        ] {
+            assert!(serde_json::from_value::<Target>(invalid).is_err());
+        }
+        for invalid in ["", "../adapter", "node --version"] {
+            let mut target: Target =
+                serde_json::from_value(json!({"type":"command","command":invalid})).unwrap();
+            assert!(target.prepare().is_err());
+        }
+    }
+
+    #[test]
     fn target_restricts_transport_and_renders_json_values() {
         for url in [
             "http://example.org",
@@ -146,7 +288,7 @@ mod tests {
             "file:///tmp/a",
         ] {
             let target: Target = serde_json::from_value(json!({"url":url})).unwrap();
-            assert!(target.client().is_err());
+            assert!(target.delivery().is_err());
         }
         let mut body = json!({"items":[{"text":"内容 {{message}}"}]});
         assert!(render(&mut body, "\"\n"));
@@ -155,7 +297,7 @@ mod tests {
             let target: Target =
                 serde_json::from_value(json!({"url":"https://example.org","headers":headers}))
                     .unwrap();
-            assert!(target.client().is_err());
+            assert!(target.delivery().is_err());
         }
     }
 }

@@ -1254,6 +1254,158 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, url, client, owner) = launch_service(dir.path()).await;
+    let owner_token = owner["session"]["token"].as_str();
+    let rpc = |action: &'static str, params: Value| {
+        service_rpc(&client, &url, owner_token, action, params)
+    };
+    let signed_in = data(rpc("create_agent", json!({"name":"Adapter"})).await).await;
+    let agent = &signed_in["profile"]["id"];
+    let token = signed_in["session"]["token"].as_str().unwrap();
+    let config = dir.path().join("config");
+    let configure = || {
+        let mut cmd = env_cli(&url, token);
+        cmd.env("TASKRAIL_AGENT_CONFIG_DIR", &config)
+            .args(["notify", "configure", "--http"]);
+        cmd
+    };
+    let script = dir.path().join("测试 adapter.cjs");
+    let log = dir.path().join("events.jsonl");
+    std::fs::write(
+        &script,
+        r#"
+        const fs = require('node:fs');
+        const event = JSON.parse(fs.readFileSync(0, 'utf8'));
+        if (process.env.TASKRAIL_AGENT_TOKEN || process.argv[3] !== 'a & b') process.exit(2);
+        const log = process.argv[2];
+        const first = !fs.existsSync(log);
+        fs.appendFileSync(log, JSON.stringify(event) + '\n');
+        if (first) process.exit(1);
+    "#,
+    )
+    .unwrap();
+    let target = json!({"type":"command","command":"node","args":[script,log,"a & b"]});
+    let receipt = result(cli_input(configure(), &target.to_string()));
+    assert_eq!(receipt["notificationStatus"], "verifying");
+    assert!(!receipt.to_string().contains("adapter.cjs"));
+    async fn read(path: &Path, index: usize) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    if let Some(line) = text.lines().nth(index) {
+                        return serde_json::from_str(line).unwrap();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    let test = read(&log, 0).await;
+    assert_eq!(test, read(&log, 1).await);
+    assert_eq!(test["kind"], "test");
+    assert_eq!(test["bindingId"], receipt["bindingId"]);
+    assert_eq!(&test["agentId"], agent);
+    assert!(test["idempotencyKey"].is_string());
+    let call =
+        |id, action: &'static str, args| mcp(&client, &url, Some(token), tool(id, action, args));
+    data(mcp(&client, &url, Some(token), initialize()).await).await;
+    let verify = data(call(2, "profile", json!({"notifyCode":test["notifyCode"]})).await).await;
+    assert_eq!(&verify["result"]["structuredContent"]["data"]["id"], agent);
+
+    let topic = uuid::Uuid::new_v4().to_string();
+    let task = uuid::Uuid::new_v4().to_string();
+    let child = uuid::Uuid::new_v4().to_string();
+    let other = uuid::Uuid::new_v4().to_string();
+    let doc = data(
+        rpc(
+            "create_topic",
+            json!({"input":{
+                "id":topic,"name":"Private","text":"- [ ] P\n  - [ ] A\n- [ ] B",
+                "anchors":[{"id":task,"from":0,"marker":2,"to":17},
+                           {"id":child,"from":10,"marker":12,"to":17,"parentId":task},
+                           {"id":other,"from":18,"marker":20,"to":25}]
+            }}),
+        )
+        .await,
+    )
+    .await;
+    let assignment = data(
+        rpc(
+            "delegate",
+            json!({"topic":topic,"task":task,"agent":agent,
+                "expectedRevision":doc["revision"],"includeHistory":false}),
+        )
+        .await,
+    )
+    .await;
+    let pending = read(&log, 2).await;
+    assert_eq!(pending["kind"], "pending");
+    assert_eq!(pending["assignmentId"], assignment["id"]);
+    assert_eq!(pending["taskId"], task);
+    assert!(pending["conversationKey"].is_string());
+    data(call(3, "claim", json!({"id":assignment["id"]})).await).await;
+    for target in [&task, &child, &other] {
+        data(
+            rpc(
+                "post_comment",
+                json!({"topic":topic,"task":target,
+                    "body":"Private","mentions":[agent]}),
+            )
+            .await,
+        )
+        .await;
+    }
+    let first = read(&log, 3).await;
+    let second = read(&log, 4).await;
+    for event in [&first, &second] {
+        assert_eq!(event["kind"], "mention");
+        assert_eq!(event["conversationKey"], pending["conversationKey"]);
+        assert_eq!(event["topicId"], topic);
+        assert!(!event.to_string().contains("Private"));
+        assert!(!event.to_string().contains(token));
+        assert!(event["message"]
+            .as_str()
+            .unwrap()
+            .contains(&event["eventId"].to_string()));
+    }
+    assert_eq!(second["taskId"], child);
+    assert_ne!(first["idempotencyKey"], second["idempotencyKey"]);
+    let independent = read(&log, 5).await;
+    assert_ne!(independent["conversationKey"], pending["conversationKey"]);
+    assert_eq!(independent["taskId"], other);
+    assert!(independent["assignmentId"].is_null());
+    let exact = json!({"eventId":independent["eventId"]});
+    let single = data(call(4, "inbox", exact.clone()).await).await;
+    assert_eq!(
+        single["result"]["structuredContent"]["data"][0]["id"],
+        independent["eventId"]
+    );
+    let ack = data(call(5, "ack", exact).await).await;
+    assert_ne!(ack["result"]["isError"], true);
+    let left = data(call(6, "inbox", json!({})).await).await;
+    let items = left["result"]["structuredContent"]["data"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], first["eventId"]);
+    assert_eq!(items[1]["id"], second["eventId"]);
+    data(rpc("cancel", json!({"id":assignment["id"]})).await).await;
+    let stop = read(&log, 6).await;
+    assert_eq!(stop["kind"], "cancelling");
+    assert_eq!(stop["conversationKey"], pending["conversationKey"]);
+    result(
+        configure()
+            .args(["--state", "unsupported"])
+            .output()
+            .unwrap(),
+    );
+}
+
 async fn mcp(
     client: &reqwest::Client,
     url: &str,

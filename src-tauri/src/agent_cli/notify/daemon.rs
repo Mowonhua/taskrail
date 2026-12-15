@@ -1,6 +1,7 @@
 use super::{
     startup,
     store::{self, now, Config},
+    target::Delivery,
     Source, ToolError, ToolResult,
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,15 @@ impl State {
             state.test_sent = false;
         }
         state
+    }
+
+    fn sent(&mut self, id: i64) {
+        let sent = now();
+        self.remind_at
+            .entry(id)
+            .and_modify(|due| *due = None)
+            .or_insert(Some(sent + 1800));
+        self.last_post = Some(sent);
     }
 
     fn save(&mut self, root: &Path, id: &str) -> Result<(), ToolError> {
@@ -207,13 +217,13 @@ fn current(path: &Path, version: SystemTime) -> bool {
 }
 
 async fn monitor(root: PathBuf, config: Config, path: PathBuf, version: SystemTime) {
-    let Ok(http) = config.target.client() else {
+    let Ok(delivery) = config.target.delivery() else {
         return;
     };
     let mut state = State::read(&root, &config);
     let mut retry = Duration::from_secs(2);
     while current(&path, version) {
-        let result = listen(&root, &config, &path, version, &http, &mut state).await;
+        let result = listen(&root, &config, &path, version, &delivery, &mut state).await;
         let Err(error) = result else { return };
         if !current(&path, version) {
             return;
@@ -239,7 +249,7 @@ async fn listen(
     config: &Config,
     path: &Path,
     version: SystemTime,
-    http: &reqwest::Client,
+    delivery: &Delivery<'_>,
     state: &mut State,
 ) -> Result<(), ToolError> {
     let source = Source::open(&config.id, config.direct.as_ref()).await?;
@@ -283,7 +293,13 @@ async fn listen(
                     "Taskrail 主动通知验证。请仅在绑定的目标 Bot 调用 taskrail_profile，传入 notifyCode 为 {}。无需回复验证码。",
                     config.code
                 );
-                let result = config.target.post(http, &state.generation, &message).await;
+                let result = match delivery {
+                    Delivery::Http(hook, http) => hook.post(http, &state.generation, &message).await,
+                    Delivery::Command(adapter) => adapter.send(json!({
+                        "version":1, "kind":"test", "bindingId":config.id, "agentId":config.agent,
+                        "idempotencyKey":state.generation, "notifyCode":config.code, "message":message
+                    })).await,
+                };
                 if result.is_ok() {
                     state.test_sent = true;
                 }
@@ -293,7 +309,7 @@ async fn listen(
                 if !current(path, version) {
                     return Ok(());
                 }
-                deliver(config, state, http, events).await
+                deliver(config, state, delivery, events, || current(path, version)).await
             };
             if !current(path, version) {
                 return Ok(());
@@ -332,9 +348,36 @@ async fn listen(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Event {
     id: i64,
     kind: String,
+    topic: String,
+    task: String,
+    assignment_id: Option<String>,
+    conversation_key: String,
+}
+
+impl Event {
+    fn payload(&self, config: &Config, key: String) -> serde_json::Value {
+        let label = match self.kind.as_str() {
+            "cancelling" => "停止请求，请优先处理",
+            "pending" => "新委托",
+            "delivery" => "交付待验收",
+            "reply" => "新回复",
+            _ => "新提及",
+        };
+        let args = json!({"eventId": self.id});
+        let message = format!(
+            "Taskrail {label}。仅用 taskrail_inbox {args} 读取本条，若仍可见，处理后用 taskrail_ack {args} 单独确认。"
+        );
+        json!({
+            "version": 1, "bindingId": config.id, "agentId": config.agent,
+            "idempotencyKey": key, "kind": self.kind, "message": message,
+            "eventId": self.id, "topicId": self.topic, "taskId": self.task,
+            "assignmentId": self.assignment_id, "conversationKey": self.conversation_key,
+        })
+    }
 }
 
 async fn inbox(source: &Source) -> Result<Vec<Event>, ToolError> {
@@ -362,13 +405,14 @@ async fn inbox(source: &Source) -> Result<Vec<Event>, ToolError> {
 async fn deliver(
     config: &Config,
     state: &mut State,
-    http: &reqwest::Client,
+    delivery: &Delivery<'_>,
     events: Vec<Event>,
+    can_continue: impl Fn() -> bool,
 ) -> Result<(), ToolError> {
     let visible: HashSet<_> = events.iter().map(|event| event.id).collect();
     state.remind_at.retain(|id, _| visible.contains(id));
     let time = now();
-    let fresh: Vec<_> = events
+    let mut fresh: Vec<_> = events
         .iter()
         .filter(|event| match state.remind_at.get(&event.id) {
             None => true,
@@ -379,32 +423,54 @@ async fn deliver(
     if fresh.is_empty() {
         return Ok(());
     }
+    match delivery {
+        Delivery::Command(adapter) => {
+            fresh.sort_by_key(|event| event.kind != "cancelling");
+            let mut blocked = HashSet::new();
+            let mut failure = None;
+            for event in fresh {
+                if !can_continue() {
+                    break;
+                }
+                if blocked.contains(&event.conversation_key) {
+                    continue;
+                }
+                let key = delivery_key(config, state, &[event]);
+                if let Err(error) = adapter.send(event.payload(config, key)).await {
+                    blocked.insert(&event.conversation_key);
+                    failure = Some(error);
+                    continue;
+                }
+                state.sent(event.id);
+            }
+            failure.map_or(Ok(()), Err)
+        }
+        Delivery::Http(hook, http) => {
+            let key = delivery_key(config, state, &fresh);
+            let message = if fresh.iter().any(|e| e.kind == "cancelling") {
+                "Taskrail 有停止请求，请立即检查收件箱并优先处理。"
+            } else if fresh.iter().any(|e| e.kind == "pending") {
+                "Taskrail 有新的委托，请检查收件箱并处理。"
+            } else if fresh.iter().any(|e| e.kind == "delivery") {
+                "Taskrail 有交付等待验收，请检查收件箱。"
+            } else {
+                "Taskrail 有新的提及或回复，请检查收件箱并处理。"
+            };
+            hook.post(http, &key, message).await?;
+            for event in fresh {
+                state.sent(event.id);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn delivery_key(config: &Config, state: &State, events: &[&Event]) -> String {
     let mut hash = Sha256::new();
     hash.update(&config.destination);
-    for event in &fresh {
+    for event in events {
         hash.update(event.id.to_be_bytes());
         hash.update([state.remind_at.contains_key(&event.id) as u8]);
     }
-    let key = format!("{:x}", hash.finalize());
-    let message = if fresh.iter().any(|e| e.kind == "cancelling") {
-        "Taskrail 有停止请求，请立即检查收件箱并优先处理。"
-    } else if fresh.iter().any(|e| e.kind == "pending") {
-        "Taskrail 有新的委托，请检查收件箱并处理。"
-    } else if fresh.iter().any(|e| e.kind == "delivery") {
-        "Taskrail 有交付等待验收，请检查收件箱。"
-    } else {
-        "Taskrail 有新的提及或回复，请检查收件箱并处理。"
-    };
-    config.target.post(http, &key, message).await?;
-    let sent = now();
-    for event in fresh {
-        // 每条长期未处理的事件最多再合并提醒一次，避免反复唤醒模型。
-        state
-            .remind_at
-            .entry(event.id)
-            .and_modify(|due| *due = None)
-            .or_insert(Some(sent + 1800));
-    }
-    state.last_post = Some(sent);
-    Ok(())
+    format!("{:x}", hash.finalize())
 }

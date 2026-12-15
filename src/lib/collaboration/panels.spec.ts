@@ -534,6 +534,8 @@ describe('Agent 管理', () => {
     expect(instructions).toContain(remote.url + '/mcp');
     expect(instructions).toContain('Bearer <AGENT_TOKEN>');
     expect(instructions).toContain('taskrail-agent notify configure --http');
+    expect(instructions).toContain('conversationKey');
+    expect(instructions).toContain('自行编写');
     expect(instructions).toContain('notifyCode');
     expect(instructions).not.toContain('rotated');
     clickDialog('关闭预览');
@@ -612,6 +614,10 @@ describe('Agent 管理', () => {
     expect(guide).toContain('agentId a');
     const notifyCommand = 'taskrail-agent notify configure --binding ' + bindingId;
     expect(guide).toContain('Webhook');
+    expect(guide).toContain('"type":"command"');
+    expect(guide).toContain('自行编写');
+    expect(guide).toContain('idempotencyKey');
+    expect(guide).toContain('eventId');
     expect(guide).not.toContain('已完成配对');
     expect(guide).toContain(notifyCommand);
     expect(guide).toContain('{"url":"...","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}');

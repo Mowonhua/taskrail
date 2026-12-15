@@ -442,6 +442,8 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     );
     assert_eq!(inbox(&repo, token), json!([]));
     assert_eq!(inbox(&repo, &other.session.token)[0]["kind"], "mention");
+    let discussion = call(&repo, &other.session.token, "notify_inbox", json!({}));
+    assert_eq!(discussion[0]["conversationKey"], format!("{TOPIC}:{LEAF}"));
     let mention = call(
         &repo,
         LOCAL,
@@ -502,6 +504,7 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
     assert_eq!(
         call(&repo, token, "notify_inbox", json!({"limit":1})),
         json!([{"id":first[0]["id"],"kind":"reply","assignmentId":id,
+            "topic":TOPIC,"task":LEAF,"conversationKey":format!("{TOPIC}:{FIRST}"),
             "commentId":first[0]["commentId"],"createdAt":first[0]["createdAt"]}])
     );
     assert_eq!(
@@ -522,6 +525,7 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
             json!({"after":first[0]["id"]})
         ),
         json!([{"id":next[0]["id"],"kind":"mention","assignmentId":id,
+            "topic":TOPIC,"task":LEAF,"conversationKey":format!("{TOPIC}:{FIRST}"),
             "commentId":next[0]["commentId"],"createdAt":next[0]["createdAt"]}])
     );
     assert_eq!(
@@ -535,6 +539,22 @@ fn explicit_mentions_deliver_one_floor_and_replies_only_one_message() {
         call(&repo, token, "inbox", json!({"newestFirst":true,"limit":1})),
         next
     );
+    let exact = json!({"eventId":next[0]["id"]});
+    assert_eq!(call(&repo, token, "inbox", exact.clone()), next);
+    assert_eq!(
+        call(&repo, &other.session.token, "inbox", exact.clone()),
+        json!([])
+    );
+    assert!(rpc(
+        &repo,
+        token,
+        "ack",
+        json!({"eventId":next[0]["id"],"through":next[0]["id"]})
+    )
+    .is_err());
+    call(&repo, token, "ack", exact.clone());
+    assert_eq!(call(&repo, token, "inbox", exact), json!([]));
+    assert_eq!(inbox(&repo, token), first);
     assert!(rpc(
         &repo,
         token,

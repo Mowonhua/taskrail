@@ -242,13 +242,18 @@ pub(super) enum Rpc {
         fence: Option<i64>,
     },
     Inbox {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_id: Option<i64>,
         after: Option<i64>,
         limit: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         newest_first: Option<bool>,
     },
     Ack {
-        through: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        through: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_id: Option<i64>,
     },
 }
 
@@ -479,11 +484,12 @@ impl Rpc {
                             liked,
                         } => work.edit(&id, assignment_id.as_deref(), fence, Edit::Like(liked)),
                         Self::Inbox {
+                            event_id,
                             after,
                             limit,
                             newest_first,
-                        } => work.inbox(after, limit, newest_first.unwrap_or(false)),
-                        Self::Ack { through } => work.ack(through),
+                        } => work.inbox(event_id, after, limit, newest_first),
+                        Self::Ack { through, event_id } => work.ack(through, event_id),
                         _ => Err(TopicError::invalid("不支持的委托操作。")),
                     }
                 };

@@ -468,14 +468,22 @@ impl Work<'_> {
 
     pub fn inbox(
         &self,
+        event_id: Option<i64>,
         after: Option<i64>,
         limit: Option<usize>,
-        newest_first: bool,
+        newest_first: Option<bool>,
     ) -> Result<Value> {
+        if let Some(id) = event_id {
+            if id <= 0 || after.is_some() || limit.is_some() || newest_first.is_some() {
+                return Err(TopicError::invalid(
+                    "eventId 须为正整数且不能与分页参数同用。",
+                ));
+            }
+        }
         if self.kind == AccountKind::User {
             self.reminders()?;
         }
-        self.inbox_page(after, limit, newest_first, false)
+        self.inbox_page(event_id, after, limit, newest_first.unwrap_or(false), false)
             .map(Value::Array)
     }
 
@@ -483,11 +491,12 @@ impl Work<'_> {
         if self.kind != AccountKind::Agent {
             return Err(forbidden());
         }
-        self.inbox_page(after, limit, false, true)
+        self.inbox_page(None, after, limit, false, true)
     }
 
     fn inbox_page(
         &self,
+        event_id: Option<i64>,
         after: Option<i64>,
         limit: Option<usize>,
         newest_first: bool,
@@ -496,12 +505,13 @@ impl Work<'_> {
         let order = if newest_first { "DESC" } else { "ASC" };
         let mut stmt = self.tx.prepare(&format!(
             "SELECT id,topic_id,task,assignment_id,kind,created_at,comment_id,root_id,through_seq
-             FROM topic_inbox i WHERE recipient=?1 AND acknowledged=0 AND id>?2
+             FROM topic_inbox i WHERE recipient=?1 AND acknowledged=0 AND id>?2 AND id<=?3
                AND (comment_id IS NULL OR EXISTS(SELECT 1 FROM topic_comments c
                     WHERE c.id=i.comment_id AND c.topic_id=i.topic_id))
              ORDER BY id {order}"
         ))?;
-        let mut rows = stmt.query(params![self.actor, after.unwrap_or_default()])?;
+        let start = event_id.map(|id| id - 1).or(after).unwrap_or_default();
+        let mut rows = stmt.query(params![self.actor, start, event_id.unwrap_or(i64::MAX)])?;
         let mut result = Vec::new();
         let limit = limit.unwrap_or(50).clamp(1, 200);
         while result.len() < limit {
@@ -509,6 +519,7 @@ impl Work<'_> {
             let topic: String = row.get(1)?;
             let mut assignment: Option<String> = row.get(3)?;
             let task: String = row.get(2)?;
+            let mut root_task = None;
             let kind: String = row.get(4)?;
             if self.kind == AccountKind::User {
                 if !can_read(self.tx, &topic, &self.actor, TopicRole::Viewer)? {
@@ -523,7 +534,11 @@ impl Work<'_> {
                 }
             } else if matches!(kind.as_str(), "mention" | "reply") {
                 match self.access_task(&topic, &task, false) {
-                    Ok(a) => assignment = a.map(|a| a.id),
+                    Ok(Some(a)) => {
+                        root_task = Some(a.task);
+                        assignment = Some(a.id);
+                    }
+                    Ok(None) => assignment = None,
                     Err(e)
                         if matches!(
                             e.code,
@@ -555,13 +570,14 @@ impl Work<'_> {
             if index_only || self.kind == AccountKind::Agent {
                 let mut entry = json!({"id":row.get::<_,i64>(0)?, "kind":kind,
                     "assignmentId":assignment, "createdAt":row.get::<_,i64>(5)?});
-                if !index_only {
-                    entry["topic"] = Value::String(topic);
-                    entry["task"] = Value::String(task);
-                    if let Some(root) = row.get::<_, Option<String>>(7)? {
-                        entry["rootId"] = Value::String(root);
-                    }
+                if index_only {
+                    entry["conversationKey"] =
+                        json!(format!("{topic}:{}", root_task.as_ref().unwrap_or(&task)));
+                } else if let Some(root) = row.get::<_, Option<String>>(7)? {
+                    entry["rootId"] = Value::String(root);
                 }
+                entry["topic"] = Value::String(topic);
+                entry["task"] = Value::String(task);
                 if let Some(id) = comment {
                     entry["commentId"] = Value::String(id);
                 }
@@ -594,9 +610,18 @@ impl Work<'_> {
         Ok(result)
     }
 
-    pub fn ack(&self, through: i64) -> Result<Value> {
-        self.tx.execute("UPDATE topic_inbox SET acknowledged=1 WHERE recipient=?1 AND id<=?2 AND acknowledged=0",
-            params![self.actor,through])?;
+    pub fn ack(&self, through: Option<i64>, event_id: Option<i64>) -> Result<Value> {
+        let (start, end) = match (through, event_id) {
+            (Some(end), None) if end >= 0 => (0, end),
+            (None, Some(id)) if id > 0 => (id, id),
+            _ => {
+                return Err(TopicError::invalid(
+                    "须指定 through 或正整数 eventId，不能同时指定。",
+                ))
+            }
+        };
+        self.tx.execute("UPDATE topic_inbox SET acknowledged=1 WHERE recipient=?1 AND id BETWEEN ?2 AND ?3 AND acknowledged=0",
+            params![self.actor,start,end])?;
         Ok(Value::Null)
     }
 }

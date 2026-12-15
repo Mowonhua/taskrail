@@ -102,6 +102,7 @@ const TOPIC: Field = Field("topic", Kind::Text, true);
 const TASK: Field = Field("task", Kind::Text, true);
 const BODY: Field = Field("body", Kind::Text, true);
 const AFTER: Field = Field("after", Kind::Integer, false);
+const EVENT_ID: Field = Field("eventId", Kind::Integer, false);
 const ASSIGNMENT_ID: Field = Field("assignmentId", Kind::Text, false);
 const COMMENT_FENCE: Field = Field("fence", Kind::Integer, false);
 
@@ -136,13 +137,13 @@ pub(crate) static ACTIONS: &[Action] = &[
     action("task", "读取有权查看的待办子树正文与任务 ID、讨论参与者和评论概况。", &[TOPIC, TASK]),
     action(
         "inbox",
-        "按事件编号补拉收件箱索引。按 topic、task 定位讨论。显式提及用 comments 的 thread 模式，带 rootId 和 commentId 读至目标。直接回复用 single 模式，带 commentId 读单条。",
-        &[AFTER, Field("limit", Kind::Integer, false)],
+        "收到 eventId 时仅传 eventId 读取该事件。否则按 after、limit 分页补拉收件箱索引。按 topic、task 定位讨论。显式提及用 comments 的 thread 模式，带 rootId 和 commentId 读至目标。直接回复用 single 模式，带 commentId 读单条。",
+        &[EVENT_ID, AFTER, Field("limit", Kind::Integer, false)],
     ),
     action(
         "ack",
-        "确认截至指定编号的已处理事件",
-        &[Field("through", Kind::Integer, true)],
+        "处理后仅传 eventId 确认单条事件。仅在顺序处理整个收件箱时用 through 累计确认。二选一。",
+        &[EVENT_ID, Field("through", Kind::Integer, false)],
     ),
     action("claim", "接取定向委托，返回执行详情、assignment.fence 和根待办讨论概况。委托允许附带历史时返回有界的首批评论。", &[ID]),
     action(
@@ -297,6 +298,18 @@ impl Action {
             return Err(ToolError::new(
                 "INVALID_ARGUMENT",
                 "assignmentId 和 fence 须同时提供或同时省略。",
+            ));
+        }
+        if self.name == "ack" && params.len() != 1 {
+            return Err(ToolError::new(
+                "INVALID_ARGUMENT",
+                "须指定 through 或 eventId，不能同时指定。",
+            ));
+        }
+        if params.contains_key("eventId") && (params.len() != 1 || params["eventId"] == 0) {
+            return Err(ToolError::new(
+                "INVALID_ARGUMENT",
+                "eventId 须为正整数且单独使用。",
             ));
         }
         Ok(json!({"action":self.name,"params":params}))

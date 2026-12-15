@@ -52,7 +52,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-tokio = { version = "1", features = ["time", "macros", "net", "rt-multi-thread", "signal", "sync", "io-util"] }
+tokio = { version = "1", features = ["time", "macros", "net", "rt-multi-thread", "signal", "sync", "io-util", "process"] }
 clap = "4"
 dirs = "7"
 http = "1"

@@ -26,7 +26,7 @@ pub(super) fn command() -> Command {
     Command::new("notify").about("为当前 Bot 配置和验证主动通知").subcommand_required(true)
         .subcommand(Command::new("configure")
             .about("从标准输入读取目标 JSON，启动后台通知并异步验证")
-            .after_help(r#"示例输入 {"url":"https://example.org/hook","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}。headers 和 body 可省略。"#)
+            .after_help(r#"本地命令 {"type":"command","command":"node","args":["D:/bots/notify.js"]}，从 stdin 接收一条 JSON，30 秒内退出 0 表示已接收。HTTP {"url":"https://example.org/hook","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}。headers 和 body 可省略。"#)
             .arg(binding.clone().required(false).required_unless_present("http"))
             .arg(Arg::new("http").long("http").action(ArgAction::SetTrue).conflicts_with("binding")
                 .help("使用 TASKRAIL_AGENT_URL、TASKRAIL_AGENT_TOKEN 和可选固定证书配置直接 HTTP 身份"))
@@ -166,7 +166,7 @@ pub(super) async fn run(args: &ArgMatches) -> ToolResult {
             return Ok(json!({"bindingId":id,"notificationStatus":state}));
         }
     }
-    let (target, destination) = if let Some(previous) = previous {
+    let (mut target, destination) = if let Some(previous) = previous {
         if previous.agent != agent {
             return Err(ToolError::unauthorized());
         }
@@ -176,10 +176,10 @@ pub(super) async fn run(args: &ArgMatches) -> ToolResult {
             return Err(config_error("请通过管道输入通知配置 JSON。"));
         }
         let target = serde_json::from_value(Value::Object(read_parameters()?))
-            .map_err(|_| config_error("通知配置需要 url 和可选的 headers、body。"))?;
+            .map_err(|_| config_error("请指定 url 和可选的 headers、body，或 type=command、command 和可选的 args 字符串数组。"))?;
         (target, Uuid::new_v4().to_string())
     };
-    target.client()?;
+    target.prepare()?;
     let config = Config {
         id: id.clone(),
         destination,
