@@ -81,7 +81,7 @@
 
 ## F-ASN-003 待办行委托交互与原位评论时间轴
 
-在编辑器待办行内以 Agent 头像配连续文字展示执行状态（无状态徽标）并保留独立评论数，保持左侧折叠三角仅展开原任务且无独立详情弹窗，在原位挂载楼中楼评论区与右侧委托时间轴。加载或操作失败时通过底部通知提示，加载失败保留重试入口。提供右键与快捷键委托、受托子树局部锁定及授权验收勾选转交。
+在编辑器待办行内以 Agent 头像配连续文字展示执行状态并保留独立评论数。点击已折叠或受托锁定的待办行可原位展开或收起楼中楼评论区与右侧委托时间轴，左侧折叠三角只控制原任务内容。加载或操作失败时通过底部通知提示，加载失败保留重试入口。提供右键与快捷键委托、受托子树局部锁定及授权验收勾选转交。
 
 创建提交：12f2b22
 
@@ -104,7 +104,10 @@
 | 关键实现 | src/lib/editor/task-rows.ts::changesLockedTasks |
 | 关键实现 | src/lib/editor/task-rows.ts::interceptTaskToggle |
 | 关键实现 | src/lib/editor/task-rows.ts::lockedGroups |
+| 关键实现 | src/lib/editor/preview.ts::ItemWidget |
+| 关键实现 | src/lib/editor/gestures.ts::MarkerGestures |
 | 关键实现 | src/lib/editor/task-widgets.ts::TaskActivityWidget |
+| 关键实现 | src/lib/editor/editor.css::<module> |
 | 关键实现 | src/lib/editor/task-widgets.ts::TaskCommentsWidget |
 | 关键实现 | src/lib/editor/task-menu.ts::taskMenuEntries |
 | 关键实现 | src/lib/editor/task-menu.ts::taskDelegationKeymap |
@@ -123,6 +126,7 @@
 | S-04 | 边界 | 同名待办评论按真实待办 UUID 跟随移动、归档与回到正文；活动刷新不丢失正在输入的评论草稿，切换主题或退出账户释放挂载并按服务、身份、主题与待办隔离草稿 | src/lib/editor/task-rows.test.ts::折叠箭头与评论独立\，刷新活动不丢评论输入\，切换主题释放挂载, src/lib/editor/task-rows.test.ts::单行同名待办评论随真实身份移动、归档和回到正文\，源码不展示挂载内容 |
 | S-05 | 正常 | 评论区内嵌在待办下方，回复以缩进和头像区分层级。定位到具体评论后用短暂底色标明目标。可写成员通过拇指图标点赞或取消，按钮提供可访问名称和按下状态，点赞数随服务结果刷新 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 从通知切换到另一主题的同名待办\，原位展开评论并确认已读 |
 | S-06 | 正常 | 新评论、回复和编辑均可点击或输入 `@`，按名称过滤带头像的候选列表，用方向键和 Enter 或鼠标选择，Esc 关闭。输入和发布后仅将已绑定的提及文字显示为强调色，不加底色，编辑保留准确位置，纯文本不会自动绑定 | src/lib/session/app-integration.test.ts::主界面任务讨论与委托 > 输入提及后从头像菜单确认身份\，编辑时保留所选位置 |
+| S-07 | 正常 | 普通待办与受托待办自动换行时，续行首字与首行正文对齐，Agent 状态与评论数保留在首行右侧。锁定的单行待办、展开或折叠的父项及其子项默认无底色和侧线。悬停行身时显示手型，圆角背景与同一主题下“已完成”汇总行的悬停底色一致，移开即恢复透明。悬停时未展开的评论气泡略微放大并加深轮廓，展开后气泡为实心，评论数和按钮背景保持不变。单击行身只切换本行评论，不定位编辑光标，拖选复制和链接操作保持独立。保留复选框并淡化不可用的边框，交付后仅有验收权限的受托根项复选框恢复正常并提示“确认完成”。解锁后恢复普通待办交互 | src/lib/editor/task-rows.test.ts::锁定单行、展开父项和子项独立切换本行评论\，解锁后恢复编辑, src/lib/editor/task-rows.test.ts::待接取仍可编辑\，交付后仅授权勾选发出一次验收意图 |
 
 ## F-ASN-004 委托设置、分组列表与跨主题通知面板
 

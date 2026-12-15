@@ -60,6 +60,7 @@ class MarkerGestures {
   private lastClick: { time: number; x: number; y: number; marker: HTMLElement } | null = null;
   private closeMenu: (() => void) | null = null;
   private touchStart: { x: number; y: number; time: number } | null = null;
+  private lockedSelection: EditorSelection | null = null;
   /** 手机触摸起点：记录触摸前的焦点与插入点，用于区分轻点、滑动与长按选字。 */
   private touchPan: { x: number; y: number; time: number; focused: boolean; sliding: boolean; selection: EditorSelection } | null = null;
   private touchFocusFrame = 0;
@@ -191,13 +192,24 @@ class MarkerGestures {
   }
   private down = (event: PointerEvent): void => {
     this.paragraphAnchor = null;
-    if (event.target instanceof Element && event.target.closest('.fm-task-comments, .fm-task-activity')) return;
+    this.lockedSelection = null;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('.fm-task-comments')) return;
+    if (target?.closest('.fm-task-checkbox:disabled')) {
+      event.preventDefault();
+      return;
+    }
+    if (target?.closest('[data-task-locked]') && !target.closest('button, a, input')) {
+      this.lockedSelection = this.view.state.selection;
+      if (event.pointerType === 'touch' && event.button === 0) event.preventDefault();
+      return;
+    }
+    if (target?.closest('.fm-task-activity')) return;
     if (this.view.state.facet(resourcesFacet).nativeSelection) {
       this.touchStart = event.button === 0 ? { x: event.clientX, y: event.clientY, time: performance.now() } : null;
       return;
     }
     if (event.button !== 0) return;
-    const target = event.target instanceof Element ? event.target : null;
     const card = target?.closest<HTMLElement>('.fm-canvas-card');
     if (card) {
       // 展开按钮保留单击；归档只读，不能建立画布拖动会话。
@@ -460,6 +472,7 @@ class MarkerGestures {
   private key = (event: KeyboardEvent): void => { this.paragraphAnchor = null; if (event.key === 'Escape' && this.session) { event.preventDefault(); this.cancel(); } };
   private cancel = (): void => {
     this.touchStart = null;
+    this.lockedSelection = null;
     this.paragraphAnchor = null;
     cancelAnimationFrame(this.frame);
     const session = this.session;
@@ -471,15 +484,22 @@ class MarkerGestures {
     }
     document.body.classList.remove('fm-dragging');
   };
-  /** 手机轻触结束后再纠正空白落点，避开系统原生选区；滚动、长按及正文点击不接管。 */
   private rowClick = (event: MouseEvent): void => {
     const start = this.touchStart; this.touchStart = null;
+    const previous = this.lockedSelection; this.lockedSelection = null;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.fm-task-comments, .fm-task-activity')) return;
-    const taskId = target?.closest<HTMLElement>('[data-fold-line][data-task-id]')?.dataset.taskId;
-    if (taskId && !target?.closest('button, a, input') && this.view.state.selection.main.empty &&
+    if (target?.closest('.fm-task-comments, button, a, input, .fm-item-controls')) return;
+    const row = target?.closest<HTMLElement>('[data-row-comments]');
+    if (target?.closest('.fm-task-activity') && !row?.hasAttribute('data-task-locked')) return;
+    const { selection } = this.view.state;
+    if (row?.dataset.taskId && event.button === 0 && (selection.main.empty || previous?.eq(selection)) &&
         !this.view.composing && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      setTaskComments(this.view, taskId);
+      if (row.hasAttribute('data-task-locked')) {
+        event.preventDefault();
+        this.view.contentDOM.blur();
+        if (!selection.main.empty) this.view.dispatch({ selection: { anchor: selection.main.head } });
+      }
+      setTaskComments(this.view, row.dataset.taskId);
       return;
     }
     if (!this.view.state.facet(resourcesFacet).nativeSelection || !start || performance.now() - start.time > 450
@@ -530,13 +550,17 @@ function textLineEnd(view: EditorView, target: EventTarget | null, event: MouseE
  */
 const paragraphMouseSelection = EditorView.mouseSelectionStyle.of((view, event) => {
   const prepared = view.plugin(markerGestures)?.takeParagraphAnchor(event) ?? null;
-  if (event.button !== 0 || event.detail !== 1 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
-    || view.state.readOnly || view.state.facet(modeFacet) !== 'todo') return null;
-  const end = prepared ?? textLineEnd(view, event.target, event);
+  if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return null;
+  const locked = event.target instanceof Element && !!event.target.closest('[data-task-locked]');
+  if (!locked && (event.detail !== 1 || view.state.readOnly || view.state.facet(modeFacet) !== 'todo')) return null;
+  const end = prepared ?? textLineEnd(view, event.target, event) ??
+    (locked ? view.posAtCoords({ x: event.clientX, y: event.clientY }, false) : null);
   if (end === null) return null;
   let anchor = end, startSelection = view.state.selection;
   return {
     get(current, extend, multiple) {
+      // 锁定行单击不落光标，开始拖选后仍以按下位置为选区起点。
+      if (locked && current === event) return startSelection;
       // 拖动和自动滚动时事件 target 可能停留在旧节点，终点必须按当前坐标重新命中。
       const corrected = current === event ? anchor
         : textLineEnd(view, view.root.elementFromPoint?.(current.clientX, current.clientY) ?? null, current);

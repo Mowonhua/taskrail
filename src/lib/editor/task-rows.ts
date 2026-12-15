@@ -82,7 +82,7 @@ export function setTaskComments(view: EditorView, taskId: string, open = !view.s
   options.onCommentsChange?.(taskId, open);
 }
 
-function lockedTask(meta?: TaskRowMeta): boolean {
+export function lockedTask(meta?: TaskRowMeta): boolean {
   return !!meta?.locked || meta?.state === 'running' || meta?.state === 'delivered' || meta?.state === 'cancelling';
 }
 

@@ -20,7 +20,7 @@ import { removeEmptyFencedBlock } from './fenced-block-editing';
 import { scanCanvasBlocks } from '../canvas/model';
 import { CanvasWidget } from './canvas';
 import { getTaskAnchors, type TaskAnchor } from './task-anchors';
-import { openCommentsField, taskRowsField, type TaskRowOptions } from './task-rows';
+import { lockedTask, openCommentsField, taskRowsField, type TaskRowOptions } from './task-rows';
 import { TaskActivityWidget, TaskCommentsWidget } from './task-widgets';
 
 /** 共享行内排版只依赖源文和资源端口；无 placeCaret 时生成可嵌入整行按钮的只读内容。 */
@@ -84,8 +84,20 @@ function updateDisclosureRow(element: HTMLElement, from: number, depth: number, 
 
 class ItemWidget extends WidgetType {
   private readonly uiLocale = get(locale);
-  constructor(readonly item: ListItem, readonly folded: boolean, readonly label: string) { super(); }
-  eq(other: ItemWidget): boolean { return this.uiLocale === other.uiLocale && this.item.from === other.item.from && this.item.to === other.item.to && this.item.firstLineTo === other.item.firstLineTo && this.item.task?.checked === other.item.task?.checked && this.folded === other.folded && this.label === other.label; }
+  constructor(readonly item: ListItem, readonly folded: boolean, readonly label: string,
+    readonly action: 'toggle' | 'locked' | 'accept') { super(); }
+  eq(other: ItemWidget): boolean {
+    return this.uiLocale === other.uiLocale && this.item.from === other.item.from && this.item.to === other.item.to &&
+      this.item.firstLineTo === other.item.firstLineTo && this.item.task?.checked === other.item.task?.checked &&
+      this.folded === other.folded && this.label === other.label && this.action === other.action;
+  }
+  private updateCheckbox(marker: HTMLButtonElement): void {
+    const checked = !!this.item.task?.checked;
+    marker.disabled = this.action === 'locked';
+    marker.title = this.action === 'accept' ? translate('确认完成') : '';
+    marker.setAttribute('aria-checked', String(checked));
+    marker.setAttribute('aria-label', marker.title || translate(checked ? '恢复任务' : '完成任务'));
+  }
   toDOM(view: EditorView): HTMLElement {
     const wrapper = document.createElement('span');
     wrapper.dataset.itemFrom = String(this.item.from); wrapper.dataset.itemTo = String(this.item.to);
@@ -106,8 +118,7 @@ class ItemWidget extends WidgetType {
     marker.dataset.listMarker = String(this.item.from);
     if (this.item.task) {
       marker.setAttribute('role', 'checkbox');
-      marker.setAttribute('aria-checked', String(this.item.task.checked));
-      marker.setAttribute('aria-label', this.item.task.checked ? translate('恢复任务') : translate('完成任务'));
+      this.updateCheckbox(marker);
       // 可见完成标记由 CSS 主题变量绘制；名称和状态由 ARIA 提供，不依赖具体字形。
       // 指针单击由拖动状态机在松开时判定；键盘产生 detail=0 的 click 独立激活。
       marker.addEventListener('click', event => { event.preventDefault(); if (event.detail === 0 || view.state.facet(resourcesFacet).nativeSelection) actions.toggleTask(this.item.from); });
@@ -136,8 +147,7 @@ class ItemWidget extends WidgetType {
     fold.disabled = empty; fold.classList.toggle('is-empty', empty);
     if (empty) fold.tabIndex = -1; else fold.removeAttribute('tabindex');
     if (this.item.task) {
-      marker.setAttribute('aria-checked', String(this.item.task.checked));
-      marker.setAttribute('aria-label', this.item.task.checked ? translate('恢复任务') : translate('完成任务'));
+      this.updateCheckbox(marker);
     } else {
       marker.textContent = this.label;
       marker.setAttribute('aria-label', translate('列表项标记，按 Alt 和方向键排序'));
@@ -355,7 +365,10 @@ class MathWidget extends WidgetType {
       element.title = error instanceof Error ? error.message : translate('公式无法排版');
     }
     // 公式是替换型控件，点击必须显式放置光标；落点已可见，不能顺带滚动。
-    if (context.placeCaret) element.addEventListener('mousedown', event => { event.preventDefault(); context.placeCaret!(this.from + (this.block ? 2 : 1)); });
+    if (context.placeCaret) element.addEventListener('mousedown', event => {
+      event.preventDefault();
+      if (!element.closest('[data-task-locked]')) context.placeCaret!(this.from + (this.block ? 2 : 1));
+    });
     return element;
   }
   ignoreEvent(): boolean { return true; }
@@ -417,14 +430,14 @@ function linkReferences(model: DocumentModel): ReadonlyMap<string, LinkTarget> {
  * 输出说明：控件共享资源解析与安全协议校验，源码始终不修改。
  * 实现思路：优先采用语法 URL 节点，引用式回查标签，自动邮件和 www 补足协议。
  */
-function linkWidget(node: SyntaxNode, model: DocumentModel): LinkWidget | null {
+function linkWidget(node: SyntaxNode, model: DocumentModel, locked = false): LinkWidget | null {
   const text = (from: number, to: number): string => model.text.slice(from, to);
   if (node.name === 'Autolink' || node.name === 'URL') {
     const urlNode = node.name === 'URL' ? node : node.getChild('URL');
     if (!urlNode) return null;
     const label = text(urlNode.from, urlNode.to);
     const destination = /^www\./i.test(label) ? `http://${label}` : !/^[a-z][a-z\d+.-]*:/i.test(label) && /^[^\s@]+@[^\s@]+$/.test(label) ? `mailto:${label}` : label;
-    return new LinkWidget(label, destination, node.from, false);
+    return new LinkWidget(label, destination, node.from, false, locked);
   }
   if (node.name !== 'Link' && node.name !== 'Image') return null;
   const opening = node.firstChild;
@@ -441,13 +454,17 @@ function linkWidget(node: SyntaxNode, model: DocumentModel): LinkWidget | null {
     target = linkReferences(model).get(normalizeLabel(referenceLabel || label));
   }
   if (!target) return null;
-  return new LinkWidget(label, target.url, node.from, node.name === 'Image', target.title, { node, source: model.text, sourceFrom: 0, from: opening.to, to: closing.from });
+  return new LinkWidget(label, target.url, node.from, node.name === 'Image', locked, target.title, { node, source: model.text, sourceFrom: 0, from: opening.to, to: closing.from });
 }
 
 class LinkWidget extends WidgetType {
   private readonly uiLocale = get(locale);
-  constructor(readonly label: string, readonly url: string, readonly from: number, readonly image: boolean, readonly title = '', readonly inline?: InlineLabel) { super(); }
-  eq(other: LinkWidget): boolean { return this.uiLocale === other.uiLocale && this.label === other.label && this.url === other.url && this.from === other.from && this.image === other.image && this.title === other.title; }
+  constructor(readonly label: string, readonly url: string, readonly from: number, readonly image: boolean,
+    readonly locked: boolean, readonly title = '', readonly inline?: InlineLabel) { super(); }
+  eq(other: LinkWidget): boolean {
+    return this.uiLocale === other.uiLocale && this.label === other.label && this.url === other.url &&
+      this.from === other.from && this.image === other.image && this.locked === other.locked && this.title === other.title;
+  }
   toDOM(view: EditorView): HTMLElement { return this.render(inlineContext(view)); }
   render(context: InlineContext, from = this.inline?.from, to = this.inline?.to): HTMLElement {
     const resources = context.resources;
@@ -457,7 +474,7 @@ class LinkWidget extends WidgetType {
       const image = document.createElement('img');
       image.src = url; image.alt = this.inline ? inlineContent(this.inline.node, this.inline.source, this.inline.sourceFrom, context, Math.max(from!, this.inline.from), Math.min(to!, this.inline.to)).textContent ?? this.label : this.label; image.loading = 'lazy'; image.className = 'fm-image';
       if (this.title) image.title = this.title;
-      if (context.placeCaret) image.addEventListener('click', () => context.placeCaret!(this.from + 2));
+      if (!this.locked && context.placeCaret) image.addEventListener('click', () => context.placeCaret!(this.from + 2));
       return image;
     }
     const link: HTMLElement = document.createElement(context.placeCaret ? 'a' : 'span');
@@ -467,10 +484,11 @@ class LinkWidget extends WidgetType {
     // 聚合任务的整行按钮负责定位，内部链接不生成第二个可交互目标。
     if (!context.placeCaret) { if (this.title) link.title = this.title; return link; }
     if (url) link.setAttribute('href', url);
-    link.title = this.title ? `${this.title} · ${translate('点击编辑；Ctrl + 点击打开链接')}` : translate('点击编辑；Ctrl + 点击打开链接');
+    link.title = this.locked ? this.title || this.url
+      : this.title ? `${this.title} · ${translate('点击编辑；Ctrl + 点击打开链接')}` : translate('点击编辑；Ctrl + 点击打开链接');
     link.setAttribute('rel', 'noopener noreferrer'); link.setAttribute('target', '_blank');
     link.addEventListener('click', event => {
-      if (!event.ctrlKey && !event.metaKey) { event.preventDefault(); context.placeCaret!(this.from + 1); return; }
+      if (!this.locked && !event.ctrlKey && !event.metaKey) { event.preventDefault(); context.placeCaret!(this.from + 1); return; }
       if (original && resources.openLink) { event.preventDefault(); void resources.openLink(original); }
     });
     return link;
@@ -577,6 +595,7 @@ class TableWidget extends WidgetType {
 }
 
 interface PreviewStructure {
+  lockedLines: ReadonlySet<number>;
   rows?: TaskRowOptions | null;
   anchors?: readonly TaskAnchor[];
   comments?: ReadonlySet<string>;
@@ -640,7 +659,6 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
     return range && range.from < to ? range : undefined;
   };
   const overlapsHidden = (from: number, to: number): boolean => !!overlappingRange(from, to);
-  const active = (from: number, to: number): boolean => mode !== 'archive' && state.selection.ranges.some(selection => selection.from <= to && selection.to >= from);
   const addMark = (from: number, to: number, className: string): void => { if (from < to && !overlapsHidden(from, to)) ranges.push(Decoration.mark({ class: className }).range(from, to)); };
   const hide = (from: number, to: number): void => { if (from < to && !overlapsHidden(from, to)) ranges.push(Decoration.replace({}).range(from, to)); };
   const lines = new Set<string>();
@@ -656,23 +674,38 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       ranges.push(Decoration.widget({ widget: new CompletedGroupWidget(parent, group.count, true), block: true, side: -1 }).range(group.from));
     }
     const orderedCounters = new Map<number, number>();
+    const lockedLines = new Set<number>();
     let taskIndex = 0;
+    let lockedUntil = 0;
     for (const item of model.items) {
       if (item.from > window.to) break;
       const anchor = item.task ? anchors?.[taskIndex++] : undefined;
+      const meta = anchor && rows?.rows.get(anchor.id);
+      // 父项可能在视口外，仍需把受托范围传给可见子项。
+      if (anchor && lockedTask(meta)) lockedUntil = Math.max(lockedUntil, anchor.to);
       const marker = model.text.slice(item.markerFrom, item.markerTo);
       let label = '•';
       if (/^\d/.test(marker)) { const number = orderedCounters.get(item.listFrom) ?? Number.parseInt(marker); orderedCounters.set(item.listFrom, number + 1); label = `${number}.`; }
       if (item.firstLineTo < window.from || overlapsHidden(item.from, item.firstLineTo)) continue;
       // 标记连同其后的空白一起替换；文本列由标记列宽度决定，不随源码空格数变化。
-      ranges.push(Decoration.replace({ widget: new ItemWidget(item, folds.has(item.from), label) }).range(item.markerFrom, item.contentFrom));
+      const locked = !!anchor && item.from < lockedUntil;
+      const canAccept = meta?.state === 'delivered' && meta.canAccept && !!rows?.onAccept;
+      const action = canAccept ? 'accept' : locked ? 'locked' : 'toggle';
+      const controls = new ItemWidget(item, folds.has(item.from), label, action);
+      ranges.push(Decoration.replace({ widget: controls }).range(item.markerFrom, item.contentFrom));
       lineStyle(item.from, `fm-list-line${item.task?.checked ? ' fm-completed-line' : ''}`);
       if (folds.has(item.from)) ranges.push(Decoration.line({ attributes: { 'data-fold-line': String(item.from) } }).range(state.doc.lineAt(item.from).from));
       if (!rows || !anchor) continue;
-      ranges.push(Decoration.line({ attributes: { 'data-task-id': anchor.id } }).range(state.doc.lineAt(item.from).from));
-      const meta = rows.rows.get(anchor.id);
       const open = comments?.has(anchor.id) ?? false;
-      if (open || meta?.commentCount || meta?.state && meta.agent) {
+      const attributes: Record<string, string> = { 'data-task-id': anchor.id };
+      const lineFrom = state.doc.lineAt(item.from).from;
+      if (locked) {
+        lockedLines.add(lineFrom);
+        attributes['data-task-locked'] = '';
+      }
+      if (rows.mountComments && (locked || folds.has(item.from))) attributes['data-row-comments'] = String(open);
+      ranges.push(Decoration.line({ attributes }).range(lineFrom));
+      if (open || locked && rows.mountComments || meta?.commentCount || meta?.state && meta.agent) {
         const widget = new TaskActivityWidget(anchor.id, meta, open, !!rows.mountComments);
         ranges.push(Decoration.widget({ widget, side: 1 }).range(item.contentFrom));
       }
@@ -684,10 +717,14 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
         ranges.push(Decoration.widget({ widget, block: true, side: 1 }).range(position));
       }
     }
-    cached = { mode, language: get(locale), folds, expandedGroups, window, hidden: merged, decorations: Decoration.set(ranges, true), rows, anchors, comments };
+    cached = { mode, language: get(locale), folds, expandedGroups, window, hidden: merged, decorations: Decoration.set(ranges, true), rows, anchors, comments, lockedLines };
     structureCache.set(model, cached);
     ranges.length = 0;
   }
+  const { lockedLines } = cached;
+  const lockedAt = (position: number) => lockedLines.size > 0 && lockedLines.has(state.doc.lineAt(position).from);
+  const active = (from: number, to: number): boolean => mode !== 'archive' &&
+    state.selection.ranges.some(selection => selection.from <= to && selection.to >= from) && !lockedAt(from);
   // CodeMirror 的行和块控件是平级 DOM，不能依赖列表祖先的 CSS 继承缩进。
   // 深层条目覆盖父项的行归属；仅隐藏容器要求的前导空白，代码自身缩进必须保留。
   const layout = new Map<number, { margin: string; prefixTo: number }>();
@@ -828,7 +865,7 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
     }
     if (name === 'Link' || name === 'Image' || name === 'Autolink' || name === 'URL') {
       if (!editing && !overlapsHidden(node.from, node.to)) {
-        const widget = linkWidget(node, model);
+        const widget = linkWidget(node, model, lockedAt(node.from));
         if (widget) { ranges.push(Decoration.replace({ widget }).range(node.from, node.to)); return; }
       }
       // 链接内部 URL 属于同一个编辑结构，不能在其源码露出时再单独替换目标字符串。

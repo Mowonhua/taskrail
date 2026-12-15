@@ -41,14 +41,42 @@
 .fm-code-language input { position: absolute; top: 8px; right: 0; pointer-events: auto; width: 150px; max-width: 100%; padding: 5px 10px; border: 1px solid transparent; border-radius: 0; font: 12px/1.4 ui-monospace, Consolas, monospace; text-align: center; }
 .fm-code-language input { border-bottom-color: var(--border); background: var(--surface); color: var(--text); }
 .cm-editor .fm-quote { border-left: 3px solid var(--border); color: var(--muted); padding-left: 16px; }
-.fm-list-line { padding-top: 4px; padding-bottom: 4px; }
+/* 保留 CodeMirror 的 6px 行首留白，标记回退到预留列，续行与首行正文对齐。 */
+.cm-editor .fm-list-line {
+  --marker-width: calc(var(--editor-font-size, 16px) * 2);
+  padding-inline-start: calc(var(--marker-width) + 6px);
+}
+.cm-line[data-task-locked] {
+  padding-block: 1px;
+  border-radius: min(9px, var(--control-radius, 9px));
+  caret-color: transparent;
+}
+.cm-line[data-task-locked][data-row-comments] { cursor: pointer; }
 .fm-task-activity { float: inline-end; display: inline-flex; align-items: center; max-width: 58%; height: calc(var(--editor-font-size, 16px) * 1.8); gap: 5px; margin-inline-start: .75em; color: var(--muted); font-size: .82em; white-space: nowrap; user-select: none; }
 .fm-task-activity img { width: 1.45em; height: 1.45em; border-radius: 50%; object-fit: cover; flex: none; }
 .fm-task-activity > span { overflow: hidden; text-overflow: ellipsis; }
 .fm-task-activity .fm-task-comment-count { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 2px 4px; font: inherit; line-height: 1.5; color: inherit; border: 0; border-radius: var(--control-radius, 4px); background: transparent; }
+.fm-task-activity .fm-task-comment-count:hover { background: transparent; }
 .fm-task-comment-count svg { width: 1.15em; height: 1.15em; }
-.fm-task-activity button:hover, .fm-task-activity button:focus-visible { background: var(--control-hover-background, var(--hover)); color: var(--accent); cursor: pointer; }
+.fm-task-comment-count[aria-expanded=true] svg { color: var(--accent); }
+.fm-task-comment-count[aria-expanded=true] path { fill: currentColor; }
 .fm-task-activity button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) {
+  .cm-line[data-task-locked][data-row-comments]:hover:not(:has(.fm-item-controls:hover, a:hover)) {
+    background-color: var(--hover);
+  }
+  .cm-line[data-task-locked][data-row-comments=false]:hover:not(:has(.fm-item-controls:hover, a:hover)) .fm-task-comment-count svg,
+  .fm-task-comment-count[aria-expanded=false]:hover svg {
+    color: var(--accent);
+    transform: scale(1.08);
+    --comment-stroke: 2.6;
+  }
+  .fm-task-comment-count path { stroke-width: var(--comment-stroke, 2); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cm-line[data-task-locked] { transition: background-color 100ms ease; }
+  .fm-task-comment-count svg { transition: transform 110ms ease; }
+}
 .fm-task-comments { min-width: 0; white-space: normal; overflow-wrap: anywhere; cursor: auto; }
 .fm-delegation-menu button[aria-checked=true]::after { content: '✓'; }
 .fm-delegation-menu button[data-agent] { justify-content: flex-start; gap: 8px; overflow-wrap: anywhere; }
@@ -56,8 +84,7 @@
 .fm-delegation-menu button[data-agent] kbd { margin-inline-start: auto; }
 .fm-delegation-menu kbd { white-space: nowrap; }
 .fm-completed-line { color: var(--muted); }
-/* 标记列固定为两个编辑字号：文字列与两字缩进对齐，标记靠右停在半字空隙内，余下留白落在列首。 */
-.fm-item-controls { display: inline-flex; align-items: center; justify-content: flex-end; position: relative; vertical-align: text-bottom; line-height: 1; height: 1.35em; min-inline-size: calc(var(--editor-font-size, 16px) * 2); }
+.fm-item-controls { display: inline-flex; align-items: center; justify-content: flex-end; position: relative; vertical-align: text-bottom; line-height: 1; height: 1.35em; inline-size: var(--marker-width); margin-inline-start: calc(-1 * var(--marker-width)); }
 .fm-item-controls > :is(.fm-task-checkbox, .fm-list-marker) { margin-inline-end: calc(var(--editor-font-size, 16px) * .5); }
 .fm-item-controls button { padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; font-family: inherit; color: inherit; cursor: pointer; }
 .fm-item-controls .fm-fold-button { position: absolute; width: calc(var(--editor-font-size, 16px) * 1.5); min-width: 24px; height: max(28px, calc(var(--editor-font-size, 16px) * 1.75)); right: calc(100% + 2px); border: 0; border-radius: var(--control-radius, 4px); background: transparent; color: var(--muted); opacity: .65; transition: background-color 120ms, color 120ms, opacity 120ms; }
@@ -66,11 +93,17 @@
 .fm-item-controls .fm-fold-button:hover, .fm-item-controls .fm-fold-button:focus-visible { background: var(--control-hover-background, var(--hover)); color: var(--text); opacity: 1; }
 .fm-item-controls .fm-fold-button:active { background: var(--selection); color: var(--selection-ink); }
 .fm-task-checkbox { border: 1.5px solid var(--task-checkbox-border,var(--checkbox-border)); border-radius: 4px; width: 17px; height: 17px; background: transparent; font-size: 12px; box-shadow: var(--task-checkbox-shadow,none); }
+.fm-item-controls .fm-task-checkbox:disabled { cursor: default; opacity: 1; }
+:where(:root:not([data-monochrome=true])) .fm-item-controls .fm-task-checkbox:disabled {
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+  border-color: color-mix(in srgb, var(--task-checkbox-border, var(--checkbox-border)) 44%, transparent);
+}
 .fm-task-checkbox:is([aria-checked=true],[data-checked=true]) { background: var(--task-checkbox-checked-background,var(--accent)); color: var(--task-checkbox-checked-color,var(--canvas)); border-color: var(--task-checkbox-border,var(--accent)); box-shadow: var(--task-checkbox-checked-shadow,var(--task-checkbox-shadow,none)); }
 .fm-task-checkbox:is([aria-checked=true],[data-checked=true])::after { content: var(--task-checkbox-checked-mark,'✓'); font-size: var(--task-checkbox-checked-mark-size,12px); width: var(--task-checkbox-checked-mark-width,auto); height: var(--task-checkbox-checked-mark-height,auto); border-radius: var(--task-checkbox-checked-mark-radius,0px); background: var(--task-checkbox-checked-mark-background,transparent); box-shadow: var(--task-checkbox-checked-mark-shadow,none); flex-shrink: 0; line-height: 1; pointer-events: none; }
 /* 已完成控件的主题底色优先于全局按钮悬停色；缺省时保留原有悬停反馈。 */
 .fm-task-checkbox:is([aria-checked=true],[data-checked=true]):hover:not(:disabled) { background: var(--task-checkbox-checked-background,var(--hover)); }
-.fm-list-marker { border: none; background: transparent; min-width: 15px; height: 20px; font-size: 1em; }
+.fm-list-marker { border: none; background: transparent; min-width: 15px; height: 20px; font-size: 1em; white-space: nowrap; }
+.fm-item-controls:has(.fm-list-marker) .fm-fold-button { position: static; margin-inline-end: 2px; }
 .fm-item-controls button:focus-visible, .fm-hidden-note:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .fm-hidden-note { font: inherit; font-size: .8em; color: var(--muted); background: transparent; border: 0; padding: 3px 8px; cursor: pointer; }
 /* 摘要共用箭头和交互状态；完成组占独立行，正文展开入口接在父行末尾。 */

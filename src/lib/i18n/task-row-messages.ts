@@ -1,5 +1,6 @@
 export const taskRowMessages = {
   '受托任务已锁定': 'This delegated task is locked',
+  '确认完成': 'Confirm completion',
   '{name}等待接取': '{name} is waiting to start',
   '{name}执行中': '{name} is working',
   '{name}已交付': '{name} delivered',

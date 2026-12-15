@@ -57,17 +57,54 @@ it('接取只锁定整棵受托子树，保留草稿和历史，可信同步可�
 it('待接取仍可编辑，交付后仅授权勾选发出一次验收意图', () => {
   const { view, taskAnchors: [root] } = create();
   const onAccept = vi.fn();
+  const checkbox = () => view.dom.querySelector<HTMLButtonElement>('.fm-task-checkbox')!;
   bind({ rows: new Map([[root.id, { state: 'pending' }]]) });
   view.dispatch({ changes: { from: root.marker + 4, insert: '新' } });
   bind({ rows: new Map([[root.id, { state: 'delivered' }]]), onAccept });
+  expect(checkbox().disabled).toBe(true);
   editor.toggleTask(root.from);
   expect(onAccept).not.toHaveBeenCalled();
   bind({ rows: new Map([[root.id, { state: 'delivered', canAccept: true }]]), onAccept });
-  editor.toggleTask(root.from);
+  expect(checkbox().title).toBe('确认完成');
+  checkbox().click();
   editor.toggleTask(editor.taskAnchors[1].from);
   expect(onAccept.mock.calls).toEqual([[root.id]]);
   expect(editor.text).toBe(text.replace('父项', '新父项'));
   expect(document.querySelector('.fm-group-prompt')).toBeNull();
+  bind();
+  expect(checkbox().title).toBe('');
+  expect(checkbox().disabled).toBe(false);
+});
+
+it('锁定单行、展开父项和子项独立切换本行评论，解锁后恢复编辑', () => {
+  const { view, taskAnchors: [parent, child, leaf, sibling, other] } = create();
+  const onCommentsChange = vi.fn();
+  const mountComments = () => () => {};
+  const row = (id: string) => view.dom.querySelector<HTMLElement>(`.cm-line[data-task-id="${id}"]`)!;
+  bind({ rows: new Map([
+    [child.id, { state: 'running' }], [other.id, { state: 'cancelling' }], [sibling.id, { state: 'pending' }],
+  ]), mountComments, onCommentsChange });
+  row(parent.id).click();
+  row(sibling.id).click();
+  expect(onCommentsChange).not.toHaveBeenCalled();
+  for (const task of [child, leaf, other]) {
+    expect(row(task.id).querySelector<HTMLButtonElement>('.fm-task-checkbox')!.disabled).toBe(true);
+    row(task.id).click();
+    expect(view.dom.querySelector<HTMLElement>('.fm-task-comments')?.dataset.taskId).toBe(task.id);
+    row(task.id).click();
+    expect(view.dom.querySelector('.fm-task-comments')).toBeNull();
+  }
+  expect(onCommentsChange).toHaveBeenCalledTimes(6);
+  view.dispatch({ selection: { anchor: leaf.marker + 4, head: leaf.to } });
+  row(leaf.id).click();
+  view.dispatch({ selection: { anchor: 0 } });
+  row(child.id).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+  bind({ mountComments, onCommentsChange });
+  row(child.id).click();
+  expect(onCommentsChange).toHaveBeenCalledTimes(6);
+  expect(view.dom.querySelector('[data-task-locked]')).toBeNull();
+  view.dispatch({ changes: { from: leaf.to, insert: '可编辑' } });
+  expect(editor.text).toContain('孙项可编辑');
 });
 
 it('同名交换、撤销和无正文身份替换不能移动锁组，兄弟仍可归档', () => {
