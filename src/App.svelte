@@ -2931,32 +2931,56 @@
     <header class="topbar" data-tauri-drag-region={desktop ? true : undefined}>
       <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider" aria-hidden="true">›</span>{#if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t('全部待办') : screen === 'assignments' ? $t('委托列表') : $t('欢迎')}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
       <div class="top-actions"><button class="search-button" data-global-search aria-expanded={searchOpen} onclick={() => { searchOpen = !searchOpen; scheduleIndex(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
-      {#if menuOpen}<div class="dropdown" data-more-menu role="menu">
-        {#if screen === 'project' && active}
-        <button role="menuitem" disabled={!activePersisted || !writable} onclick={save}>{$t("保存")} <kbd>Ctrl S</kbd></button>
-        <button role="menuitem" disabled={!writable} onclick={() => { editor?.insertTask(); menuOpen = false; }}>{$t("新增任务")} <kbd>Ctrl N</kbd></button>
-        <button role="menuitem" disabled={!writable || mode !== 'todo'} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
-        {#if activePersisted && activeTopic}
-        <hr/>
-        {#if writable}
-        {#if canConfigure}<button role="menuitem" onclick={() => openDialog('assignment-settings')}>{$t('委托设置')}</button>{/if}
-        <button role="menuitem" onclick={() => openDialog('rename', activeTopic)}>{$t("重命名主题")}</button>
-        <button role="menuitem" onclick={() => { if (activeTopic) openIconPicker(activeTopic); }}>{$t("设置主题图标")}</button>
-        {/if}
-        {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicPin(activeTopic); }}>{$t(pinnedTopicIds.has(activeTopic.id) ? "取消置顶" : "置顶主题")}</button>{/if}
-        {#if !activeTopic.archived}<button role="menuitem" onclick={() => { if (activeTopic) toggleTopicAggregation(activeTopic); }}>{$t(excludedProjectIds.has(activeTopic.id) ? "加入全部待办" : "退出全部待办")}</button>{/if}
-        <button role="menuitem" onclick={() => exportMarkdown()}>{$t("导出 Markdown")}</button>
-        <button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>
-        {@render ownerActions(activeTopic, false)}
-        {/if}
-        <hr/>{/if}
-        <button role="menuitem" onclick={() => void openBlankDraft()}>{$t("新建主题")}</button>
-        <button role="menuitem" onclick={() => openDialog('import')}>{$t("导入文档")}</button>
-        <button role="menuitem" onclick={() => openDialog('archived-topics')}>{$t("查看归档主题")}</button>
-        <button role="menuitem" onclick={() => openDialog('settings')}>{$t("设置")}</button>
-        <button role="menuitem" onclick={() => openDialog('updates')}>{$t("检查更新")}</button>
-        {#if !mobile}<button role="menuitem" onclick={() => openDialog('help')}>{$t("快捷键")}</button>{/if}
-      </div>{/if}
+      {#if menuOpen}
+        {@const currentTopic = screen === 'project' && activePersisted ? activeTopic : null}
+        {@const showNavigationActions = !sidebar || outlineVisible}
+        <div class="dropdown" data-more-menu role="menu">
+          {#if screen === 'project' && active && writable}
+            {#if activePersisted}
+              <button role="menuitem" onclick={() => { menuOpen = false; void save(); }}>{$t("保存")} <kbd>Ctrl S</kbd></button>
+            {/if}
+            <button role="menuitem" onclick={() => { editor?.insertTask(); menuOpen = false; }}>{$t("新增任务")} <kbd>Ctrl N</kbd></button>
+            <button role="menuitem" disabled={mode !== 'todo'} onclick={() => { editor?.insertCanvas(); menuOpen = false; }}>{$t('插入画布')}</button>
+            <hr/>
+          {/if}
+          {#if currentTopic}
+            {#if writable}
+              <button role="menuitem" onclick={() => openDialog('rename', currentTopic)}>{$t("重命名主题")}</button>
+              <button role="menuitem" onclick={() => openIconPicker(currentTopic)}>{$t("设置主题图标")}</button>
+            {/if}
+            {#if !currentTopic.archived}
+              <button role="menuitem" onclick={() => toggleTopicPin(currentTopic)}>{$t(pinnedTopicIds.has(currentTopic.id) ? "取消置顶" : "置顶主题")}</button>
+              <button role="menuitem" onclick={() => toggleTopicAggregation(currentTopic)}>{$t(excludedProjectIds.has(currentTopic.id) ? "加入全部待办" : "退出全部待办")}</button>
+            {/if}
+            {#if writable && canConfigure}
+              <button role="menuitem" onclick={() => openDialog('assignment-settings')}>{$t('委托设置')}</button>
+            {/if}
+            {@render serviceActions(currentTopic)}
+          {/if}
+          {#if showNavigationActions}
+            <button role="menuitem" onclick={() => void openBlankDraft()}>{$t("新建主题")}</button>
+          {/if}
+          <button role="menuitem" onclick={() => openDialog('archived-topics')}>{$t("查看归档主题")}</button>
+          <hr/>
+          <button role="menuitem" onclick={() => openDialog('import')}>{$t("导入文档")}</button>
+          {#if currentTopic}
+            <button role="menuitem" onclick={() => exportMarkdown()}>{$t("导出 Markdown")}</button>
+            <button role="menuitem" disabled={bundleBusy} onclick={exportCanvasBundle}>{$t('导出完整文档')}</button>
+          {/if}
+          <hr/>
+          {#if showNavigationActions}
+            <button role="menuitem" onclick={() => openDialog('settings')}>{$t("设置")}</button>
+          {/if}
+          {#if !mobile}
+            <button role="menuitem" onclick={() => openDialog('help')}>{$t("快捷键")}</button>
+          {/if}
+          <button role="menuitem" onclick={() => openDialog('updates')}>{$t("检查更新")}</button>
+          {#if currentTopic && owner(currentTopic.id)}
+            <hr/>
+            {@render removeAction(currentTopic)}
+          {/if}
+        </div>
+      {/if}
     </header>
     {/if}
 
@@ -3091,18 +3115,19 @@
   <CanvasPanel bind:this={canvasPanel} session={canvasSession} documentPath={active.resourcePath} assets={assetsFor(active.topic.id)} theme={resolvedThemeMode} {desktop} documentSaved={saveStatus?.kind === 'saved'} onClose={closeCanvas} onSave={async () => { captureUI(); return await active?.saver.flush() ?? false; }} onDownload={downloadCanvasFile} onError={notify}/>
 {/if}
 
-{#snippet ownerActions(topic: TopicSummary, archive: boolean)}
-  {#if owner(topic.id)}
-    {#if native && connectionFor(topic.id)}
-      <button role="menuitem" onclick={() => openDialog('share', topic)}>{$t('共享成员')}</button>
-      {#if canMigrate(topic.id)}<button role="menuitem" onclick={() => openDialog('migrate', topic)}>{$t('迁移主题')}</button>{/if}
-    {/if}
-    {#if archive}<button role="menuitem" onclick={() => void retireTopic(topic, true)}>{$t("归档主题")}</button>{/if}
-    <button role="menuitem" onclick={() => openDialog('remove', topic)}>{$t("删除主题")}</button>
+{#snippet serviceActions(topic: TopicSummary)}
+  {#if owner(topic.id) && native && connectionFor(topic.id)}
+    <button role="menuitem" onclick={() => openDialog('share', topic)}>{$t('共享成员')}</button>
+    {#if canMigrate(topic.id)}<button role="menuitem" onclick={() => openDialog('migrate', topic)}>{$t('迁移主题')}</button>{/if}
   {/if}
 {/snippet}
 
+{#snippet removeAction(topic: TopicSummary)}
+  <button role="menuitem" onclick={() => openDialog('remove', topic)}>{$t("删除主题")}</button>
+{/snippet}
+
 {#if topicMenu}
+  {@const topic = topicMenu.topic}
   <div class="dropdown project-context-menu" data-project-menu role="menu" tabindex="-1" aria-label={$t("主题操作")} style:left={`${topicMenu.x}px`} style:top={`${topicMenu.y}px`}
     onkeydown={event => {
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -3113,13 +3138,17 @@
       }
       if (event.key === 'Tab') topicMenu = null;
     }}>
-    <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) toggleTopicPin(target); }}>{$t(pinnedTopicIds.has(topicMenu.topic.id) ? "取消置顶" : "置顶主题")}</button>
-    {#if editable(topicMenu.topic.id)}
-    <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) openDialog('rename', target); }}>{$t("重命名主题")}</button>
-    <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) openIconPicker(target); }}>{$t("设置主题图标")}</button>
+    <button role="menuitem" onclick={() => { toggleTopicPin(topic); }}>{$t(pinnedTopicIds.has(topic.id) ? "取消置顶" : "置顶主题")}</button>
+    {#if editable(topic.id)}
+    <button role="menuitem" onclick={() => { openDialog('rename', topic); }}>{$t("重命名主题")}</button>
+    <button role="menuitem" onclick={() => { openIconPicker(topic); }}>{$t("设置主题图标")}</button>
     {/if}
-    <button role="menuitem" onclick={() => { const target = topicMenu?.topic; if (target) toggleTopicAggregation(target); }}>{$t(excludedProjectIds.has(topicMenu.topic.id) ? "加入全部待办" : "退出全部待办")}</button>
-    {@render ownerActions(topicMenu.topic, true)}
+    <button role="menuitem" onclick={() => { toggleTopicAggregation(topic); }}>{$t(excludedProjectIds.has(topic.id) ? "加入全部待办" : "退出全部待办")}</button>
+    {@render serviceActions(topic)}
+    {#if owner(topic.id)}
+      <button role="menuitem" onclick={() => void retireTopic(topic, true)}>{$t("归档主题")}</button>
+      {@render removeAction(topic)}
+    {/if}
   </div>
 {/if}
 

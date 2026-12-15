@@ -599,6 +599,9 @@ describe('弹窗外部关闭', () => {
   });
   it.each(['导入文档', '重命名主题', '删除主题', '查看归档主题', '设置', '检查更新', '快捷键'])('%s 内部按下保留，遮罩上按下关闭', async label => {
     await start(['# 清单\n']);
+    if (label === '设置') {
+      button('收起主题导航').click(); await tick();
+    }
     button('更多操作').click(); await tick();
     const menuItems = document.querySelectorAll<HTMLButtonElement>('.dropdown [role="menuitem"]');
     [...menuItems].find(item => item.textContent?.trim() === label)!.click(); await tick();
@@ -2395,7 +2398,16 @@ describe('主题操作失败与聚合视图边界', () => {
     button('更多操作').click(); await tick();
     const actions = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent ?? '');
     expect(actions.some(text => text.includes('新增任务'))).toBe(true);
+    expect(actions).not.toContain('新建主题');
+    expect(actions).not.toContain('设置');
+    expect(actions.at(-1)).toBe('删除主题');
+    expect(document.querySelector('[data-more-menu] button:last-child')?.previousElementSibling?.tagName).toBe('HR');
     for (const item of ['完成整组任务', '折叠 / 展开当前项', '同级上移', '同级下移', '设备同步']) expect(actions.some(text => text.includes(item))).toBe(false);
+    button('更多操作').click(); await tick();
+    button('收起主题导航').click(); await tick();
+    button('更多操作').click(); await tick();
+    const collapsed = [...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent);
+    expect(collapsed).toEqual(expect.arrayContaining(['新建主题', '设置']));
   });
 
   it('较早打开请求失败时，不覆盖后来已选中的主题', async () => {
