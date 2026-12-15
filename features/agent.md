@@ -1,6 +1,6 @@
 # Agent 接入
 
-> 模块职责：外部 Agent 宿主通过 CLI 与两种 MCP 接入，后台服务向独立 Bot 投递定向通知。身份授权与委托内核分别见 auth.md 和 assignments.md。
+> 模块职责：桌面端管理本机 Skill 和命令行工具，外部 Agent 宿主通过 CLI 与两种 MCP 接入，后台服务向独立 Bot 投递定向通知。身份授权与委托内核分别见 auth.md 和 assignments.md。
 
 ## F-AGT-001 Agent 命令行与工作区连接管理
 
@@ -240,9 +240,35 @@ Windows 安装器和开发版分别维护 Agent 与独立服务端工具。桌�
 | 编号 | 类型 | 场景与预期 | 测试 |
 |---|---|---|---|
 | S-01 | 正常 | Windows 正式 NSIS 安装和更新在根目录保留两个工具原件，部署 bin 副本，三程序版本及构建标识一致。当前用户 PATH 自动登记一次，迁移和卸载仅清理自己登记的路径 | scripts/check-windows-cli.ps1::<module>, src-tauri/src/cli_tools/path.rs::tests::manages_only_its_own_entry_and_preserves_expandable_path |
-| S-02 | 正常 | 系统页按更新、命令行工具、数据备份的顺序显示带图标的入口。进入系统页时自动检测工具版本和 PATH。二级页面显示 Agent 的绝对路径和实际命中路径，支持复制。修复仅在异常且可修复时显示，完成后重检并提示重启宿主 | src/lib/session/app-integration.test.ts::命令行工具设置 > 自动检测正式版\，展示冲突路径并按需修复 |
+| S-02 | 正常 | 系统页按更新、命令行工具、Agent Skill、数据备份的顺序显示带图标的入口。进入系统页时自动检测工具版本和 PATH。二级页面显示 Agent 的绝对路径和实际命中路径，支持复制。修复仅在异常且可修复时显示，完成后重检并提示重启宿主 | src/lib/session/app-integration.test.ts::命令行工具设置 > 自动检测正式版\，展示冲突路径并按需修复 |
 | S-03 | 约束 | 检测不运行 PATH 中找到的其他程序。用户路径优先级可修复，系统路径优先冲突时提示使用绝对路径，保留系统 PATH 和第三方程序 | src-tauri/src/cli_tools/path.rs::tests::resolves_path_without_running_untrusted_tools |
 | S-04 | 异常 | 工具缺失或损坏时从同构建的本机原件恢复。待恢复文件全部通过摘要校验才替换，原件损坏提示重装。卸载保留其他文件 | src-tauri/src/cli_tools/files.rs::tests::restore_verifies_both_sources_and_preserves_other_files |
 | S-05 | 边界 | 更换运行中的程序时保留现有 MCP 和独立服务进程，重启后使用新版。升级接续本安装登记的主动通知，卸载清除对应登录项 | src-tauri/src/cli_tools/files.rs::tests::replaces_running_image_without_terminating_process, src-tauri/src/cli_tools/path.rs::tests::login_changes_only_for_the_installed_agent |
 | S-06 | 正常 | Windows 仓库内调试版 GUI 启动时按需构建并替换旧工具，开发版设置只检测，不登记用户 PATH | src/lib/session/app-integration.test.ts::命令行工具设置 > 开发版即使缺少二进制也只检测 |
 | S-07 | 约束 | 浏览器和 Android 隐藏入口，不发起原生检测 | src/lib/session/app-integration.test.ts::命令行工具设置 > Windows 浏览器 隐藏入口且不检测, src/lib/session/app-integration.test.ts::命令行工具设置 > Android 应用 隐藏入口且不检测 |
+
+## F-AGT-007 桌面 Agent Skill 安装管理
+
+桌面端内置唯一的 taskrail 协作指南，按本机用户管理多个独立副本。安装无需连接服务、登录账户或安装命令行工具。
+
+创建提交：2e9f93a
+
+### 实现
+
+| 角色 | 代码符号 |
+|---|---|
+| 主入口 | src/lib/AgentSkill.svelte::<module> |
+| 主入口 | src-tauri/src/agent_skill.rs::agent_skill |
+| 关键实现 | src-tauri/src/agent_skill.rs::Installs.install |
+| 关键实现 | src-tauri/src/agent_skill.rs::Installs.refresh |
+| 关键实现 | src-tauri/src/agent_skill.rs::Installs.uninstall |
+
+### 行为场景
+
+| 编号 | 类型 | 场景与预期 | 测试 |
+|---|---|---|---|
+| S-01 | 正常 | 设置的系统页提供 Agent Skill 入口，浏览器和 Android 隐藏入口 | src/lib/session/app-integration.test.ts::命令行工具设置 > 从系统页安装多处 Skill 并确认覆盖本地修改, src/lib/session/app-integration.test.ts::命令行工具设置 > Windows 浏览器 隐藏入口且不检测, src/lib/session/app-integration.test.ts::命令行工具设置 > Android 应用 隐藏入口且不检测 |
+| S-02 | 正常 | 唯一预设为 ~/.agents/skills，可另选多个根目录，安装到各自的 taskrail/SKILL.md。重复选择同一实际目录定位到已有记录 | src-tauri/src/agent_skill.rs::tests::manages_independent_copies_and_missing_files, src/lib/session/app-integration.test.ts::命令行工具设置 > 从系统页安装多处 Skill 并确认覆盖本地修改 |
+| S-03 | 正常 | 启动时仅更新未修改的受管副本。某处失败不阻止其他位置更新。手动修改的文件可查看位置或确认覆盖 | src-tauri/src/agent_skill.rs::tests::refresh_skips_modified_and_unavailable_copies, src/lib/session/app-integration.test.ts::命令行工具设置 > 从系统页安装多处 Skill 并确认覆盖本地修改 |
+| S-04 | 边界 | 卸载只删除目标受管文件并清理空目录，保留其他文件。文件缺失可重新安装或移除记录 | src-tauri/src/agent_skill.rs::tests::manages_independent_copies_and_missing_files |
+| S-05 | 约束 | 首次安装不接管已有同名文件，确认后文件又发生变化时拒绝覆盖或删除 | src-tauri/src/agent_skill.rs::tests::rejects_unmanaged_files_and_stale_confirmations |
