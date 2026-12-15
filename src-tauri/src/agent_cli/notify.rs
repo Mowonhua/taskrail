@@ -25,14 +25,14 @@ pub(super) fn command() -> Command {
         .required(true);
     Command::new("notify").about("为当前 Bot 配置和验证主动通知").subcommand_required(true)
         .subcommand(Command::new("configure")
-            .about("从标准输入读取目标 JSON，启动后台通知并异步验证")
-            .after_help(r#"本地命令 {"type":"command","command":"node","args":["D:/bots/notify.js"]}，从 stdin 接收一条 JSON，30 秒内退出 0 表示已接收。HTTP {"url":"https://example.org/hook","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}。headers 和 body 可省略。"#)
+            .about("从标准输入读取命令配置 JSON，启动后台通知并异步验证")
+            .after_help(r#"本地命令 {"type":"command","command":"node","args":["D:/bots/notify.js"]}，从 stdin 接收一条 JSON，30 秒内退出 0 表示已接收。"#)
             .arg(binding.clone().required(false).required_unless_present("http"))
             .arg(Arg::new("http").long("http").action(ArgAction::SetTrue).conflicts_with("binding")
                 .help("使用 TASKRAIL_AGENT_URL、TASKRAIL_AGENT_TOKEN 和可选固定证书配置直接 HTTP 身份"))
             .arg(Arg::new("state").long("state").value_parser(["authorization","unsupported"])
                 .help("宿主尚需授权或不支持时报告原因，保留 MCP 能力")))
-        .subcommand(Command::new("status").about("检查通知状态，不输出地址和凭据").arg(binding.clone()))
+        .subcommand(Command::new("status").about("检查通知状态，不输出命令和凭据").arg(binding.clone()))
         .subcommand(Command::new("test").about("异步发送一次新的通知验证").arg(binding.clone()))
         .subcommand(Command::new("repair").about("恢复后台运行和登录启动并重新验证").arg(binding))
         .subcommand(Command::new("start").hide(true))
@@ -175,11 +175,12 @@ pub(super) async fn run(args: &ArgMatches) -> ToolResult {
         if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             return Err(config_error("请通过管道输入通知配置 JSON。"));
         }
-        let target = serde_json::from_value(Value::Object(read_parameters()?))
-            .map_err(|_| config_error("请指定 url 和可选的 headers、body，或 type=command、command 和可选的 args 字符串数组。"))?;
+        let target = serde_json::from_value(Value::Object(read_parameters()?)).map_err(|_| {
+            config_error("请指定 type=command、可执行文件 command 和可选的 args 字符串数组。")
+        })?;
         (target, Uuid::new_v4().to_string())
     };
-    target.prepare()?;
+    target.resolve()?;
     let config = Config {
         id: id.clone(),
         destination,

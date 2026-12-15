@@ -42,7 +42,7 @@ fn command() -> Command {
         .subcommand(notify::command())
         .subcommand(Command::new("register")
             .about("通过桌面程序注册并配对，返回当前 Bot 的 MCP 接入与主动通知配置指引")
-            .after_help("注册目标取自「设置 → 服务」，不接受 --url、--workspace 或环境变量指定的服务。注册后按指引运行 notify configure，为当前 Bot 配置 Webhook 或其他 HTTP 消息入口。")
+            .after_help("注册目标取自「设置 → 服务」，不接受 --url、--workspace 或环境变量指定的服务。注册后按指引运行 notify configure，为当前 Bot 配置本地命令适配器。")
             .arg(Arg::new("name").long("name").required(true).value_name("NAME").help("Agent 名称"))
             .arg(Arg::new("json").long("json").action(ArgAction::SetTrue).help("输出带 MCP 启动配置和接入指引的 JSON")))
         .subcommand(Command::new("unregister")

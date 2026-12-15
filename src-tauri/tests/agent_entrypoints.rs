@@ -1029,49 +1029,39 @@ impl Drop for StdioMcp {
     }
 }
 
-async fn notification_receiver() -> (
-    String,
-    tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
-) {
-    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}/bot", socket.local_addr().unwrap());
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut failed = false;
-        while let Ok((connection, _)) = socket.accept().await {
-            let dispatch = service_fn(|request: Request<Incoming>| {
-                assert_eq!(request.uri().path(), "/bot");
-                assert_eq!(request.headers()[AUTHORIZATION], "Bearer host-private");
-                let key = request.headers()["Idempotency-Key"]
-                    .to_str()
-                    .unwrap()
-                    .to_owned();
-                let tx = tx.clone();
-                async move {
-                    let data: Value = serde_json::from_slice(
-                        &request.into_body().collect().await.unwrap().to_bytes(),
-                    )
-                    .unwrap();
-                    tx.send((key, data)).unwrap();
-                    let status = if failed {
-                        StatusCode::ACCEPTED
-                    } else {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    };
-                    Ok::<_, Infallible>(response(status, json!({})))
+fn command_adapter(dir: &Path) -> (Value, PathBuf) {
+    let script = dir.join("测试 adapter.cjs");
+    let log = dir.join("events.jsonl");
+    std::fs::write(
+        &script,
+        r#"
+        const fs = require('node:fs');
+        const event = JSON.parse(fs.readFileSync(0, 'utf8'));
+        if (process.env.TASKRAIL_AGENT_TOKEN || process.argv[3] !== 'a & b') process.exit(2);
+        const log = process.argv[2];
+        const first = !fs.existsSync(log);
+        fs.appendFileSync(log, JSON.stringify(event) + '\n');
+        if (first) process.exit(1);
+    "#,
+    )
+    .unwrap();
+    let target = json!({"type":"command","command":"node","args":[script,log,"a & b"]});
+    (target, log)
+}
+
+async fn notification(path: &Path, index: usize) -> Value {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Some(line) = text.lines().nth(index) {
+                    return serde_json::from_str(line).unwrap();
                 }
-            });
-            let _ = http1::Builder::new()
-                .keep_alive(false)
-                .serve_connection(TokioIo::new(connection), dispatch)
-                .await;
-            failed = true;
-            if tx.is_closed() {
-                break;
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    });
-    (address, rx)
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1101,34 +1091,14 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
         paired["result"]["structuredContent"]["data"]["paired"],
         true
     );
-    let (endpoint, mut notifications) = notification_receiver().await;
+    let (target, log) = command_adapter(dir.path());
     let mut configure = command();
     configure.args(["notify", "configure", "--binding", id]);
-    let body = json!({"url":endpoint,"headers":{"Authorization":"Bearer host-private"}});
-    let receipt = result(cli_input(configure, &body.to_string()));
+    let receipt = result(cli_input(configure, &target.to_string()));
     assert_eq!(receipt["notificationStatus"], "verifying");
-    assert!(!receipt.to_string().contains(&endpoint));
-    assert!(!receipt.to_string().contains("host-private"));
-    async fn get(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
-    ) -> (String, Value) {
-        tokio::time::timeout(Duration::from_secs(10), rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    }
-    let first = get(&mut notifications).await;
-    let retried = get(&mut notifications).await;
-    assert_eq!(first, retried);
-    let code = first.1["text"]
-        .as_str()
-        .unwrap()
-        .split_once("为 ")
-        .unwrap()
-        .1
-        .split('。')
-        .next()
-        .unwrap();
+    let first = notification(&log, 0).await;
+    assert_eq!(first, notification(&log, 1).await);
+    let code = &first["notifyCode"];
     let verify = bot.exchange(tool(3, "profile", json!({"notifyCode":code})));
     assert_eq!(
         verify["result"]["structuredContent"]["data"]["id"],
@@ -1162,9 +1132,9 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
         .await,
     )
     .await;
-    let pending = get(&mut notifications).await;
-    assert!(pending.1["text"].as_str().unwrap().contains("委托"));
-    assert!(!pending.1.to_string().contains("Private"));
+    let pending = notification(&log, 2).await;
+    assert!(pending["message"].as_str().unwrap().contains("委托"));
+    assert!(!pending.to_string().contains("Private"));
     let unread = bot.exchange(tool(4, "inbox", json!({})));
     assert_eq!(
         unread["result"]["structuredContent"]["data"][0]["kind"],
@@ -1202,7 +1172,7 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
         .get("notifications")
         .is_none());
     assert!(
-        tokio::time::timeout(Duration::from_millis(750), notifications.recv())
+        tokio::time::timeout(Duration::from_millis(750), notification(&log, 3))
             .await
             .is_err()
     );
@@ -1214,9 +1184,9 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
         .await,
     )
     .await;
-    let comment = get(&mut notifications).await;
-    assert_ne!(comment.0, pending.0);
-    assert!(!comment.1.to_string().contains("private comment"));
+    let comment = notification(&log, 3).await;
+    assert_ne!(comment["idempotencyKey"], pending["idempotencyKey"]);
+    assert!(!comment.to_string().contains("private comment"));
     let heartbeat = bot.exchange(tool(
         6,
         "heartbeat",
@@ -1233,11 +1203,14 @@ async fn notify_verifies_retries_and_wakes_without_consuming_the_inbox() {
             .unwrap(),
     );
     assert_eq!(retest["notificationStatus"], "verifying");
-    let challenge = get(&mut notifications).await;
-    assert!(challenge.1["text"].as_str().unwrap().contains("notifyCode"));
-    assert_ne!(challenge.0, first.0);
+    let challenge = notification(&log, 4).await;
+    assert!(challenge["message"]
+        .as_str()
+        .unwrap()
+        .contains("notifyCode"));
+    assert_ne!(challenge["idempotencyKey"], first["idempotencyKey"]);
     assert!(
-        tokio::time::timeout(Duration::from_millis(1000), notifications.recv())
+        tokio::time::timeout(Duration::from_millis(1000), notification(&log, 5))
             .await
             .is_err()
     );
@@ -1272,41 +1245,17 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
             .args(["notify", "configure", "--http"]);
         cmd
     };
-    let script = dir.path().join("测试 adapter.cjs");
-    let log = dir.path().join("events.jsonl");
-    std::fs::write(
-        &script,
-        r#"
-        const fs = require('node:fs');
-        const event = JSON.parse(fs.readFileSync(0, 'utf8'));
-        if (process.env.TASKRAIL_AGENT_TOKEN || process.argv[3] !== 'a & b') process.exit(2);
-        const log = process.argv[2];
-        const first = !fs.existsSync(log);
-        fs.appendFileSync(log, JSON.stringify(event) + '\n');
-        if (first) process.exit(1);
-    "#,
-    )
-    .unwrap();
-    let target = json!({"type":"command","command":"node","args":[script,log,"a & b"]});
+    let (target, log) = command_adapter(dir.path());
+    assert_error(
+        cli_input(configure(), r#"{"url":"https://example.org"}"#),
+        "AGENT_CONFIG_ERROR",
+        token,
+    );
     let receipt = result(cli_input(configure(), &target.to_string()));
     assert_eq!(receipt["notificationStatus"], "verifying");
     assert!(!receipt.to_string().contains("adapter.cjs"));
-    async fn read(path: &Path, index: usize) -> Value {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
-                if let Ok(text) = std::fs::read_to_string(path) {
-                    if let Some(line) = text.lines().nth(index) {
-                        return serde_json::from_str(line).unwrap();
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .unwrap()
-    }
-    let test = read(&log, 0).await;
-    assert_eq!(test, read(&log, 1).await);
+    let test = notification(&log, 0).await;
+    assert_eq!(test, notification(&log, 1).await);
     assert_eq!(test["kind"], "test");
     assert_eq!(test["bindingId"], receipt["bindingId"]);
     assert_eq!(&test["agentId"], agent);
@@ -1343,7 +1292,7 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
         .await,
     )
     .await;
-    let pending = read(&log, 2).await;
+    let pending = notification(&log, 2).await;
     assert_eq!(pending["kind"], "pending");
     assert_eq!(pending["assignmentId"], assignment["id"]);
     assert_eq!(pending["taskId"], task);
@@ -1360,8 +1309,8 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
         )
         .await;
     }
-    let first = read(&log, 3).await;
-    let second = read(&log, 4).await;
+    let first = notification(&log, 3).await;
+    let second = notification(&log, 4).await;
     for event in [&first, &second] {
         assert_eq!(event["kind"], "mention");
         assert_eq!(event["conversationKey"], pending["conversationKey"]);
@@ -1375,7 +1324,7 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
     }
     assert_eq!(second["taskId"], child);
     assert_ne!(first["idempotencyKey"], second["idempotencyKey"]);
-    let independent = read(&log, 5).await;
+    let independent = notification(&log, 5).await;
     assert_ne!(independent["conversationKey"], pending["conversationKey"]);
     assert_eq!(independent["taskId"], other);
     assert!(independent["assignmentId"].is_null());
@@ -1395,7 +1344,7 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
     assert_eq!(items[0]["id"], first["eventId"]);
     assert_eq!(items[1]["id"], second["eventId"]);
     data(rpc("cancel", json!({"id":assignment["id"]})).await).await;
-    let stop = read(&log, 6).await;
+    let stop = notification(&log, 6).await;
     assert_eq!(stop["kind"], "cancelling");
     assert_eq!(stop["conversationKey"], pending["conversationKey"]);
     result(

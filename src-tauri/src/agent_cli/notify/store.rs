@@ -1,4 +1,4 @@
-use super::{config_error, target::Target, ToolError};
+use super::{config_error, target::Adapter, ToolError};
 use crate::agent_cli::workspace::{
     connection_store, private_file, private_temp_file, resolve_store, Binding,
 };
@@ -16,7 +16,7 @@ pub(super) struct Config {
     pub destination: String,
     pub agent: String,
     pub direct: Option<Binding>,
-    pub target: Target,
+    pub target: Adapter,
     pub code: String,
     pub created: u64,
 }

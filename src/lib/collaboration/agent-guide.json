@@ -42,24 +42,20 @@
       "text": "请在 Bot 所在机器上使用 taskrail-agent，将服务根地址和当前 Bot 的私有凭证分别注入 TASKRAIL_AGENT_URL、TASKRAIL_AGENT_TOKEN。使用自签名证书时同时提供 TASKRAIL_AGENT_CERTIFICATE。"
     },
     {
-      "text": "身份校验通过后，请由当前 Bot 为自己配置 Taskrail 主动通知。优先采用自定义命令模式：先探测宿主真实能力，有适配当前宿主的现成适配器就直接复用；若现有适配器缺失或不适配当前宿主，请自行编写适配器脚本并保存到本机稳定位置，再完成配置和验证。若宿主不支持命令拉起或仅提供 HTTP 入口，再改用 Webhook 或其他 HTTP POST 入口，并获取投递地址、请求头和消息格式。"
+      "text": "身份校验通过后，请由当前 Bot 为自己配置 Taskrail 主动通知适配器。先探测宿主真实能力，有适配当前宿主的现成适配器就直接复用；若现有适配器缺失或不适配当前宿主，请自行编写适配器脚本并保存到本机稳定位置，再完成配置和验证。适配器可自行调用宿主 API 或本机命令完成投递，切勿向用户回显宿主令牌或私有地址。"
     },
     {
-      "text": "自定义命令模式将以下 JSON 通过标准输入传给 {command}。command 填可执行文件绝对路径或 PATH 名称，args 为可选固定字符串数组，脚本路径用绝对路径，不经 shell 拼接。每次投递直接启动该进程，向 UTF-8 标准输入写入单个 JSON 到 EOF，公共字段为 version（固定 1）、bindingId、agentId、kind、idempotencyKey、message。kind 为 test 时另带 notifyCode，转给本 Bot 通过 taskrail_profile 异步确认；其余按事件逐条投递，kind 为 pending、mention、reply、cancelling 或 delivery，另带数字 eventId、topicId、taskId、可空 assignmentId 与 conversationKey（同绑定同主题同任务稳定，活跃受托子树归委托根）。",
+      "text": "将以下 JSON 通过标准输入传给 {command}。command 填可执行文件绝对路径或 PATH 名称，args 为可选固定字符串数组，脚本路径用绝对路径，不经 shell 拼接。每次投递直接启动该进程，向 UTF-8 标准输入写入单个 JSON 到 EOF，公共字段为 version（固定 1）、bindingId、agentId、kind、idempotencyKey、message。kind 为 test 时另带 notifyCode，转给本 Bot 通过 taskrail_profile 异步确认；其余按事件逐条投递（cancelling 停止事件优先），kind 为 pending、mention、reply、cancelling 或 delivery，另带数字 eventId、topicId、taskId、可空 assignmentId 与 conversationKey（同绑定同主题同任务稳定，活跃受托子树归委托根）。",
       "example": "{\"type\":\"command\",\"command\":\"node\",\"args\":[\"D:/.../adapter.js\"]}"
     },
     {
-      "text": "适配器须按 bindingId 与 conversationKey 持久化会话映射并按 idempotencyKey 去重：任务首次投递时创建会话并持久化绑定，后续委托、@、回复和停止均复用该会话，不要每次新建；忙时优先追加，否则排队；仅原会话失效时恢复或重建；单窗宿主可复用固定会话。投递内容使用 message（已含 eventId 提醒，无业务正文）。宿主接收成功即退出 0，不要等待模型完成；非零退出或超过 30 秒超时将重试。每条未处理事件 30 分钟后最多再提醒一次。"
-    },
-    {
-      "text": "改用 HTTP Webhook 模式时，将以下格式的 JSON 通过标准输入传给 {command}。按宿主要求替换示例值，保留 {{message}} 作为通知正文的占位符，headers 和 body 可省略。HTTP 模式会合并提醒。请勿向用户回显投递地址或令牌。",
-      "example": "{\"url\":\"...\",\"headers\":{\"Authorization\":\"Bearer ...\"},\"body\":{\"text\":\"{{message}}\"}}"
+      "text": "适配器须按 bindingId 与 conversationKey 持久化会话映射并按 idempotencyKey 去重：任务首次投递时创建会话并持久化绑定，后续委托、@、回复和停止均复用该会话，不要每次新建；忙时优先追加，否则排队；仅原会话失效时恢复或重建；单窗宿主可复用固定会话。投递内容使用 message（已含 eventId 提醒，无业务正文）。宿主接收成功即退出 0，不要等待模型完成；非零退出或超过 30 秒超时将以相同 idempotencyKey 重试。每条未处理事件 30 分钟后最多再提醒一次。"
     },
     {
       "text": "配置后会自动启动常驻服务并异步发送测试通知。请继续处理其他工作，不要同步等待。只有收到测试通知的目标 Bot 才应通过已配置的 MCP 调用 taskrail_profile，传入 {\"notifyCode\":\"<通知中的验证码>\"}。"
     },
     {
-      "text": "收到含 eventId 的通知后，仅调用 taskrail_inbox 传入 {\"eventId\":数字}（不带分页参数）读取该事件，处理后调用 taskrail_ack 传入 {\"eventId\":数字} 精确确认，不能累计确认其他会话的事件；CLI 同名操作去掉 taskrail_ 前缀。使用串行 HTTP 通知时，收到普通通知后通过 taskrail_inbox 读取收件箱，按顺序处理并通过 taskrail_ack 确认（eventId 与 through 二选一）。"
+      "text": "收到含 eventId 的通知后，仅调用 taskrail_inbox 传入 {\"eventId\":数字}（不带分页参数）读取该事件，处理后调用 taskrail_ack 传入 {\"eventId\":数字} 精确确认，不能累计确认其他会话的事件；按顺序处理整个收件箱时可通过 taskrail_ack 传入 {\"through\":数字} 累计确认（eventId 与 through 二选一）；CLI 同名操作去掉 taskrail_ 前缀。"
     },
     {
       "text": "需要用户授权时，执行 {command} --state authorization，并告知用户需要哪项授权。宿主不支持时，执行 {command} --state unsupported。这两种情况均可继续使用其他 Taskrail 功能。"

@@ -1,7 +1,6 @@
 use super::{
     startup,
     store::{self, now, Config},
-    target::Delivery,
     Source, ToolError, ToolResult,
 };
 use serde::{Deserialize, Serialize};
@@ -217,13 +216,10 @@ fn current(path: &Path, version: SystemTime) -> bool {
 }
 
 async fn monitor(root: PathBuf, config: Config, path: PathBuf, version: SystemTime) {
-    let Ok(delivery) = config.target.delivery() else {
-        return;
-    };
     let mut state = State::read(&root, &config);
     let mut retry = Duration::from_secs(2);
     while current(&path, version) {
-        let result = listen(&root, &config, &path, version, &delivery, &mut state).await;
+        let result = listen(&root, &config, &path, version, &mut state).await;
         let Err(error) = result else { return };
         if !current(&path, version) {
             return;
@@ -249,7 +245,6 @@ async fn listen(
     config: &Config,
     path: &Path,
     version: SystemTime,
-    delivery: &Delivery<'_>,
     state: &mut State,
 ) -> Result<(), ToolError> {
     let source = Source::open(&config.id, config.direct.as_ref()).await?;
@@ -293,13 +288,10 @@ async fn listen(
                     "Taskrail 主动通知验证。请仅在绑定的目标 Bot 调用 taskrail_profile，传入 notifyCode 为 {}。无需回复验证码。",
                     config.code
                 );
-                let result = match delivery {
-                    Delivery::Http(hook, http) => hook.post(http, &state.generation, &message).await,
-                    Delivery::Command(adapter) => adapter.send(json!({
-                        "version":1, "kind":"test", "bindingId":config.id, "agentId":config.agent,
-                        "idempotencyKey":state.generation, "notifyCode":config.code, "message":message
-                    })).await,
-                };
+                let result = config.target.send(json!({
+                    "version": 1, "kind": "test", "bindingId": config.id, "agentId": config.agent,
+                    "idempotencyKey": state.generation, "notifyCode": config.code, "message": message
+                })).await;
                 if result.is_ok() {
                     state.test_sent = true;
                 }
@@ -309,24 +301,16 @@ async fn listen(
                 if !current(path, version) {
                     return Ok(());
                 }
-                deliver(config, state, delivery, events, || current(path, version)).await
+                deliver(config, state, events, || current(path, version)).await
             };
             if !current(path, version) {
                 return Ok(());
             }
-            if let Err(error) = result {
+            if result.is_err() {
                 state.status = "error".into();
                 blocked_until = Instant::now() + retry;
                 retry = (retry * 2).min(Duration::from_secs(60));
                 report = Instant::now();
-                if error.code == "NOTIFY_AUTH" {
-                    source
-                        .call("notify_status", json!({"status":"authorization"}))
-                        .await?;
-                    state.status = "authorization".into();
-                    retry = Duration::from_secs(2);
-                    report = Instant::now() + Duration::from_secs(30);
-                }
             } else {
                 if retry > Duration::from_secs(2) {
                     report = Instant::now()
@@ -405,7 +389,6 @@ async fn inbox(source: &Source) -> Result<Vec<Event>, ToolError> {
 async fn deliver(
     config: &Config,
     state: &mut State,
-    delivery: &Delivery<'_>,
     events: Vec<Event>,
     can_continue: impl Fn() -> bool,
 ) -> Result<(), ToolError> {
@@ -420,57 +403,27 @@ async fn deliver(
             Some(None) => false,
         })
         .collect();
-    if fresh.is_empty() {
-        return Ok(());
-    }
-    match delivery {
-        Delivery::Command(adapter) => {
-            fresh.sort_by_key(|event| event.kind != "cancelling");
-            let mut blocked = HashSet::new();
-            let mut failure = None;
-            for event in fresh {
-                if !can_continue() {
-                    break;
-                }
-                if blocked.contains(&event.conversation_key) {
-                    continue;
-                }
-                let key = delivery_key(config, state, &[event]);
-                if let Err(error) = adapter.send(event.payload(config, key)).await {
-                    blocked.insert(&event.conversation_key);
-                    failure = Some(error);
-                    continue;
-                }
-                state.sent(event.id);
-            }
-            failure.map_or(Ok(()), Err)
+    fresh.sort_by_key(|event| event.kind != "cancelling");
+    let mut blocked = HashSet::new();
+    let mut failure = None;
+    for event in fresh {
+        if !can_continue() {
+            break;
         }
-        Delivery::Http(hook, http) => {
-            let key = delivery_key(config, state, &fresh);
-            let message = if fresh.iter().any(|e| e.kind == "cancelling") {
-                "Taskrail 有停止请求，请立即检查收件箱并优先处理。"
-            } else if fresh.iter().any(|e| e.kind == "pending") {
-                "Taskrail 有新的委托，请检查收件箱并处理。"
-            } else if fresh.iter().any(|e| e.kind == "delivery") {
-                "Taskrail 有交付等待验收，请检查收件箱。"
-            } else {
-                "Taskrail 有新的提及或回复，请检查收件箱并处理。"
-            };
-            hook.post(http, &key, message).await?;
-            for event in fresh {
-                state.sent(event.id);
-            }
-            Ok(())
+        if blocked.contains(&event.conversation_key) {
+            continue;
         }
-    }
-}
-
-fn delivery_key(config: &Config, state: &State, events: &[&Event]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(&config.destination);
-    for event in events {
+        let mut hash = Sha256::new();
+        hash.update(&config.destination);
         hash.update(event.id.to_be_bytes());
         hash.update([state.remind_at.contains_key(&event.id) as u8]);
+        let key = format!("{:x}", hash.finalize());
+        if let Err(error) = config.target.send(event.payload(config, key)).await {
+            blocked.insert(&event.conversation_key);
+            failure = Some(error);
+            continue;
+        }
+        state.sent(event.id);
     }
-    format!("{:x}", hash.finalize())
+    failure.map_or(Ok(()), Err)
 }
