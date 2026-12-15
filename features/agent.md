@@ -55,7 +55,7 @@
 | 类型 | 功能编号 |
 |---|---|
 | 依赖 | F-AGT-001, F-AGT-004, F-AUTH-001 |
-| 依赖 | F-AUTH-003, F-ASN-002, F-AGT-005 |
+| 依赖 | F-AUTH-003, F-ASN-002, F-AGT-005, F-AGT-006 |
 
 ### 实现
 
@@ -196,3 +196,46 @@
 | S-04 | 正常 | 配置后异步发送测试消息。仅匹配身份在十分钟内通过 `taskrail_profile` 回传一次性 `notifyCode` 后才标记验证成功。上报中断达两分钟后显示异常，保活恢复不代替验证码确认，撤销或轮换清除验证状态 | src-tauri/src/topics/tests/agent_bindings.rs::notifications_require_a_fresh_single_use_code_for_the_current_agent, src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
 | S-05 | 正常 | `GET /api/v1/agent/events` 只允许 Agent 订阅自身事件，保活时复核身份，独立限制流连接数。提交后定向唤醒，启动与重连时通过 `notify_inbox` 补拉可见事件索引，流不可用时短轮询 | src-tauri/src/topics/server/tests.rs::agent_events_recheck_sessions_and_wake_only_the_recipient_after_commit, src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message |
 | S-06 | 边界 | 合并未投递事件，停止请求优先。失败退避重试，同一批次使用稳定的幂等键。投递成功后记录事件，重测保留记录，30 分钟仍未处理时最多再合并提醒一次。仅 Bot 处理后按顺序累计确认，通知服务不调用 `ack` | src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
+
+## F-AGT-006 Windows 命令行工具安装与管理
+
+Windows 安装器和开发版分别维护 Agent 与独立服务端工具。桌面设置显示当前构建、工具状态和 Agent 路径，提供本机修复。
+
+创建提交：8ba4143
+
+### 功能关系
+
+| 类型 | 功能编号 |
+|---|---|
+| 依赖 | F-AGT-001 |
+| 触发 | F-AGT-005 |
+
+### 实现
+
+| 角色 | 代码符号 |
+|---|---|
+| 主入口 | src/lib/CliToolsPanel.svelte::<module> |
+| 主入口 | src-tauri/installer/cli.nsh::<module> |
+| 主入口 | src-tauri/src/main.rs::main |
+| 关键实现 | src-tauri/build.rs::emit_build_id |
+| 关键实现 | src-tauri/src/dev_sync.rs::sync_tools |
+| 关键实现 | src-tauri/src/cli_tools.rs::installer |
+| 关键实现 | src-tauri/src/cli_tools.rs::cli_status |
+| 关键实现 | src-tauri/src/cli_tools.rs::cli_repair |
+| 关键实现 | src-tauri/src/cli_tools.rs::cli_agent_path |
+| 关键实现 | src-tauri/src/cli_tools/files.rs::Manifest.restore |
+| 关键实现 | src-tauri/src/cli_tools/path.rs::Environment.change |
+| 关键实现 | src-tauri/src/cli_tools/path.rs::Environment.search |
+| 关键实现 | src-tauri/src/cli_tools/path.rs::Environment.notification |
+
+### 行为场景
+
+| 编号 | 类型 | 场景与预期 | 测试 |
+|---|---|---|---|
+| S-01 | 正常 | Windows 正式 NSIS 安装和更新在根目录保留两个工具原件，部署 bin 副本，三程序版本及构建标识一致。当前用户 PATH 自动登记一次，迁移和卸载仅清理自己登记的路径 | scripts/check-windows-cli.ps1::<module>, src-tauri/src/cli_tools/path.rs::tests::manages_only_its_own_entry_and_preserves_expandable_path |
+| S-02 | 正常 | 设置的系统页自动检测版本和 PATH。二级页面显示 Agent 的绝对路径和实际命中路径，支持复制。修复仅在异常且可修复时显示，完成后重检并提示重启宿主 | src/lib/session/app-integration.test.ts::命令行工具设置 > 自动检测正式版\，展示冲突路径并按需修复 |
+| S-03 | 约束 | 检测不运行 PATH 中找到的其他程序。用户路径优先级可修复，系统路径优先冲突时提示使用绝对路径，保留系统 PATH 和第三方程序 | src-tauri/src/cli_tools/path.rs::tests::resolves_path_without_running_untrusted_tools |
+| S-04 | 异常 | 工具缺失或损坏时从同构建的本机原件恢复。待恢复文件全部通过摘要校验才替换，原件损坏提示重装。卸载保留其他文件 | src-tauri/src/cli_tools/files.rs::tests::restore_verifies_both_sources_and_preserves_other_files |
+| S-05 | 边界 | 更换运行中的程序时保留现有 MCP 和独立服务进程，重启后使用新版。升级接续本安装登记的主动通知，卸载清除对应登录项 | src-tauri/src/cli_tools/files.rs::tests::replaces_running_image_without_terminating_process, src-tauri/src/cli_tools/path.rs::tests::login_changes_only_for_the_installed_agent |
+| S-06 | 正常 | Windows 仓库内调试版 GUI 启动时按需构建并替换旧工具，开发版设置只检测，不登记用户 PATH | src/lib/session/app-integration.test.ts::命令行工具设置 > 开发版即使缺少二进制也只检测 |
+| S-07 | 约束 | 浏览器和 Android 隐藏入口，不发起原生检测 | src/lib/session/app-integration.test.ts::命令行工具设置 > Windows 浏览器 隐藏入口且不检测, src/lib/session/app-integration.test.ts::命令行工具设置 > Android 应用 隐藏入口且不检测 |
