@@ -2,6 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { onMount, untrack, type Snippet } from 'svelte';
   import TopicBackups from './topics/TopicBackups.svelte';
+  import AgentSkill from './AgentSkill.svelte';
   import type { TopicBackupController } from './topics/backups';
   import { clipboard } from './clipboard';
   import SettingsFlow from './collaboration/SettingsFlow.svelte';
@@ -36,7 +37,8 @@
     development: '开发版不修改用户 PATH',
   } satisfies Record<CliStatus['pathStatus'], string>;
 
-  let { directUpdate, updatePanel, updateSummary, showCliTools, backups, backupBusy, configReady }: {
+  let { directUpdate, updatePanel, updateSummary, desktop, showCliTools, backups, backupBusy, configReady }: {
+    desktop: boolean;
     directUpdate: boolean;
     updatePanel?: Snippet;
     updateSummary?: string;
@@ -46,7 +48,8 @@
     configReady: boolean;
   } = $props();
 
-  type Section = '更新' | '命令行工具' | '数据备份';
+  type Section = '更新' | '命令行工具' | 'Agent Skill' | '数据备份';
+  let skillBusy = $state(false);
   let section = $state<Section | null>(untrack(() => directUpdate ? '更新' : null));
   let status = $state.raw<CliStatus>();
   let pending = $state<'cli_status' | 'cli_repair' | null>(null);
@@ -110,13 +113,16 @@
   </button>
 {/snippet}
 
-<SettingsFlow title={section ? $t(section) : ''} busy={backupBusy || pending === 'cli_repair'} back={closeDetail}>
+<SettingsFlow title={section ? $t(section) : ''} busy={backupBusy || skillBusy || pending === 'cli_repair'} back={closeDetail}>
   {#snippet home()}
     <section class="settings-section" aria-labelledby="settings-system-heading">
       <h3 id="settings-system-heading">{$t('系统')}</h3>
       {@render entry('更新', 'lucide:refresh-cw', updateSummary)}
       {#if showCliTools}
         {@render entry('命令行工具', 'lucide:terminal', $t(cliSummary))}
+      {/if}
+      {#if desktop}
+        {@render entry('Agent Skill', 'lucide:book-open')}
       {/if}
       {#if backups}
         {@render entry('数据备份', 'lucide:database-backup')}
@@ -128,6 +134,8 @@
       <div class="system-detail" tabindex="-1" data-first-field>
         {@render updatePanel?.()}
       </div>
+    {:else if section === 'Agent Skill' && desktop}
+      <AgentSkill bind:busy={skillBusy} />
     {:else if section === '数据备份' && backups}
       <TopicBackups controller={backups} {configReady} busy={backupBusy} />
     {:else if section === '命令行工具' && showCliTools}

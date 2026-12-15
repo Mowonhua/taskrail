@@ -145,13 +145,13 @@ pub(crate) static ACTIONS: &[Action] = &[
         "处理后仅传 eventId 确认单条事件。仅在顺序处理整个收件箱时用 through 累计确认。二选一。",
         &[EVENT_ID, Field("through", Kind::Integer, false)],
     ),
-    action("claim", "接取定向委托，返回执行详情、assignment.fence 和根待办讨论概况。委托允许附带历史时返回有界的首批评论。", &[ID]),
+    action("claim", "仅接取指派给自己的 pending 委托。返回执行详情、后续写入所需的 assignment.fence 和根待办讨论概况。允许附带历史时返回首批评论。workDir 仅提示工作位置，不授予本机操作权限。", &[ID]),
     action(
         "decline",
         "拒绝尚未接取的委托",
         &[ID, Field("reason", Kind::Text, false)],
     ),
-    action("heartbeat", "报告当前代委托仍在执行。普通评论需要主动查阅。", &[ID, FENCE]),
+    action("heartbeat", "仅在 running 期间使用当前 fence 定期报告进度，间隔应短于 5 分钟，避免触发超时提醒。普通评论需要主动查阅。", &[ID, FENCE]),
     action(
         "comments",
         concat!(
@@ -177,7 +177,7 @@ pub(crate) static ACTIONS: &[Action] = &[
     ),
     action(
         "post_comment",
-        "发表评论。用 replyTo 直接回复，用 mentions 指定主体 ID。活跃受托参与者须同时传当前 assignmentId 和 fence。独立讨论省略两者。",
+        "发表评论。用 replyTo 直接回复，mentions 填参与者的真实账户 ID，不按显示名猜测。活跃受托参与者须同时传当前 assignmentId 和 fence。独立讨论省略两者。",
         &[
             TOPIC,
             TASK,
@@ -198,14 +198,14 @@ pub(crate) static ACTIONS: &[Action] = &[
             COMMENT_FENCE,
         ],
     ),
-    action("deliver", "主动检查评论增量和收件箱后，提交当前代委托的交付评论。", &[ID, FENCE, BODY]),
+    action("deliver", "主动检查评论增量和收件箱后，使用当前 fence 提交 running 委托的交付评论。返回 delivered 等待验收或 completed 自动完成。", &[ID, FENCE, BODY]),
     action(
         "resume",
-        "原执行 Agent 明确恢复修改已交付的委托",
+        "原执行 Agent 需继续修改 delivered 委托时，传当前 fence 恢复为 running，后续写入改用返回的新 fence。",
         &[ID, FENCE],
     ),
-    action("confirm_stop", "当前执行 Agent 确认已停止", &[ID, FENCE]),
-    action("accept", "指定的验收 Agent 确认委托完成", &[ID]),
+    action("confirm_stop", "委托为 cancelling 时，当前执行 Agent 停止相关工作后用当前 fence 确认，委托转为 cancelled。", &[ID, FENCE]),
+    action("accept", "仅指定的验收 Agent 在核对 delivered 委托的成果后确认完成。执行者不能自行验收。", &[ID]),
 ];
 
 impl Action {

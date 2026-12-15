@@ -233,7 +233,7 @@ describe('命令行工具设置', () => {
     await openSystem();
     const entry = await vi.waitFor(() => button(/命令行工具.*路径冲突/));
     const rows = [...document.querySelectorAll('.settings-section .tr-agent-profile-link')];
-    expect(rows.map(row => row.querySelector('span:not(.project-icon)')?.textContent)).toEqual(['更新', '命令行工具', '数据备份']);
+    expect(rows.map(row => row.querySelector('span:not(.project-icon)')?.textContent)).toEqual(['更新', '命令行工具', 'Agent Skill', '数据备份']);
     expect(rows.every(row => row.querySelectorAll('.project-icon').length === 2)).toBe(true);
     entry.focus(); entry.click(); await tick();
     await vi.waitFor(() => expect(detail()?.textContent).toContain(olderPath));
@@ -253,6 +253,40 @@ describe('命令行工具设置', () => {
     expect(detail()).toBeNull();
     await vi.waitFor(() => expect(document.activeElement === entry).toBe(true));
     expect(entry.textContent).toContain('需重启宿主');
+  });
+
+  it('从系统页安装多处 Skill 并确认覆盖本地修改', async () => {
+    desktopBoundary.enabled = true;
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Linux');
+    const root = '/home/test/.agents/skills';
+    const global = { global: true, root, path: root + '/taskrail', managed: false, status: 'absent', revision: null };
+    const installed = { ...global, status: 'current', managed: true, revision: 'bundled' };
+    const custom = { ...installed, root: '/project/skills', path: '/project/skills/taskrail', global: false };
+    const skill = vi.fn()
+      .mockResolvedValueOnce({ locations: [global] })
+      .mockResolvedValueOnce({ locations: [installed], selected: root })
+      .mockResolvedValueOnce({ locations: [{ ...installed, status: 'modified', revision: 'edited' }, custom], selected: custom.root })
+      .mockResolvedValueOnce({ locations: [installed, custom] });
+    desktopBoundary.invoke.mockImplementation(async (command, args) => {
+      if (command === 'agent_skill') return skill(args);
+      return dispatchNativeInvoke(String(command), args as Record<string, unknown> | undefined);
+    });
+    await start(['# 清单\n']);
+    await openSystem();
+    button('Agent Skill').click();
+    await vi.waitFor(() => button('安装').click());
+    await vi.waitFor(() => expect(document.querySelector('[data-root]')?.textContent).toContain('已是最新'));
+    expect(skill).toHaveBeenCalledWith({ request: { action: 'install', root, revision: null } });
+    button('选择其他安装位置').click();
+    await vi.waitFor(() => expect(document.activeElement?.getAttribute('data-root')).toBe(custom.root));
+    expect(skill).toHaveBeenCalledWith({ request: { action: 'browse', title: '选择 Skills 根目录' } });
+    button('覆盖更新').click(); await tick();
+    const dialog = document.querySelector('dialog[aria-label="覆盖更新"]');
+    expect(dialog?.textContent).toContain(global.path);
+    expect(skill).toHaveBeenCalledTimes(3);
+    dialog?.querySelector<HTMLButtonElement>('.tr-collab-btn-danger')?.click();
+    await vi.waitFor(() => expect(skill).toHaveBeenCalledWith({ request: { action: 'update', root, revision: 'edited' } }));
+    expect(document.querySelectorAll('[data-root]')).toHaveLength(2);
   });
 
   it('开发版即使缺少二进制也只检测', async () => {
@@ -285,6 +319,7 @@ describe('命令行工具设置', () => {
     await start(['# 清单\n']);
     await openSystem();
     expect(document.querySelector('.settings-content')?.textContent).not.toContain('命令行工具');
+    expect(document.querySelector('.settings-content')?.textContent).not.toContain('Agent Skill');
     expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_status');
   });
 });

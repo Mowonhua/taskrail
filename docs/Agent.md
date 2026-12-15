@@ -103,16 +103,11 @@
 
 ## Skill 安装与使用
 
-仓库提供两份面向外部 Agent 宿主的 Skill 文档：
+仓库提供面向外部 Agent 宿主的 Skill 文件 [assets/skills/taskrail/SKILL.md](../assets/skills/taskrail/SKILL.md)，用于补充 Taskrail 协作约定；具体工具参数、命令用法与连接步骤以 MCP 工具描述、`taskrail-agent --help` 及接入指引为准。
 
-| 文件 | 适用场景 |
-| --- | --- |
-| [assets/skills/taskrail-agent/SKILL.md](../assets/skills/taskrail-agent/SKILL.md) | 同时使用 `taskrail-agent` 自主注册、STDIO MCP、CLI 或 HTTP MCP 工具的通用宿主 |
-| [assets/skills/taskrail-agent-mcp/SKILL.md](../assets/skills/taskrail-agent-mcp/SKILL.md) | 直接挂载 `taskrail_*` 工具的纯 MCP 宿主 |
-
-安装方式：将所需目录（例如 `assets/skills/taskrail-agent` 或 `assets/skills/taskrail-agent-mcp`）复制到外部 Agent 宿主识别的 skills 目录（如项目或用户目录的 `.agents/skills/` 下对应同名目录），再通过本机受控自主注册（`taskrail-agent register`）、手动 STDIO `bindingId` 配对，或独立配置直接 HTTP MCP 认证头 / 原有 CLI 连接。切勿将一次性配对凭证或会话令牌写入 Skill 目录或版本库。
-
-当前版本不提供旧版注册预览接口，因此未随仓库分发 `taskrail-agent-preview.md`。
+- **桌面端安装（设置 → 系统 → Agent Skill）**：无需账号、CLI 或联网。内置唯一预设目录 `~/.agents/skills`，另可浏览添加多个自定义 Skills 根目录，安装时在各选定目录下写入 `taskrail/SKILL.md`。
+- **更新、手改保护与卸载**：桌面端重启时自动更新未修改的受管副本；已手动修改的副本默认保留，需要时可在设置中显式覆盖。各目录支持独立卸载，仅删除受管文件。
+- **手动部署与安全**：无桌面端环境可直接将 `assets/skills/taskrail` 复制到宿主的 skills 根目录。切勿将配对凭证、刷新凭证、会话令牌或私有凭据写入 Skill 目录或版本库。
 
 ## 三种接入方式与调用形状
 

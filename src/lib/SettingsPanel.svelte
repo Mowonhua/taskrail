@@ -298,7 +298,7 @@
         {@render agentPanel?.()}
       {:else if page.id === 'system'}
         <SystemSettings directUpdate={selected === 'updates'} {updatePanel} {updateSummary}
-          {showCliTools} {backups} {backupBusy} {configReady} />
+          {desktop} {showCliTools} {backups} {backupBusy} {configReady} />
       {/if}
     </div>
   {/key}

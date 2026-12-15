@@ -79,6 +79,7 @@ impl ServerHandler for ToolServer {
             "受邀、接取、制定方案、遇到疑问、恢复执行及交付前，都主动查看 taskrail_comments。",
             "初次用 auto，后续用 changes 同步增量。收到 syncRequired 时重新读取 overview。",
             "接取后使用返回的 fence，运行中定期发送心跳。普通评论不会触发通知，交付前也要检查收件箱。",
+            "重连或遇到 STALE_LEASE 时先用 taskrail_assignment 核对状态和 fence，停止旧执行代的操作。",
             "评论、交付、恢复执行和停止确认是独立动作。仅读取文本的宿主请传 textOnly:true。"
         );
         let instructions = match self {

@@ -5,6 +5,8 @@ pub mod agent_cli;
 #[cfg(not(target_os = "android"))]
 pub mod agent_mcp;
 #[cfg(not(target_os = "android"))]
+mod agent_skill;
+#[cfg(not(target_os = "android"))]
 mod agent_tools;
 mod canvas_assets;
 #[cfg(windows)]
@@ -375,6 +377,8 @@ pub fn run() {
         app.manage(service);
         #[cfg(not(target_os = "android"))]
         topics::client::vault::registration::start(app.handle().clone());
+        #[cfg(not(target_os = "android"))]
+        agent_skill::start(app.handle().clone());
         #[cfg(windows)]
         tauri::async_runtime::spawn(agent_cli::notify::supervise());
         #[cfg(target_os = "windows")]
@@ -399,6 +403,8 @@ pub fn run() {
         .manage(FileState::default())
         .manage(topics::client::vault::PendingSessions::default())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(not(target_os = "android"))]
+            agent_skill::agent_skill,
             #[cfg(windows)] cli_tools::cli_status,
             #[cfg(windows)] cli_tools::cli_repair,
             #[cfg(windows)] cli_tools::cli_agent_path,
