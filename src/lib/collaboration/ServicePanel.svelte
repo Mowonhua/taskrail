@@ -825,21 +825,13 @@
       {invites ? $t('邀请码') : $t('设备会话')}
     </summary>
     <div class="tr-collab-details-body">
-      <div class="tr-collab-actions">
-        {#if invites}
+      {#if invites}
+        <div class="tr-collab-actions">
           <button type="button" class="tr-collab-btn" disabled={working} onclick={() => handleIssueInvite()}>
             {$t('签发邀请码')}
           </button>
-        {/if}
-        <button
-          type="button"
-          class="tr-collab-btn tr-collab-btn-text"
-          disabled={working}
-          onclick={() => void runTask(loadCredentialsForActive)}
-        >
-          {$t('刷新列表')}
-        </button>
-      </div>
+        </div>
+      {/if}
       {#if items.length === 0}
         <p class="tr-collab-note">{invites ? $t('暂无有效邀请码') : $t('暂无有效会话')}</p>
       {:else}

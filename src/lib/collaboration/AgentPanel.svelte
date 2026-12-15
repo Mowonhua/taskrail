@@ -590,7 +590,7 @@
       {#if listFailed || (selectedAgent?.rights.canManage && !grantsLoading && !grantList)}
         <button type="button" class="tr-collab-btn" disabled={working || loading}
           onclick={() => runTask(signal => loadAgentList(signal, selectedAgentId ?? undefined))}>
-          {$t('刷新列表')}
+          {$t('重试')}
         </button>
       {/if}
 
