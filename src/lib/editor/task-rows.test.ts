@@ -34,8 +34,7 @@ it('接取只锁定整棵受托子树，保留草稿和历史，可信同步可�
   editor.toggleTask(parent.from, true);
   editor.toggleTask(editor.taskAnchors[2].from);
   view.dispatch({ changes: { from: 0, to: leaf.to, insert: '替换' }, userEvent: 'input.paste' });
-  editor.moveItem(editor.taskAnchors[3].from, 'up');
-  view.state.facet(actionsFacet).moveTo(child.from, null);
+  editor.moveItem(parent.from, 'down');
   view.dispatch({ changes: { from: child.marker + 4, insert: '非法' }, filter: false });
   expect(editor.text).toBe(draft);
   editor.setMode('source');
@@ -61,11 +60,12 @@ it('待接取仍可编辑，交付后仅授权勾选发出一次验收意图', (
   bind({ rows: new Map([[root.id, { state: 'pending' }]]) });
   view.dispatch({ changes: { from: root.marker + 4, insert: '新' } });
   bind({ rows: new Map([[root.id, { state: 'delivered' }]]), onAccept });
-  expect(checkbox().disabled).toBe(true);
+  expect(checkbox().getAttribute('aria-readonly')).toBe('true');
   editor.toggleTask(root.from);
   expect(onAccept).not.toHaveBeenCalled();
   bind({ rows: new Map([[root.id, { state: 'delivered', canAccept: true }]]), onAccept });
   expect(checkbox().title).toBe('确认完成');
+  expect(checkbox().hasAttribute('aria-readonly')).toBe(false);
   checkbox().click();
   editor.toggleTask(editor.taskAnchors[1].from);
   expect(onAccept.mock.calls).toEqual([[root.id]]);
@@ -88,7 +88,9 @@ it('锁定单行、展开父项和子项独立切换本行评论，解锁后恢�
   row(sibling.id).click();
   expect(onCommentsChange).not.toHaveBeenCalled();
   for (const task of [child, leaf, other]) {
-    expect(row(task.id).querySelector<HTMLButtonElement>('.fm-task-checkbox')!.disabled).toBe(true);
+    const marker = row(task.id).querySelector<HTMLButtonElement>('.fm-task-checkbox')!;
+    expect(marker.disabled).toBe(task === leaf);
+    expect(marker.hasAttribute('aria-readonly')).toBe(task !== leaf);
     row(task.id).click();
     expect(view.dom.querySelector<HTMLElement>('.fm-task-comments')?.dataset.taskId).toBe(task.id);
     row(task.id).click();
@@ -107,11 +109,54 @@ it('锁定单行、展开父项和子项独立切换本行评论，解锁后恢�
   expect(editor.text).toContain('孙项可编辑');
 });
 
-it('同名交换、撤销和无正文身份替换不能移动锁组，兄弟仍可归档', () => {
+it('拖动锁定标记整组排序并保留评论和子项身份', () => {
+  const { view, taskAnchors: [parent, child, leaf, sibling, other] } = create();
+  bind({ rows: new Map([[child.id, { state: 'running' }]]), mountComments: () => () => {} });
+  const row = view.dom.querySelector<HTMLElement>(`[data-task-id="${child.id}"]`)!;
+  row.click();
+  const marker = row.querySelector<HTMLButtonElement>('.fm-task-checkbox')!;
+  marker.click();
+  expect(editor.text).toBe(text);
+  vi.spyOn(view.scrollDOM, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 500));
+  vi.spyOn(view, 'coordsAtPos').mockImplementation(pos => new DOMRect(50, pos * 5, 100, 15));
+  marker.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 60, clientY: 50 }));
+  window.dispatchEvent(new MouseEvent('pointermove', { clientX: 60, clientY: 300 }));
+  expect(document.querySelector<HTMLElement>('.fm-drop-line')?.hidden).toBe(false);
+  window.dispatchEvent(new MouseEvent('pointerup', { clientX: 60, clientY: 300 }));
+  const moved = text.replace('  - [ ] 子项\n    - [ ] 孙项\n  - [ ] 兄弟', '  - [ ] 兄弟\n  - [ ] 子项\n    - [ ] 孙项');
+  expect(editor.text).toBe(moved);
+  expect(editor.taskAnchors.map(task => task.id)).toEqual([parent.id, sibling.id, child.id, leaf.id, other.id]);
+  expect(view.dom.querySelector<HTMLElement>('.fm-task-comments')?.dataset.taskId).toBe(child.id);
+  editor.undo();
+  expect(editor.text).toBe(text);
+  editor.redo();
+  expect(editor.text).toBe(moved);
+  view.state.facet(actionsFacet).moveDrag('item', editor.taskAnchors[1].from, null);
+  expect(editor.text).toBe(text);
+});
+
+it('锁定组不能跨章节或重排内部子项', () => {
+  const source = text + '\n\n## 下周\n\n- [ ] 末项';
+  const { view, taskAnchors: [root, child, , , other, last] } = create(source);
+  bind({ rows: new Map([[root.id, { state: 'delivered', canAccept: true }]]), onAccept: vi.fn() });
+  const actions = view.state.facet(actionsFacet);
+  actions.moveDrag('item', root.from, last.from);
+  actions.moveDrag('item', last.from, root.from);
+  editor.moveItem(child.from, 'down');
+  expect(editor.text).toBe(source);
+  editor.moveItem(other.from, 'up');
+  expect(editor.taskAnchors[1].id).toBe(root.id);
+  editor.undo();
+  expect(editor.text).toBe(source);
+});
+
+it('同名锁组可排序和撤销但禁止直接替换身份，兄弟仍可归档', () => {
   const { view, taskAnchors: [a, b] } = create('- [ ] 同名\n- [ ] 同名\n- [ ] 末项');
   editor.moveItem(a.from, 'down');
   bind({ rows: new Map([[a.id, { state: 'cancelling' }]]) });
   editor.undo();
+  expect(editor.taskAnchors.slice(0, 2).map(task => task.id)).toEqual([a.id, b.id]);
+  editor.redo();
   view.dispatch({ effects: setTaskAnchors.of([a, b]) });
   expect(editor.taskAnchors.slice(0, 2).map(task => task.id)).toEqual([b.id, a.id]);
   editor.toggleTask(a.from);
@@ -242,7 +287,8 @@ it('普通单行待办右键评论，标记菜单保留排序，权限刷新撤�
   cancel.click();
   expect(onCancel).not.toHaveBeenCalled();
   contextMenu(view.dom.querySelector('.fm-task-checkbox')!);
-  expect(menuButton('上移')).toBeUndefined();
+  expect(menuButton('下移')).toBeDefined();
+  expect(menuButton('完成整组')).toBeUndefined();
   menuButton('停止执行')!.click();
   expect(onCancel).toHaveBeenCalledWith(first.id);
   contextMenu(view.dom.querySelector('.fm-task-checkbox')!);

@@ -11,7 +11,7 @@ import type { DragKind } from './types';
 import { paragraphAt, paragraphLayout, replaceParagraphs } from './paragraphs';
 import { hiddenContentRanges } from './visibility';
 import { fencedBlocks } from './fenced-blocks';
-import { setTaskComments } from './task-rows';
+import { allowsTaskMove, setTaskComments } from './task-rows';
 import { itemMenuEntries } from './task-menu';
 
 /**
@@ -423,6 +423,9 @@ class MarkerGestures {
     const tail = boundaries.reduce<DropBoundary | undefined>((lowest, boundary) => !lowest || boundary.y > lowest.y ? boundary : lowest, undefined);
     const nearest = dropBoundary(boundaries, session.y, tail);
     if (!nearest || nearest.before === source.from) return undefined;
+    const target = nearest.before === null ? lists.get(source.listFrom)!.at(-1)!.moveTo
+      : candidates.find(item => item.from === nearest.before)?.moveFrom ?? nearest.before;
+    if (!allowsTaskMove(this.view.state, Math.min(source.moveFrom, target), Math.max(source.to, target))) return undefined;
     return nearest;
   }
   /** 画布落点覆盖全部可见段落；源段落自身不产生落点，隐藏内容与零高度空段落不参与。 */
@@ -464,7 +467,7 @@ class MarkerGestures {
     const boundary = session.boundary;
     this.cancel();
     if (session.started && boundary !== undefined) actions.moveDrag(session.kind, session.from, boundary);
-    if (click && session.handle.getAttribute('role') === 'checkbox') {
+    if (click && session.handle.getAttribute('role') === 'checkbox' && !session.handle.hasAttribute('aria-readonly')) {
       this.lastClick = { time: performance.now(), x: event.clientX, y: event.clientY, marker: session.handle };
       actions.toggleTask(session.from);
     }

@@ -4,9 +4,15 @@
 
 ## F-EDIT-001 子任务完成与排序
 
-完成子任务并整理完成组，支持调整同级任务的顺序，以及在存在受托锁定待办组时允许未锁定兄弟待办按原章节独立归档与恢复。
+完成子任务并整理完成组，支持同级任务排序与锁定受托组整组移动，以及在存在受托锁定待办组时允许未锁定兄弟待办按原章节独立归档与恢复。
 
 创建提交：-
+
+### 功能关系
+
+| 类型 | 功能编号 |
+|---|---|
+| 依赖 | F-ASN-001 |
 
 ### 实现
 
@@ -18,6 +24,7 @@
 | 关键实现 | src/lib/markdown/transactions.ts::moveItemChanges |
 | 关键实现 | src/lib/editor/preview.ts::buildPreview |
 | 关键实现 | src/lib/editor/task-rows.ts::changesLockedTasks |
+| 关键实现 | src/lib/editor/task-rows.ts::allowsTaskMove |
 | 关键实现 | src-tauri/src/topics/scope.rs::check_save |
 
 ### 行为场景
@@ -27,7 +34,8 @@
 | S-01 | 正常 | 完成非末尾子任务后整理并收起完成组，保留条目间及列表外的分隔，不在父任务下方增加空行；撤销恢复原文 | src/lib/editor/completed-groups.test.ts::完成首个子任务后不出现额外空行, src/lib/editor/completed-groups.test.ts::完成松散子任务不在归档前叠加空行 "\n", src/lib/editor/completed-groups.test.ts::完成松散子任务不在归档前叠加空行 "\n  ", src/lib/markdown/markdown.test.ts::structure edits > 松散子任务完成和移到末尾保留 CRLF 分隔与定位 |
 | S-02 | 正常 | 将文末子任务上移或将其他子任务拖到末尾时，保留列表内外分隔及文末换行状态，光标跟随原条目；撤销恢复原顺序 | src/lib/editor/completed-groups.test.ts::末尾子任务上移后不留下空行, src/lib/editor/completed-groups.test.ts::子任务拖到末尾保留原有行分隔 "", src/lib/editor/completed-groups.test.ts::松散子任务拖到末尾保留列表外分隔 "\n", src/lib/markdown/markdown.test.ts::structure edits > 松散子任务完成和移到末尾保留 CRLF 分隔与定位, src/lib/markdown/markdown.test.ts::structure edits > handles moving EOF without newline and crossing headings between top-level lists |
 | S-03 | 正常 | 完成子任务、展开完成组并取消完成后，将恢复项从末尾拖回上方，源文与可见行恢复原状，父任务下方不增加空行；光标、撤销和重做保持一致 | src/lib/editor/completed-groups.test.ts::完成恢复后拖回上方不新增空行：松散列表无尾换行, src/lib/editor/completed-groups.test.ts::完成恢复后拖回上方不新增空行：松散列表有尾换行, src/lib/editor/completed-groups.test.ts::完成恢复后拖回上方不新增空行：松散列表后接归档, src/lib/editor/completed-groups.test.ts::完成恢复后拖回上方不新增空行：松散列表空行含缩进, src/lib/markdown/markdown.test.ts::structural edge cases > 松散列表末项上移保留 CRLF 尾部分隔 "" |
-| S-04 | 并发 | 存在已接取受托待办组时，同级未锁定兄弟待办及其后代仍可按原章节独立完成归档与恢复，不移动或改写受托组内容且撤销可完整恢复；服务端写入事务仅放行匹配章节中的完整未锁定待办树跨锁迁移 | src/lib/editor/task-rows.test.ts::同名交换、撤销和无正文身份替换不能移动锁组\，兄弟仍可归档, src/lib/editor/task-rows.test.ts::受托组前的兄弟及后代一同归档时不影响锁定\，撤销仍可恢复, src-tauri/src/topics/tests/assignments.rs::claimed_task_allows_archiving_and_restoring_the_preceding_tree, src-tauri/src/topics/tests/assignments.rs::only_a_complete_tree_in_the_matching_archive_section_can_cross_a_lock |
+| S-04 | 并发 | 存在已接取受托待办组时，同级未锁定兄弟待办及其后代仍可按原章节独立完成归档与恢复，不移动或改写受托组内容且撤销可完整恢复；服务端仅允许完整未锁定待办树按匹配章节跨锁归档与恢复 | src/lib/editor/task-rows.test.ts::同名锁组可排序和撤销但禁止直接替换身份\，兄弟仍可归档, src/lib/editor/task-rows.test.ts::受托组前的兄弟及后代一同归档时不影响锁定\，撤销仍可恢复, src-tauri/src/topics/tests/assignments.rs::claimed_task_allows_archiving_and_restoring_the_preceding_tree, src-tauri/src/topics/tests/assignments.rs::only_a_complete_tree_in_the_matching_archive_section_can_cross_a_lock |
+| S-05 | 约束 | 在同章节、同父级的连续待办之间，可拖动锁定根及整棵子树，也可将兄弟待办移过锁定组。排序、撤销和重做保留 UUID、原文和组内顺序。禁止改变归属、单独移动组内子项或拖动包含锁定组的祖先 | src/lib/editor/task-rows.test.ts::拖动锁定标记整组排序并保留评论和子项身份, src/lib/editor/task-rows.test.ts::锁定组不能跨章节或重排内部子项, src/lib/editor/task-rows.test.ts::接取只锁定整棵受托子树\，保留草稿和历史\，可信同步可更新, src-tauri/src/topics/tests/assignments.rs::locked_trees_sort_among_siblings_but_keep_their_section_and_members, src-tauri/src/topics/tests/assignments.rs::nested_locked_task_sorts_by_identity_even_with_identical_text |
 
 ## F-EDIT-002 待办锚点身份维护
 

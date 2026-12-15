@@ -18,8 +18,10 @@ export function itemMenuEntries(state: EditorState, from: number): ItemMenuEntry
   if (!state.field(taskRowsField) || !item.task) entries.push(['折叠 / 展开', () => actions.toggleFold(from)]);
   else if (item.to > item.firstLineTo) entries.push([state.field(foldsField).has(from) ? '展开条目' : '折叠条目', () => actions.toggleFold(from)]);
   if (state.readOnly && state.facet(modeFacet) === 'todo') return entries;
-  if (lockedGroups(state).some(group => item.from < group.to && item.to > group.from)) return entries;
+  const lock = lockedGroups(state).find(group => item.from < group.to && item.to > group.from);
+  if (lock && lock.from !== item.from) return entries;
   if (state.facet(modeFacet) === 'todo') entries.push(['上移', () => actions.moveItem(from, 'up')], ['下移', () => actions.moveItem(from, 'down')]);
+  if (lock) return entries;
   if (item.task) entries.push([item.task.checked ? '恢复任务' : '完成整组', () => actions.toggleTask(from, !item.task?.checked)]);
   if (item.task?.checked && model.tasks.some(child => child.from > item.from && child.to <= item.to && !child.task?.checked))
     entries.push(['完成整组', () => actions.toggleTask(from, true)]);

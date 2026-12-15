@@ -85,7 +85,7 @@ function updateDisclosureRow(element: HTMLElement, from: number, depth: number, 
 class ItemWidget extends WidgetType {
   private readonly uiLocale = get(locale);
   constructor(readonly item: ListItem, readonly folded: boolean, readonly label: string,
-    readonly action: 'toggle' | 'locked' | 'accept') { super(); }
+    readonly action: 'toggle' | 'locked' | 'sort' | 'accept') { super(); }
   eq(other: ItemWidget): boolean {
     return this.uiLocale === other.uiLocale && this.item.from === other.item.from && this.item.to === other.item.to &&
       this.item.firstLineTo === other.item.firstLineTo && this.item.task?.checked === other.item.task?.checked &&
@@ -94,6 +94,8 @@ class ItemWidget extends WidgetType {
   private updateCheckbox(marker: HTMLButtonElement): void {
     const checked = !!this.item.task?.checked;
     marker.disabled = this.action === 'locked';
+    if (this.action === 'sort') marker.setAttribute('aria-readonly', 'true');
+    else marker.removeAttribute('aria-readonly');
     marker.title = this.action === 'accept' ? translate('确认完成') : '';
     marker.setAttribute('aria-checked', String(checked));
     marker.setAttribute('aria-label', marker.title || translate(checked ? '恢复任务' : '完成任务'));
@@ -121,7 +123,11 @@ class ItemWidget extends WidgetType {
       this.updateCheckbox(marker);
       // 可见完成标记由 CSS 主题变量绘制；名称和状态由 ARIA 提供，不依赖具体字形。
       // 指针单击由拖动状态机在松开时判定；键盘产生 detail=0 的 click 独立激活。
-      marker.addEventListener('click', event => { event.preventDefault(); if (event.detail === 0 || view.state.facet(resourcesFacet).nativeSelection) actions.toggleTask(this.item.from); });
+      marker.addEventListener('click', event => {
+        event.preventDefault();
+        if (!marker.hasAttribute('aria-readonly') && (event.detail === 0 || view.state.facet(resourcesFacet).nativeSelection))
+          actions.toggleTask(this.item.from);
+      });
     } else {
       marker.textContent = this.label;
       marker.setAttribute('aria-label', translate('列表项标记，按 Alt 和方向键排序'));
@@ -682,7 +688,8 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       const anchor = item.task ? anchors?.[taskIndex++] : undefined;
       const meta = anchor && rows?.rows.get(anchor.id);
       // 父项可能在视口外，仍需把受托范围传给可见子项。
-      if (anchor && lockedTask(meta)) lockedUntil = Math.max(lockedUntil, anchor.to);
+      const lockedRoot = anchor && lockedTask(meta);
+      if (lockedRoot) lockedUntil = Math.max(lockedUntil, anchor.to);
       const marker = model.text.slice(item.markerFrom, item.markerTo);
       let label = '•';
       if (/^\d/.test(marker)) { const number = orderedCounters.get(item.listFrom) ?? Number.parseInt(marker); orderedCounters.set(item.listFrom, number + 1); label = `${number}.`; }
@@ -690,7 +697,8 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       // 标记连同其后的空白一起替换；文本列由标记列宽度决定，不随源码空格数变化。
       const locked = !!anchor && item.from < lockedUntil;
       const canAccept = meta?.state === 'delivered' && meta.canAccept && !!rows?.onAccept;
-      const action = canAccept ? 'accept' : locked ? 'locked' : 'toggle';
+      const sortable = lockedRoot && mode === 'todo' && !state.readOnly && !state.facet(resourcesFacet).nativeSelection;
+      const action = canAccept ? 'accept' : sortable ? 'sort' : locked ? 'locked' : 'toggle';
       const controls = new ItemWidget(item, folds.has(item.from), label, action);
       ranges.push(Decoration.replace({ widget: controls }).range(item.markerFrom, item.contentFrom));
       lineStyle(item.from, `fm-list-line${item.task?.checked ? ' fm-completed-line' : ''}`);

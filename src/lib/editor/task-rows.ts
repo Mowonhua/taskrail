@@ -1,6 +1,7 @@
 import { StateEffect, StateField, Transaction, type EditorState } from '@codemirror/state';
 import { invertedEffects } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
+import { documentField } from './state';
 import { getTaskAnchors, setTaskAnchors, type TaskAnchor } from './task-anchors';
 
 export interface TaskRowAgent {
@@ -99,6 +100,26 @@ function isManualMove(transaction: Transaction): boolean {
 }
 export const taskMoveHistory = invertedEffects.of(transaction => isManualMove(transaction) ? [manualMove.of(null)] : []);
 
+// 只允许完整的同级待办互换。普通列表项、标题和段落都会截断可排序范围。
+export function allowsTaskMove(state: EditorState, start: number, end: number, groups = lockedGroups(state)): boolean {
+  const model = state.field(documentField);
+  for (const group of groups) {
+    if (start >= group.to || end <= group.from) continue;
+    const root = model.tasks.find(item => item.from === group.from);
+    if (!root || start > root.moveFrom || end < root.to) return false;
+    const siblings = model.items.filter(item => item.parentFrom === root.parentFrom);
+    let cursor = start;
+    for (const item of siblings) {
+      if (item.to <= start || item.moveFrom >= end) continue;
+      if (!item.task || item.moveFrom < start || item.to > end ||
+          model.text.slice(cursor, item.moveFrom).trim()) return false;
+      cursor = item.to;
+    }
+    if (model.text.slice(cursor, end).trim()) return false;
+  }
+  return true;
+}
+
 export function interceptTaskToggle(state: EditorState, from: number): boolean {
   const options = state.field(taskRowsField);
   if (!options?.rows.size) return false;
@@ -123,7 +144,9 @@ export function changesLockedTasks(transaction: Transaction): boolean {
       start = Math.min(start, from);
       end = Math.max(end, to);
     });
-    if (groups.some(group => start < group.to && end > group.from)) return true;
+    if (transaction.isUserEvent('input.drop')) {
+      if (groups.some(group => start < group.to && end > group.from)) return true;
+    } else if (!allowsTaskMove(before, start, end, groups)) return true;
   }
   const after = transaction.state;
   const previous = getTaskAnchors(before);

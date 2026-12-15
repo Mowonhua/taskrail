@@ -49,12 +49,47 @@ impl Document {
         self.text[task.marker + 1] != b' ' as u16
     }
 
-    fn prefix(&self, a: &TaskAnchor) -> &[u16] {
-        let start = self.text[..a.from]
+    fn line_start(&self, a: &TaskAnchor) -> usize {
+        self.text[..a.from]
             .iter()
             .rposition(|v| *v == 10)
-            .map_or(0, |i| i + 1);
-        &self.text[start..a.marker + 3]
+            .map_or(0, |i| i + 1)
+    }
+
+    fn prefix(&self, a: &TaskAnchor) -> &[u16] {
+        &self.text[self.line_start(a)..a.marker + 3]
+    }
+
+    // parent_id 只记录待办祖先，普通列表项和章节边界还需从相邻任务间的源文辨认。
+    fn sibling_range(&self, root: &TaskAnchor) -> std::ops::Range<usize> {
+        let mut start = 0;
+        let mut end = 0;
+        let root_prefix = &self.text[self.line_start(root)..root.from];
+        for item in self
+            .anchors
+            .iter()
+            .filter(|a| a.parent_id == root.parent_id)
+        {
+            let gap = &self.text[end..item.from];
+            let gap = gap.strip_suffix(root_prefix).unwrap_or(gap);
+            if gap.iter().any(|c| !matches!(c, 9 | 10 | 13 | 32)) {
+                if item.from > root.from {
+                    break;
+                }
+                start = item.from;
+            }
+            end = item.to;
+        }
+        start..end
+    }
+
+    fn same_members(&self, new: &Self, root: &TaskAnchor, next: &TaskAnchor) -> bool {
+        let before = self.group(root);
+        let after = new.group(next);
+        before.len() == after.len()
+            && before.iter().zip(after).all(|(a, b)| {
+                a.id == b.id && a.parent_id == b.parent_id && self.prefix(a) == new.prefix(b)
+            })
     }
 
     fn same_anchors(&self, new: &Self, root: &TaskAnchor, next: &TaskAnchor) -> bool {
@@ -108,7 +143,8 @@ impl Document {
                 return false;
             }
         }
-        let mut moves = Vec::new();
+        let mut archives = Vec::new();
+        let mut sorts = Vec::new();
         let mut checked_to = 0;
         for a in &self.anchors {
             let Some(&b) = positions.get(a.id.as_str()) else {
@@ -117,23 +153,32 @@ impl Document {
             if a.from < checked_to || (a.from < root.from) == (b.from < next.from) {
                 continue;
             }
-            if a.from < root.from {
-                if a.to > root.from || b.from < next.to || !self.archived_as(a, new, b) {
+            // 未锁定的兄弟可在同一保存中编辑文字。每个锁定组仍独立校验原文和相对坐标。
+            if a.parent_id == root.parent_id
+                && b.parent_id == next.parent_id
+                && self.same_members(new, a, b)
+            {
+                sorts.push((a, b));
+            } else {
+                let archived = if a.from < root.from {
+                    a.to <= root.from && b.from >= next.to && self.archived_as(a, new, b)
+                } else {
+                    b.to <= next.from && a.from >= root.to && new.archived_as(b, self, a)
+                };
+                if !archived {
                     return false;
                 }
-            } else if b.to > next.from || a.from < root.to || !new.archived_as(b, self, a) {
-                return false;
+                archives.push((a, b));
             }
-            moves.push((a, b));
             checked_to = a.to;
         }
-        if !moves.is_empty() {
+        if !archives.is_empty() || !sorts.is_empty() {
             let (Some(before), Some(after)) = (Layout::read(self, root), Layout::read(new, next))
             else {
                 return false;
             };
             if !before.headings_before(root).eq(after.headings_before(next))
-                || moves.iter().any(|(a, b)| {
+                || archives.iter().any(|(a, b)| {
                     before.archived(a) != (a.from > root.from)
                         || after.archived(b) != (b.from > next.from)
                         || before.path(a) != after.path(b)
@@ -142,7 +187,17 @@ impl Document {
                 return false;
             }
         }
-        !crossed_lines(self, root, new, next, &moves)
+        if !sorts.is_empty() {
+            let before = self.sibling_range(root);
+            let after = new.sibling_range(next);
+            if sorts
+                .iter()
+                .any(|(a, b)| !before.contains(&a.from) || !after.contains(&b.from))
+            {
+                return false;
+            }
+        }
+        !crossed_lines(self, root, new, next, archives.into_iter().chain(sorts))
     }
 }
 
@@ -193,7 +248,7 @@ fn block_end(content: &str) -> Option<&'static str> {
 }
 
 impl Layout {
-    // 仅跨锁保存需要辨认编辑器生成的唯一末尾归档。一级标题清空路径，不参与镜像。
+    // 跨锁排序保留原章节，归档还需辨认唯一的末尾归档区。一级标题清空路径，不参与镜像。
     fn read(doc: &Document, lock: &TaskAnchor) -> Option<Self> {
         let text = String::from_utf16(&doc.text).ok()?;
         let mut layout = Self {
@@ -303,12 +358,12 @@ impl Layout {
 }
 
 // 纯正文和标题没有锚点。比较锁两侧同一行的净移动，避免把整体拖动当成普通偏移。
-fn crossed_lines(
+fn crossed_lines<'a>(
     old: &Document,
     root: &TaskAnchor,
     new: &Document,
     next: &TaskAnchor,
-    moves: &[(&TaskAnchor, &TaskAnchor)],
+    moves: impl Iterator<Item = (&'a TaskAnchor, &'a TaskAnchor)>,
 ) -> bool {
     let mut changes = HashMap::new();
     let mut ranges = vec![
@@ -320,8 +375,8 @@ fn crossed_lines(
     // 按出现次数扣除已核实的移动范围，同名的其他行仍参与比较。
     for (a, b) in moves {
         let (left, right) = if a.from < root.from { (1, 0) } else { (0, 1) };
-        ranges.push((&old.text[a.from..a.to], left, right));
-        ranges.push((&new.text[b.from..b.to], -right, -left));
+        ranges.push((&old.text[old.line_start(a)..a.to], left, right));
+        ranges.push((&new.text[new.line_start(b)..b.to], -right, -left));
     }
     for (text, dl, dr) in ranges {
         for line in text.split(|v| *v == 10).filter(|line| !line.is_empty()) {

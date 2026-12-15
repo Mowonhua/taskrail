@@ -110,6 +110,86 @@ fn claim_second(repo: &TopicRepository, text: &str) {
 }
 
 #[test]
+fn locked_trees_sort_among_siblings_but_keep_their_section_and_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let group = "- [ ] 兄弟\n  - [ ] 子项";
+    let original = format!("## 今天\n\n{group}\n- [ ] 受托");
+    claim_second(&repo, &original);
+    let agent = new_agent(&repo, "另一位");
+    let id = delegate(&repo, FIRST, &agent);
+    call(&repo, &agent.session.token, "claim", json!({"id":id}));
+    let moved = format!("## 今天\n\n- [ ] 受托\n{group}");
+    for invalid in [
+        moved.replace("子项", "改写"),
+        moved.replace("[ ] 子项", "[x] 子项"),
+        moved.replace("受托\n", "受托\n\n## 明天\n\n"),
+        moved.replace("受托\n", "受托\n- 记录\n"),
+    ] {
+        let input = archive_fixture(&invalid);
+        anchors::validate(&input.text, &input.anchors).unwrap();
+        assert_eq!(
+            repo.local()
+                .save_topic(save_tree(input, 1))
+                .unwrap_err()
+                .code,
+            "TASK_LOCKED"
+        );
+    }
+    let mut replaced = archive_fixture(&moved);
+    replaced.anchors[2].id = OP.into();
+    assert_eq!(
+        repo.local()
+            .save_topic(save_tree(replaced, 1))
+            .unwrap_err()
+            .code,
+        "TASK_LOCKED"
+    );
+    for (rev, text) in [(1, moved), (2, original)] {
+        let saved = repo
+            .local()
+            .save_topic(save_tree(archive_fixture(&text), rev))
+            .unwrap();
+        assert_eq!(saved.text, text);
+    }
+}
+
+#[test]
+fn nested_locked_task_sorts_by_identity_even_with_identical_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    repo.local().create_topic(tree()).unwrap();
+    let agent = new_agent(&repo, "执行");
+    let id = delegate(&repo, LEAF, &agent);
+    call(&repo, &agent.session.token, "claim", json!({"id":id}));
+    for (rev, name) in [(1, "B"), (2, "A")] {
+        let mut swapped = tree();
+        swapped.text = format!("- [ ] P\n  - [ ] {name}\n  - [ ] A\n- [ ] C");
+        swapped.anchors[1].id = SIBLING.into();
+        swapped.anchors[2].id = LEAF.into();
+        repo.local().save_topic(save_tree(swapped, rev)).unwrap();
+    }
+    let mut restored = tree();
+    restored.text = restored.text.replace('B', "A");
+    let saved = repo.local().save_topic(save_tree(restored, 3)).unwrap();
+    assert_eq!(saved.anchors[1].id, LEAF);
+    assert_eq!(saved.anchors[2].id, SIBLING);
+    // 自动保存可能把排序和紧随其后的兄弟正文编辑合成一次写入。
+    let mut edited = tree();
+    edited.text = "- [ ] P\n  - [ ] 编辑\n  - [ ] A\n- [ ] C".into();
+    edited.anchors[1].id = SIBLING.into();
+    edited.anchors[2].id = LEAF.into();
+    for (index, task) in edited.anchors.iter_mut().enumerate() {
+        task.to += 1;
+        if index >= 2 {
+            task.from += 1;
+            task.marker += 1;
+        }
+    }
+    repo.local().save_topic(save_tree(edited, 4)).unwrap();
+}
+
+#[test]
 fn claimed_task_allows_archiving_and_restoring_the_preceding_tree() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir);

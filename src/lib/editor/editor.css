@@ -94,7 +94,8 @@
 .fm-item-controls .fm-fold-button:active { background: var(--selection); color: var(--selection-ink); }
 .fm-task-checkbox { border: 1.5px solid var(--task-checkbox-border,var(--checkbox-border)); border-radius: 4px; width: 17px; height: 17px; background: transparent; font-size: 12px; box-shadow: var(--task-checkbox-shadow,none); }
 .fm-item-controls .fm-task-checkbox:disabled { cursor: default; opacity: 1; }
-:where(:root:not([data-monochrome=true])) .fm-item-controls .fm-task-checkbox:disabled {
+.fm-item-controls .fm-task-checkbox[aria-readonly=true] { cursor: grab; }
+:where(:root:not([data-monochrome=true])) .fm-item-controls .fm-task-checkbox:is(:disabled, [aria-readonly=true]) {
   background: color-mix(in srgb, var(--muted) 10%, transparent);
   border-color: color-mix(in srgb, var(--task-checkbox-border, var(--checkbox-border)) 44%, transparent);
 }
