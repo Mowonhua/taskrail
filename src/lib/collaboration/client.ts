@@ -58,6 +58,7 @@ export interface AgentRights {
 
 export interface AgentGrant {
   hasValidCredential?: boolean;
+  notificationStatus?: 'pending' | 'authorization' | 'unsupported' | 'verifying' | 'verified' | 'error';
   profile: Profile;
   rights: AgentRights;
 }

@@ -406,6 +406,31 @@ describe('共享成员', () => {
 });
 
 describe('Agent 管理', () => {
+  it('刷新当前 Agent 的主动通知状态并保留选中项', async () => {
+    const next = { ...grant, profile: { ...agent, id: 'b', name: '小青' } };
+    replies.agents = [next, grant];
+    component = mount(AgentPanel, { target, props: { remote } });
+    await displayed('小墨');
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-agent-choice[aria-label^="小墨"]')!.click());
+    expect(target.querySelector('.tr-collab-agent-detail [role=status]')?.textContent).toContain('主动通知待配置');
+    const states = [
+      ['authorization', '主动通知需要授权'],
+      ['unsupported', '宿主不支持主动通知'],
+      ['verifying', '主动通知等待验证'],
+      ['verified', '主动通知正常'],
+      ['error', '主动通知连接异常'],
+      ['pending', '主动通知待配置'],
+    ] as const;
+    for (const [notificationStatus, label] of states) {
+      replies.agents = [next, { ...grant, notificationStatus }];
+      click('刷新状态');
+      await displayed(label);
+      expect(target.querySelector('.tr-collab-agent-detail')?.getAttribute('aria-label')).toBe(agent.name);
+      expect(button('接入 MCP').disabled).toBe(false);
+    }
+    expect(requests.filter(item => item.action === 'agents')).toHaveLength(1 + states.length);
+  });
+
   it('仅在确认后注销所选 Agent 并切换到相邻个体', async () => {
     const next = { profile: { ...agent, id: 'b', name: '小青' }, rights: { canUse: true, canManage: false } };
     replies.agents = [grant, next];
@@ -576,6 +601,15 @@ describe('Agent 管理', () => {
     expect(guide).toContain('"code": "one-time-code"');
     expect(guide).toContain('"certificate": "' + remote.certificate + '"');
     expect(guide).toContain('agentId a');
+    const notifyCommand = 'taskrail-agent notify configure --binding ' + bindingId;
+    expect(guide).toContain(notifyCommand);
+    expect(guide).toContain('{"url":"...","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}');
+    expect(guide).toContain('请勿向用户回显投递地址或令牌');
+    expect(guide).toContain('异步发送测试通知');
+    expect(guide).toContain('taskrail_profile，传入 {"notifyCode":"<通知中的验证码>"}');
+    expect(guide).toContain('通过 taskrail_inbox 读取收件箱，按顺序处理并通过 taskrail_ack 确认');
+    expect(guide).toContain(notifyCommand + ' --state authorization');
+    expect(guide).toContain(notifyCommand + ' --state unsupported');
     expect(guide).not.toMatch(/TASKRAIL_BINDING_KEY|--agent|--url|session/);
     expect(target.textContent).not.toContain('one-time-code');
     expect(target.textContent).not.toContain(executable);

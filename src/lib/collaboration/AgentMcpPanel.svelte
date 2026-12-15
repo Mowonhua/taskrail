@@ -192,14 +192,25 @@
         ? { certificate: ticket ? target.certificate : $t('<复制时填入 Base64 DER 证书>') }
         : {}),
     };
+    const guideBindingId = ticket?.bindingId ?? bindingId;
+    const configure = 'taskrail-agent notify configure --binding ' + guideBindingId;
     return [
       intro,
       $t('在运行 Bot 的机器上注册该 Bot 专属的 STDIO MCP 服务。请确认 taskrail-agent 已安装且可执行。宿主可能需要批准启动或调用工具。'),
-      $t('启动命令') + '\n' + 'taskrail-agent mcp --binding ' + (ticket?.bindingId ?? bindingId),
+      $t('启动命令') + '\n' + 'taskrail-agent mcp --binding ' + guideBindingId,
       ...(windowsPath ? [$t('如果 Bot 与 Taskrail 在同一台 Windows 机器上且找不到命令，可将宿主配置的 command 改用这个绝对路径：{path}', { path: windowsPath })] : []),
       $t('请在一次性配对码过期前，向这个 STDIO MCP 调用 taskrail_pair 并传入以下参数。配对码仅用于这次调用，请勿写入启动配置。')
         + '\n' + JSON.stringify(params, null, 2),
       verify,
+      $t('身份校验通过后，请由当前 Bot 为自己配置 Taskrail 主动通知。先探测宿主是否支持通过 HTTP POST 向当前 Bot 定向投递消息。若支持，获取投递地址以及所需的请求头和消息格式。'),
+      $t('将以下格式的 JSON 通过标准输入传给 {command}。按宿主要求替换示例值，保留 {{message}} 作为通知正文的占位符。headers 和 body 可省略。请勿向用户回显投递地址或令牌。', { command: configure })
+        + '\n' + '{"url":"...","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}',
+      $t('配置后会自动启动常驻服务并异步发送测试通知。请继续处理其他工作，不要同步等待。只有收到测试通知的目标 Bot 才应通过已配置的 MCP 调用 taskrail_profile，传入 {"notifyCode":"<通知中的验证码>"}。'),
+      $t('收到普通通知后，通过 taskrail_inbox 读取收件箱，按顺序处理并通过 taskrail_ack 确认。'),
+      $t('需要用户授权时，执行 {authorization}，并告知用户需要哪项授权。宿主不支持时，执行 {unsupported}。这两种情况均可继续使用其他 Taskrail 功能。', {
+        authorization: configure + ' --state authorization',
+        unsupported: configure + ' --state unsupported',
+      }),
     ].join('\n\n');
   }
 
