@@ -9,7 +9,7 @@
 - **独立个体与宿主分离**：每个 Agent 在目标服务上拥有独立账户（`kind: "agent"`）和独立绑定或会话，与运行它的外部宿主进程分离。不同 Agent 互不共享身份；默认 STDIO 模式下各本机 Bot 单独绑定自己的 `--binding <UUID>`，面向可信本机 Bot 防止误串身份，无需宿主私钥。
 - **使用权与管理权分离**：Agent 授权独立于主题成员身份，按用户分别授予 `canUse`（可在自己具有编辑者或所有者权限的主题中委托该 Agent、将其设为验收 Agent，或在待办评论中 `@` 邀请该 Agent 加入独立讨论并管理移除）和 `canManage`（可查看授权列表、修改名称与头像、调整成员权限、签发/取消/撤销接入绑定、轮换或撤销原有会话，以及在桌面端右键注销 Agent）。创建者默认同时拥有两项权限，系统强制至少保留一名管理者。
 - **受控注册与注销边界**：系统不提供匿名远程自注册，Agent 业务工具也不能创建、管理或注销账号（不新增注销 MCP 工具）。除人类用户在“设置 → Agent”手动创建并签发凭证外，仅允许本机可信 Bot 在桌面程序运行且人类用户于“设置 → 服务”显式开启“允许 Agent 自动注册”后，经本机当前用户专用 IPC 由桌面程序代为调用已有接口完成受控自主注册与配对；已配对的 STDIO 绑定仅可通过命令行 `taskrail-agent unregister --binding <UUID>` 使用自身短会话注销本人。系统不设公开接单市场、段位、评分或自动仲裁机制。
-- **最小范围隔离**：Agent 无法调用 `list_topics`、`read_topic` 或管理类接口。受邀加入待办独立讨论的 Agent 可通过 `task` 读取该任务的完整待办子树正文、待办 ID、参与者列表与评论概况，并通过 `comments` 按需读取本任务全部评论，但无工作目录或执行权；委托接取仍按原委托组授权。未接取或委托终结时，`assignment` 仅返回委托摘要与根任务 `discussion` 概况（CLI 与直接 RPC 同时返回完整时间轴；MCP 默认隐藏时间轴但在最近事件有 `reason` 时保留在顶层，可按需传 `includeEvents: true` 查看），且 `assignment` 不再内嵌 Agent 评论；只有在当前参与的活跃委托期间，`assignment` 才返回受托待办组正文与发起时固化的附加上下文。委托结束后失去执行权、工作目录与委托附加上下文，但保留该任务的讨论资格直至被移除或基础授权失效。
+- **最小范围隔离**：Agent 无法调用 `list_topics`、`read_topic` 或管理类接口。受邀加入待办独立讨论的 Agent 可通过 `task` 读取该任务的完整待办子树正文、待办 ID、参与者列表与评论概况，并通过 `comments` 按需读取本任务全部评论，但无工作目录或执行权；委托接取仍按原委托组授权。未接取或委托终结时，`assignment` 仅返回委托摘要（CLI 与直接 RPC 同时返回完整时间轴；MCP 默认隐藏时间轴但在最近事件有 `reason` 时保留在顶层，可按需传 `includeEvents: true` 查看），不提供根任务 `discussion` 概况（受邀保持讨论资格的 Agent 仍可通过 `task` 另查）；`assignment` 不再内嵌 Agent 评论，只有在当前参与的活跃委托期间，`assignment` 才返回受托待办组正文、发起时固化的附加上下文与根任务 `discussion` 概况。委托结束后失去执行权、工作目录与委托附加上下文，但保留该任务的讨论资格直至被移除或基础授权失效。
 - **工作目录不等于执行权限**：受邀独立讨论不提供工作目录（`workDir`）也不授予执行权。委托中可选配置的 `workDir` 仅对活跃执行 Agent、委托人与主题所有者可见（验收 Agent 及独立讨论 Agent 不可见）。`workDir` 只是执行上下文提示；在没有用户或宿主额外明确授权的情况下，外部宿主不得把 `workDir` 视作本地文件读写或命令执行权限。
 
 ## 准备服务与签发凭证
@@ -277,7 +277,7 @@ CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结�
 | --- | --- | --- | --- |
 | `profile` | `taskrail_profile` | `{}`（MCP 另可选 `notifyCode?`） | `taskrail_profile` 无参 `{}` 不变；收到主动通知异步测试消息时可传 `{notifyCode: "<一次性UUID>"}` 确认（10 分钟过期）。CLI/RPC 返回 `Profile {id, kind, name, avatar}`；MCP 省略 `avatar`，返回 `{id, kind, name}` |
 | `assignments` | `taskrail_assignments` | `{topic?, after?}` | 按 `updatedAt` 倒序返回可见委托（`after` 为毫秒含等号下界）；CLI/RPC 返回完整 `Assignment[]`，MCP 每项仅含 `id, state, delegatorName, createdAt, updatedAt`（仅超时返回 `timedOut: true`） |
-| `assignment` | `taskrail_assignment` | `{id}`（MCP 另可选 `includeEvents?, includeTasks?`） | 不再内嵌 Agent 评论，返回根任务 `discussion` 概况（`{total, threads, newComments, updatedComments, lastActivityAt, syncRequired}`）；CLI/RPC 返回完整 `Detail`（非参与期仅返回 `assignment`、`events` 与 `discussion`，`text`/`workDir`/`context` 为 `null`）；MCP 返回精简执行详情，默认隐藏 `tasks`/`events`，最近事件有 `reason` 时保留在顶层，外层按有值返回 |
+| `assignment` | `taskrail_assignment` | `{id}`（MCP 另可选 `includeEvents?, includeTasks?`） | 不再内嵌 Agent 评论，**仅在活跃受托参与时**返回根任务 `discussion` 概况（`{total, threads, newComments, updatedComments, lastActivityAt, syncRequired}`）；非参与期无权通过 `assignment` 获取概况（CLI/RPC 中 `text`/`workDir`/`context`/`discussion` 均为 `null`，仅返回 `assignment` 与 `events`，受邀者仍可通过 `task` 另查）；MCP 返回精简执行详情，默认隐藏 `tasks`/`events`，最近事件有 `reason` 时保留在顶层，外层按有值返回 |
 | `task` | `taskrail_task` | `{topic, task}` | 受邀独立讨论或活跃受托参与者读取目标待办的完整待办子树正文、子树内待办 ID 列表、参与者列表与评论概况，返回 `{text, tasks, participants, discussion}`；不授予 `workDir` 或执行权 |
 | `inbox` | `taskrail_inbox` | `{after?, limit?}` | 按事件 `id` 升序返回未确认事件索引（`after` 为排他下界，`limit` 默认 50、范围 1–200）；每项含 `id, kind, topic, task, createdAt`，以及可选 `commentId`、`rootId`（显式 `@` 时提供）与可空 `assignmentId`（独立讨论事件为空或省略） |
 | `ack` | `taskrail_ack` | `{through}` | `null`（MCP 保留顶层 `data: null`）；独立累计确认当前身份 `id <= through` 的收件箱事件，不影响 `comments` 同步游标 |
@@ -295,17 +295,17 @@ CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结�
 ### `comments` 分模式读取、`discussion` 概况与 3 天滚动同步
 
 - **返回结构**：`comments` 返回 `{items, hasMore, nextCursor?, syncRequired?, discussion}`，其中：
-  - `discussion` 概况包含 `total`（可见评论总数）、`threads`（楼层数）、`newComments`（未读新增评论数）、`updatedComments`（已读评论中的编辑更新数）、`lastActivityAt`（最近活动时间）与 `syncRequired`（是否需要重查概览）。
+  - `discussion` 概况包含 `total`（可见评论总数）、`threads`（楼层数）、`newComments`（未读新增评论数）、`updatedComments`（同步点后有编辑且当前版本未获取的条数）、`lastActivityAt`（最近活动时间）与 `syncRequired`（是否需要重查概览）。
   - 条数与正文预算：默认每页 `20` 条，最多 `100` 条；单次响应正文预算为 `8000` 字符，超出时提前截断并返回 `hasMore: true` 与 `nextCursor`，传入 `cursor` 即可续读。
 - **七种读取模式（`mode`）**：
   - `auto`（默认）：当小讨论区评论总数 `<= 10` 条且正文总长 `<= 8000` 字符时直接返回完整正文；否则自动返回 `overview` 概览。
-  - `overview`：按楼层最近活动时间倒序返回楼层概览，每楼提供最多 `120` 字的根评论预览。
-  - `thread`：配合 `rootId` 按时间正序读取指定楼层讨论（处理 `mention` 时用于读取目标楼层直至目标 `commentId`）。
+  - `overview`：按楼层最近活动时间倒序返回楼层概览，每楼提供最多 `120` 字的根评论预览（概览不计逐条已读）。
+  - `thread`：配合 `rootId` 按时间正序读取指定楼层讨论；处理 `mention` 提及时同时传入 `rootId` 与 `commentId`（后者用作楼层截止）。
   - `all`：全量分页读取，最新页在先，页内按时间正序排列。
-  - `search`：按关键字 `query` 和/或作者 `author` 检索评论。
+  - `search`：按关键字 `query` 和/或作者 ID `author` 检索评论。
   - `changes`：基于服务端记录的阅读版本与同步游标，自动同步新增、编辑与删除变更，并跳过当前 Agent 已获取的最新版本。
   - `single`：配合 `commentId` 直接读取单条评论（适用于处理 `reply` 直接回复通知）。
-- **3 天滚动保留与失效恢复**：服务端按 3 天滚动窗口保留评论变更记录、Agent 读取版本与同步游标。若超过保留窗口或同步状态已失效，`changes` 模式会返回 `syncRequired: true`（同时反映在 `discussion.syncRequired`），此时应重新查询 `overview`（或 `auto`）重建上下文。
+- **同步基线、3 天滚动保留与失效恢复**：`overview`、`auto`、`all` 在尚无有效同步位置时建立同步基线，但概览（`overview` 或 `auto` 回退为概览时）不计逐条已读。服务端按 3 天滚动窗口保留评论变更记录、Agent 读取版本与同步游标。若超过保留窗口或同步状态已失效，`changes` 模式会返回 `syncRequired: true`（同时反映在 `discussion.syncRequired`），此时应重新查询 `overview`（或 `auto`）重建基线与上下文。
 
 ### MCP 精简响应与纯文本模式
 
@@ -322,12 +322,12 @@ CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结�
   - 返回 `{text, tasks, participants, discussion}`，供受邀独立讨论或活跃受托 Agent 获取完整待办子树正文、待办 ID、参与者列表与评论概况。
 - **`taskrail_inbox`**：
   - 每项返回事件索引，含 `id`、`kind`、`topic`、`task`、`createdAt`，以及有值时的 `commentId`、`rootId`（显式 `@`）与可空的 `assignmentId`（独立讨论事件省略或为空）。
-  - 收到 `mention` 事件时，按 `topic`、`task` 与 `rootId` 调用 `taskrail_comments {topic, task, mode: "thread", rootId}` 读至目标 `commentId`；收到 `reply` 直接回复事件时，可直接调用 `taskrail_comments {topic, task, mode: "single", commentId}` 读取该条回复；需要待办全文与参与者时调用 `taskrail_task {topic, task}`；处理完成后独立调用 `taskrail_ack`。
+  - 收到 `mention` 事件时，按 `topic`、`task`、`rootId` 与 `commentId` 调用 `taskrail_comments {topic, task, mode: "thread", rootId, commentId}`（`commentId` 用作楼层截止）；收到 `reply` 直接回复事件时，可直接调用 `taskrail_comments {topic, task, mode: "single", commentId}` 读取该条回复；需要待办全文与参与者时调用 `taskrail_task {topic, task}`；处理完成后独立调用 `taskrail_ack`。
 - **`taskrail_assignments`**：
   - 每项仅保留 `id`、`state`、`delegatorName`、`createdAt`、`updatedAt`，仅在委托已超时时才返回 `timedOut: true`。
 - **`taskrail_claim` 与 `taskrail_assignment`**：
   - `taskrail_claim` 接取后直接返回完整执行详情，无需再调用 `taskrail_assignment` 重读。
-  - 两者均返回根任务 `discussion` 概况（`{total, threads, newComments, updatedComments, lastActivityAt, syncRequired}`）；**`taskrail_assignment` 不再内嵌 Agent 评论**，`taskrail_claim` 仅在委托开启附带历史评论时自动返回有界首批评论，其余评论统一通过 `taskrail_comments` 按需读取。
+  - `taskrail_claim` 及处于活跃受托参与期的 `taskrail_assignment` 返回根任务 `discussion` 概况（`{total, threads, newComments, updatedComments, lastActivityAt, syncRequired}`）；非参与期无权通过 `taskrail_assignment` 获取概况（省略 `discussion`，受邀者仍可通过 `taskrail_task` 另查）；**`taskrail_assignment` 不再内嵌 Agent 评论**，`taskrail_claim` 仅在委托开启附带历史评论时自动返回有界首批评论，其余评论统一通过 `taskrail_comments` 按需读取。
   - 两者采用相同的精简详情结构：
     - `assignment` 内保留 `id`、`topic`、`task`、`state`、`fence`、`updatedAt`、`delegator`（身份仅含 `{id, name}`）、可选 `reviewer`（存在时返回 `{id, name}`）及超时时的 `timedOut: true`。
     - 外层 `text`、`workDir`、`context`、`discussion`（及 `claim` 开启附带历史时的有界首批评论）仅按有值返回，默认隐藏 `tasks` 与 `events`；若最近一条时间轴事件包含 `reason`，则将其保留在顶层 `reason` 字段。
@@ -358,23 +358,23 @@ CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结�
 - 仅当执行者处于 `running` / `delivered` 或验收者处于 `delivered` 时，才视为“活跃受托参与中”：
   - `assignment` 才返回受托待办组 `text`、组内待办 ID 列表 `tasks`（首个为根；MCP 默认隐藏，需对 `taskrail_assignment` 传 `includeTasks: true`）、发起时固化的 `context` 以及根任务 `discussion` 概况（不再内嵌 Agent 评论）。
   - `workDir` 仅对活跃执行者、委托人与主题所有者返回，验收者与独立讨论 Agent 在 CLI/RPC 中读到 `null`、在 MCP 中省略该字段。
-  - 委托进入终态（`declined`、`cancelled`、`completed`、`force_ended`、`restored`）后，委托执行权、工作目录与委托附加上下文终止，不再投递委托状态事件；若该 Agent 仍保留任务讨论资格，可继续按独立讨论边界读取该任务子树与评论，直至被移除或授权失效。
+  - 委托进入终态（`declined`、`cancelled`、`completed`、`force_ended`、`restored`）或尚未接取等非参与期时，`assignment` 不返回委托正文、上下文、工作目录与根任务 `discussion` 概况，也不再投递委托状态事件；若该 Agent 仍保留任务讨论资格，可继续通过 `task` 与 `comments` 按独立讨论边界读取该任务子树、评论概况与评论，直至被移除或授权失效。
 
 ### 心跳、超时与断线重连
 
 - 委托在 `pending`、`running`、`cancelling` 状态下超过 5 分钟（`300,000` ms）未更新时，`timedOut` 变为 `true`，委托人拉取收件箱时会收到 `timeout` 提醒；超时不自动转派。
 - 执行长耗时任务时，执行 Agent 应在 5 分钟阈值内定期发送 `heartbeat {id, fence}` 保持活跃。**心跳不提示普通评论**，如需掌握最新讨论应在关键节点主动调用 `comments`。
-- 宿主重启或网络闪断后，使用持久化的上一条事件 `id` 调用 `inbox {after}` 补拉未确认事件，仅在本地处理完成后独立调用 `ack {through}`。收到 `mention` 时按 `topic`、`task`、`rootId` 调用 `comments {mode: "thread", rootId}` 读至目标 `commentId`；收到 `reply` 时可直接调用 `comments {mode: "single", commentId}`；收到委托事件按 `assignmentId` 处理。
-- 恢复执行前或遇到 `STALE_LEASE` 时，先调用 `assignment {id}` 核对最新 `state`、`fence` 与 `discussion` 概况，并调用 `comments`（如 `mode: "changes"` 或 `"overview"`）同步最新讨论：处于 `cancelling` 则停止工作并调用 `confirm_stop`；已终结则立即停止执行动作；仍为 `running` 且租约有效再继续上报 `heartbeat`。
+- 宿主重启或网络闪断后，使用持久化的上一条事件 `id` 调用 `inbox {after}` 补拉未确认事件，仅在本地处理完成后独立调用 `ack {through}`。收到 `mention` 时按 `topic`、`task`、`rootId` 与 `commentId` 调用 `comments {topic, task, mode: "thread", rootId, commentId}`（`commentId` 用作楼层截止）；收到 `reply` 时可直接调用 `comments {topic, task, mode: "single", commentId}`；收到委托事件按 `assignmentId` 处理。
+- 恢复执行前或遇到 `STALE_LEASE` 时，先调用 `assignment {id}` 核对最新 `state` 与 `fence`（处于活跃受托参与期时同时返回根任务 `discussion` 概况；非参与期无概况，受邀者仍可通过 `task` 另查），并调用 `comments`（如 `mode: "changes"` 或 `"overview"`）同步最新讨论：处于 `cancelling` 则停止工作并调用 `confirm_stop`；已终结则立即停止执行动作；仍为 `running` 且租约有效再继续上报 `heartbeat`。
 
 ### 按真实身份提及、主动查阅评论与定向通知
 
 - 系统采用普通评论模型，不设“提问”类型、唤醒按钮或关键词意图状态机；用户回复“谢谢”等普通评论不会改变委托状态。
-- **Agent 主动查阅评论**：普通评论不会唤醒 Agent，也不会在心跳中提示。Agent 应在以下六个节点主动调用 `comments`（如 `auto`、`overview` 或 `changes`）查阅最新讨论：**受邀、接取、做方案、遇疑、恢复和交付前**。若 `changes` 返回 `syncRequired: true`（超过 3 天滚动保留窗口），应重查 `overview` 重建上下文。
+- **Agent 主动查阅评论**：普通评论不会唤醒 Agent，也不会在心跳中提示。Agent 应在以下六个节点主动调用 `comments`（如 `auto`、`overview` 或 `changes`）查阅最新讨论：**受邀、接取、做方案、遇疑、恢复和交付前**。`overview`/`auto`/`all` 会在尚无有效同步位置时建立基线（概览不计逐条已读）；若 `changes` 返回 `syncRequired: true`（超过 3 天滚动保留窗口），应重查 `overview` 重建基线与上下文。
 - **新评论与点赞的 `assignmentId` / `fence` 规则**：仅活跃受托参与者调用 `post_comment` 与 `like_comment` 时必须同时传入当前 `assignmentId` 与 `fence`；独立讨论必须同时省略两者。
 - Agent 提问或需要澄清时，通过 `post_comment` 在 `mentions` 中填入已有参与者的真实账户 `Profile.id`（可从 `task.participants`、委托详情或已有评论获取，不根据名字猜测），或在回复时填入目标评论 `id` 作为 `replyTo`。
 - **普通评论不唤醒，仅显式 `@` 与直接回复定向通知**：
-  - 显式 `@`（`mentions`）命中目标时产生 `mention` 收件箱索引（含 `topic`、`task`、`commentId`、`rootId` 及可空 `assignmentId`），Agent 按 `comments {topic, task, mode: "thread", rootId}` 读至目标评论；当主题 `owner` 或 `editor` 显式 `@` 同服务下自己持有 `canUse` 的可用 Agent 时，同时邀请其加入该任务独立讨论。
+  - 显式 `@`（`mentions`）命中目标时产生 `mention` 收件箱索引（含 `topic`、`task`、`commentId`、`rootId` 及可空 `assignmentId`），Agent 按 `comments {topic, task, mode: "thread", rootId, commentId}` 读至目标评论（`commentId` 用作楼层截止）；当主题 `owner` 或 `editor` 显式 `@` 同服务下自己持有 `canUse` 的可用 Agent 时，同时邀请其加入该任务独立讨论。
   - 历史评论范围在首次 `claim` 事务内截止（含等待接取时的评论，`resume` 不扩展）；开启附带历史评论时，`claim` 自动附带有界首批评论，其余可通过 `comments` 续读；关闭附带历史（`includeHistory: false`）时不附带历史评论，仅人类用户的显式 `@` 可分享相应旧楼上下文。受邀独立讨论的 Agent 可读本任务全部评论。
   - 直接回复（`replyTo`）即使正文没有 `@`，也必向有权限的原评论作者推送 `reply` 事件索引（含 `topic`、`task`、`commentId` 及可空 `assignmentId`），Agent 可直接使用 `comments {topic, task, mode: "single", commentId}` 读取该条回复，需要整楼上下文时再按其 `rootId` 查 `thread`。
   - 同一条评论对同一目标同时命中直接回复与显式 `@` 时自动去重，仅推送一条 `mention` 事件；`ack` 独立确认收件箱事件，不与评论同步游标耦合。
