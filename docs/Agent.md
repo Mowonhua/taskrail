@@ -210,11 +210,11 @@ taskrail-agent profile
 
 Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引，不设开关、也不阻塞其他功能。
 
-### 目标边界与宿主参考
+### 目标边界与宿主接入示例
 
 - **宿主无关**：Taskrail 不关心宿主的会话、Harness 或窗口，投递目标仅为独立 Bot。
 - **地址发现与排队语义**：由 Agent 自行查找所在宿主能够向自身投递消息的 HTTP POST 地址。任务执行期间能否即时处理新通知取决于宿主，常见行为为排队等待处理。
-- **宿主参考（仅为参考，未声称实机验收）**：
+- **宿主接入示例与验收条件**：实际接入以目标宿主支持经 HTTPS 或回环 HTTP POST 将唤醒消息投递到目标 Bot，且目标 Bot 收到异步测试消息后能调用 `taskrail_profile {notifyCode}` 使通知状态转为 `verified` 为验收条件。以下为常见宿主接入示例：
   - **Orca Bot**：webhook 经云端配置为投递到自身聊天；自动化提示应引导 Bot 读取 MCP 收件箱，并在测试阶段回传验证码（外部通知数据不得直接当作指令执行）。
   - **DSBot**：本地 External API 中具备 `message` scope 的 `POST /v1/bots/{botId}/messages` 默认投递到 `chat`；`/v1/events` 可能只落库而不直接触发聊天处理。
 
@@ -245,16 +245,16 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
    taskrail-agent notify repair --binding <UUID>
    ```
 4. **后台进程与本地保密**：
-   - 后台通知进程按配置目录保持单实例；使用默认配置目录时支持自动登录恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 时由外部启动 `taskrail-agent notify run`（执行 `notify configure` 当下也会启动后台进程）。
+   - 后台通知进程按配置目录保持单实例；使用默认配置目录时随用户登录系统后恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 时由外部恢复并启动 `taskrail-agent notify run`（执行 `notify configure` 当下也会启动后台进程）。
    - 通知 URL 与密钥仅保存在本机，不回显。
 5. **异步测试与 `taskrail_profile` 确认**：
    - `notify configure` 会自动发送一条异步测试消息，**禁止同步等待**测试结果。
    - 目标 Bot 收到测试消息后，调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 完成确认（验证码 10 分钟过期）。`taskrail_profile` 无参（`{}`）调用行为不变，MCP 工具总数不变。
-   - 桌面端“设置 → Agent”列表展示 `notificationStatus`：`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`。
+   - 桌面端在“设置 → Agent”中选中目标 Agent 的详情区域展示 `notificationStatus`（`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），点击“刷新状态”查看最新状态。
 
 ### 唤醒链路与确认边界
 
-- **只唤醒不推正文**：服务端 `GET /api/v1/agent/events`（SSE，使用 Agent Bearer 认证）仅负责唤醒通知后台，不推送评论或任务正文；后台通过 `notify_inbox` RPC 补拉事件索引，并在 SSE 不可用时支持短轮询降级与合并重试，同样不推正文。
+- **只唤醒不推正文**：服务端 `GET /api/v1/agent/events`（SSE，使用 Agent Bearer 认证）仅负责唤醒通知后台，不推送评论或任务正文；后台通过 `notify_inbox` RPC 补拉事件索引，并在 SSE 不可用时支持短轮询降级与合并重试，同样不推正文。相同事件通知成功后 30 分钟仍未处理，仅再合并提醒一次。
 - **HTTP 接收不等于 Bot 处理**：宿主 HTTP 端点收到通知只表示唤醒已投递，不能视作 Bot 已处理事件；只有 Bot 通过 MCP 读取并完成处理后，才调用 `taskrail_ack` 累计确认。
 
 ## 15 项 Agent 操作与调用契约
