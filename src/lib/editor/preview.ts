@@ -702,8 +702,8 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       if (locked) {
         lockedLines.add(lineFrom);
         attributes['data-task-locked'] = '';
+        if (rows.mountComments) attributes['data-row-comments'] = String(open);
       }
-      if (rows.mountComments && (locked || folds.has(item.from))) attributes['data-row-comments'] = String(open);
       ranges.push(Decoration.line({ attributes }).range(lineFrom));
       if (open || locked && rows.mountComments || meta?.commentCount || meta?.state && meta.agent) {
         const widget = new TaskActivityWidget(anchor.id, meta, open, !!rows.mountComments);

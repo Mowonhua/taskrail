@@ -490,15 +490,13 @@ class MarkerGestures {
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('.fm-task-comments, button, a, input, .fm-item-controls')) return;
     const row = target?.closest<HTMLElement>('[data-row-comments]');
-    if (target?.closest('.fm-task-activity') && !row?.hasAttribute('data-task-locked')) return;
+    if (!row && target?.closest('.fm-task-activity')) return;
     const { selection } = this.view.state;
     if (row?.dataset.taskId && event.button === 0 && (selection.main.empty || previous?.eq(selection)) &&
         !this.view.composing && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      if (row.hasAttribute('data-task-locked')) {
-        event.preventDefault();
-        this.view.contentDOM.blur();
-        if (!selection.main.empty) this.view.dispatch({ selection: { anchor: selection.main.head } });
-      }
+      event.preventDefault();
+      this.view.contentDOM.blur();
+      if (!selection.main.empty) this.view.dispatch({ selection: { anchor: selection.main.head } });
       setTaskComments(this.view, row.dataset.taskId);
       return;
     }

@@ -151,10 +151,15 @@ it('折叠箭头与评论独立，刷新活动不丢评论输入，切换主题�
   expect(input.value).toBe('草稿');
   expect(view.dom.querySelector('.fm-task-comments')?.previousElementSibling).toBe(row());
   expect(row().hasAttribute('data-fold-line')).toBe(true);
+  row().click();
+  expect(view.dom.querySelector('textarea')).toBe(input);
   row().querySelector<HTMLButtonElement>('.fm-task-comment-count')!.click();
   expect(onCommentsChange.mock.calls.at(-1)).toEqual([root.id, false]);
   expect(unmount).toHaveBeenCalledTimes(1);
   row().click();
+  expect(mountComments).toHaveBeenCalledTimes(1);
+  contextMenu(row());
+  menuButton('评论')!.click();
   const snapshot = editor.state;
   editor.restoreState(editor.createState(text, 'todo'));
   expect(unmount).toHaveBeenCalledTimes(2);
@@ -196,7 +201,11 @@ it('长正文折叠至文末仍能打开评论，展开原文时评论与子项�
   const { view, taskAnchors: [task] } = create('- [ ] 任务\n  - [ ] ' + '长内容'.repeat(3000));
   bind({ mountComments: host => { host.textContent = '讨论'; return () => {}; } });
   editor.toggleFold(task.from);
-  view.dom.querySelector<HTMLElement>('[data-fold-line]')!.click();
+  const row = view.dom.querySelector<HTMLElement>('[data-fold-line]')!;
+  row.click();
+  expect(view.dom.querySelector('.fm-task-comments')).toBeNull();
+  contextMenu(row);
+  menuButton('评论')!.click();
   expect(view.dom.querySelector('.fm-task-comments')?.textContent).toBe('讨论');
   editor.toggleFold(task.from);
   expect(view.dom.querySelector('.fm-task-comments')?.textContent).toBe('讨论');
