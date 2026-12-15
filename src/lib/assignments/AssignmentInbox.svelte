@@ -1,22 +1,48 @@
+<script module lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
+  import type { AssignmentSession } from './types';
+
+  // 跳转会先关闭面板，重开时仍需共享待确认的已读项和进行中的请求。
+  class InboxReads {
+    pending = new SvelteSet<number>();
+    pendingPages = 1;
+    through = $state(0);
+    busy = $state(false);
+  }
+
+  const sessions = new WeakMap<AssignmentSession, InboxReads>();
+
+  function readsFor(session: AssignmentSession) {
+    let reads = sessions.get(session);
+    if (!reads) {
+      reads = new InboxReads();
+      sessions.set(session, reads);
+    }
+    return reads;
+  }
+</script>
+
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Toast from '../Toast.svelte';
   import ProjectIcon from '../ProjectIcon.svelte';
-  import { untrack } from 'svelte';
   import { errorMessage } from '../errors';
   import MentionText from './MentionText.svelte';
   import Avatar from './Avatar.svelte';
   import { language as t, states, timestamp } from './messages';
-  import { acknowledgedThrough, pendingReads } from './panels';
+  import { acknowledgedThrough } from './panels';
   import type { InboxEntry, PanelProps } from './types';
   import './panels.css';
 
   let { session, version = 0, navigate, label }: PanelProps = $props();
-  let entries = $state.raw<InboxEntry[]>([]);
-  let read = $state.raw(untrack(() => pendingReads.get(session) ?? new Set<number>()));
+  let fetched = $state.raw<InboxEntry[]>([]);
+  const reads = $derived(readsFor(session));
+  const entries = $derived(fetched.filter(item => item.id > reads.through));
+  const unread = $derived(entries.filter(item => !reads.pending.has(item.id)));
   let error = $state('');
   let loaded = $state(false);
-  let busy = $state(false);
-  let pages = $state(1);
+  // 重开时覆盖之前处理过的页，才能在前面的未读项补齐后一起确认。
+  let pages = $state(untrack(() => reads.pendingPages));
   let latestId = $state<number>();
   let more = $state(false);
   let retry = $state(0);
@@ -32,6 +58,7 @@
   $effect(() => {
     version;
     retry;
+    const after = reads.through;
     const { rpc } = session;
     const count = pages;
     let cancelled = false;
@@ -40,7 +67,7 @@
       const limit = 50;
       try {
         for (let i = 0; i < count; i++) {
-          const page = await rpc<InboxEntry[]>('inbox', { after: result.at(-1)?.id ?? 0, limit });
+          const page = await rpc<InboxEntry[]>('inbox', { after: result.at(-1)?.id ?? after, limit });
           if (cancelled) return;
           result.push(...page);
           if (page.length < limit) break;
@@ -50,11 +77,11 @@
         loaded = false;
         more = false;
         latestId = undefined;
-        entries = [];
+        fetched = [];
         error = errorMessage(cause);
         return;
       }
-      entries = result;
+      fetched = result;
       loaded = true;
       error = '';
       const lastId = result.at(-1)?.id;
@@ -77,9 +104,10 @@
   });
 
   async function markAsRead(target: InboxEntry | 'all', jump = false) {
-    if (busy) return;
+    if (reads.busy) return;
     const account = session;
-    busy = true;
+    const state = reads;
+    state.busy = true;
     error = '';
     try {
       if (target !== 'all' && jump) {
@@ -89,33 +117,34 @@
           return;
         }
       }
-      const next = new Set(pendingReads.get(account));
-      if (target !== 'all') next.add(target.id);
-      const through = target === 'all' ? latestId : acknowledgedThrough(entries, next);
+      if (target !== 'all') {
+        state.pending.add(target.id);
+        state.pendingPages = pages;
+      }
+      const through = target === 'all' ? latestId : acknowledgedThrough(entries, state.pending);
       if (through !== undefined) {
         await account.rpc('ack', { through });
-        entries = entries.filter(entry => entry.id > through);
+        state.through = through;
         if (latestId === through) latestId = undefined;
         if (target === 'all') {
           pages = 1;
           more = false;
         }
-        for (const id of next) if (id <= through) next.delete(id);
-        retry++;
+        for (const id of state.pending) if (id <= through) state.pending.delete(id);
       }
-      pendingReads.set(account, next);
-      read = next;
     } catch (cause) {
+      if (target !== 'all') state.pending.delete(target.id);
       error = errorMessage(cause);
     } finally {
-      busy = false;
+      if (!state.pending.size) state.pendingPages = 1;
+      state.busy = false;
     }
   }
 </script>
 
-{#if latestId !== undefined && (more || entries.some(item => !read.has(item.id)))}
+{#if latestId !== undefined && (more || unread.length)}
   <button type="button" class="ack-all" aria-label={markAllRead} title={markAllRead}
-    disabled={busy} onclick={() => markAsRead('all')}>
+    disabled={reads.busy} onclick={() => markAsRead('all')}>
     <ProjectIcon icon="lucide:check-check" />
     <span>{markAllRead}</span>
   </button>
@@ -127,14 +156,14 @@
       <button class="text-button" type="button" onclick={() => { error = ''; retry++; }}>{$t('重试', 'Retry')}</button>
     {/if}
   {/if}
-  {#if loaded && !entries.length}
+  {#if loaded && !unread.length && !more}
     <div class="assignment-empty">{$t('暂无通知', 'No notifications')}</div>
   {/if}
-  {#each entries as item (item.id)}
+  {#each unread as item (item.id)}
     {@const comment = item.comments.find(entry => entry.id === item.commentId)}
     {@const taskLabel = label?.(item.topic, item.task) || item.task}
-    <div class="notification" class:read={read.has(item.id)}>
-      <button type="button" class="assignment-link" disabled={busy} onclick={() => markAsRead(item, true)}>
+    <div class="notification">
+      <button type="button" class="assignment-link" disabled={reads.busy} onclick={() => markAsRead(item, true)}>
         {#if comment}
           <Avatar profile={comment.author} />
         {:else}
@@ -152,15 +181,13 @@
           <span class="assignment-title source" title={taskLabel}>{taskLabel}</span>
         </span>
       </button>
-      {#if !read.has(item.id)}
-        <button type="button" class="ack icon-button" title={markRead} aria-label={markRead}
-          disabled={busy} onclick={() => markAsRead(item)}>
-          <ProjectIcon icon="lucide:check" />
-        </button>
-      {/if}
+      <button type="button" class="ack icon-button" title={markRead} aria-label={markRead}
+        disabled={reads.busy} onclick={() => markAsRead(item)}>
+        <ProjectIcon icon="lucide:check" />
+      </button>
     </div>
   {/each}
-  {#if more}<button class="text-button" type="button" disabled={busy} onclick={() => pages++}>{$t('加载更多', 'Load more')}</button>{/if}
+  {#if more}<button class="text-button" type="button" disabled={reads.busy} onclick={() => pages++}>{$t('加载更多', 'Load more')}</button>{/if}
 </div>
 
 <style>
@@ -219,8 +246,6 @@
   .headline strong + span { flex: none; max-width: 75%; }
   time, .source { color: var(--muted); font-size: 12px; }
   .preview, .source { grid-column: 1 / -1; }
-  .read { color: var(--muted); }
-  .read strong { font-weight: 400; }
   .ack { justify-self: center; border-radius: var(--control-radius, 5px); }
   .ack :global(.project-icon) { color: var(--accent); }
   .ack:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-soft); }

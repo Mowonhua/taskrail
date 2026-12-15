@@ -2724,6 +2724,32 @@ describe('主界面任务讨论与委托', () => {
     expect((await topicStore.read(firstTopic.id)).anchors[0].id).toBe(task);
   });
 
+  it('乱序标为已读与跳转成功的通知立即移除且重开不再显示', async () => {
+    await start(['- [ ] 待办', '- [ ] 目标']);
+    const task = (await topicStore.read(secondTopic.id)).anchors[0].id;
+    const event = { topic: secondTopic.id, task, createdAt: Date.now(), comments: [] };
+    notices = [
+      { ...event, id: 3, kind: 'timeout' },
+      { ...event, id: 7, kind: 'delivery' },
+      { ...event, id: 9, kind: 'mention' },
+    ];
+    const rows = () => [...document.querySelectorAll('.notification .headline')].map(row => row.textContent?.trim());
+    button('通知').click();
+    await vi.waitFor(() => expect(rows()).toEqual(['委托已超时', '已交付，待验收', '提及了你']));
+    document.querySelectorAll<HTMLButtonElement>('.notification .ack')[2].click();
+    await tick();
+    expect(rows()).toEqual(['委托已超时', '已交付，待验收']);
+    document.querySelectorAll<HTMLButtonElement>('.notification .assignment-link')[1].click();
+    await vi.waitFor(() => expect(document.querySelector('.inbox-modal')).toBeNull());
+    expect(crumbName()).toBe(secondTopic.name);
+    button('通知').click();
+    await vi.waitFor(() => expect(rows()).toEqual(['委托已超时']));
+    expect(actions.some(item => item.action === 'ack')).toBe(false);
+    button('标为已读').click();
+    await vi.waitFor(() => expect(document.querySelector('.assignment-empty')?.textContent).toBe('暂无通知'));
+    expect(actions.filter(item => item.action === 'ack')).toEqual([{ action: 'ack', params: { through: 9 } }]);
+  });
+
   it('全部已读跨页确认并保留刷新后到达的通知', async () => {
     await start(['- [ ] 待办']);
     const event = { kind: 'timeout', topic: firstTopic.id, task: 'task', createdAt: Date.now(), comments: [] };

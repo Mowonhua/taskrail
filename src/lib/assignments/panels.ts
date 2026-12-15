@@ -26,9 +26,6 @@ export async function groupedAssignments(session: AssignmentSession) {
   return groups;
 }
 
-// 导航可先关闭面板。保留同一登录会话下已处理但尚不能累计确认的事件。
-export const pendingReads = new WeakMap<AssignmentSession, Set<number>>();
-
 // ack 采用累计游标。只能越过按服务端顺序连续处理的事件，ID 中间可能有其他账户的通知。
 export function acknowledgedThrough(entries: readonly InboxEntry[], read: ReadonlySet<number>) {
   let through: number | undefined;
