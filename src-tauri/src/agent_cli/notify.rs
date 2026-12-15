@@ -36,6 +36,7 @@ pub(super) fn command() -> Command {
         .subcommand(Command::new("test").about("异步发送一次新的通知验证").arg(binding.clone()))
         .subcommand(Command::new("repair").about("恢复后台运行和登录启动并重新验证").arg(binding))
         .subcommand(Command::new("start").hide(true))
+        .subcommand(Command::new("resume").hide(true))
         .subcommand(Command::new("run").about("以前台方式运行本用户的通知服务"))
 }
 
@@ -115,7 +116,16 @@ async fn direct_binding() -> Result<(String, Binding), ToolError> {
 pub(super) async fn run(args: &ArgMatches) -> ToolResult {
     let (action, params) = args.subcommand().expect("通知子命令");
     let root = store::root()?;
-    if action == "start" {
+    if action == "start" || action == "resume" {
+        if action == "resume" {
+            // 被替换的常驻进程在下次检查后释放单例锁。其他安装的服务仍在运行时复用它。
+            for _ in 0..50 {
+                if !startup::running(&root) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
         startup::ensure(&root).await?;
         return Ok(Value::Null);
     }

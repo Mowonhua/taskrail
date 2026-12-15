@@ -49,6 +49,8 @@
         "silent": true
       },
       "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "installer/cli.nsh",
         "languages": [
           "SimpChinese",
           "English"

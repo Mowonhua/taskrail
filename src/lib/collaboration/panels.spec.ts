@@ -2,12 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { resolveResource } from '@tauri-apps/api/path';
 import { clipboard } from '../clipboard';
 import { AgentPanel, ServicePanel, SharePanel, serviceScopeKey, type Profile, type RemoteService } from './index';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
-vi.mock('@tauri-apps/api/path', () => ({ resolveResource: vi.fn() }));
 vi.mock('../clipboard', () => ({ clipboard: { writeText: vi.fn() } }));
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/png;base64,AA==') } }));
 
@@ -584,8 +582,8 @@ describe('Agent 管理', () => {
 
   it('新建后可直接复制一次性指引并附同机 Windows 备用路径', async () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
-    const executable = 'C:\\Program Files\\Taskrail\\taskrail-agent.exe';
-    vi.mocked(resolveResource).mockResolvedValueOnce(executable);
+    const executable = 'C:\\Program Files\\Taskrail\\bin\\taskrail-agent.exe';
+    replies.cli_agent_path = executable;
     const expires = Math.floor(Date.now() / 1000) + 600;
     replies.agents = [];
     replies.provision_agent = () => {
@@ -603,7 +601,7 @@ describe('Agent 管理', () => {
     clickDialog('复制接入指引');
     await displayed('已复制指引，请发送给目标 Bot。');
     expect(requests).toContainEqual({ action: 'issue_agent_pairing', remote, params: { agent: 'a' } });
-    expect(resolveResource).toHaveBeenCalledWith('taskrail-agent.exe');
+    expect(invoke).toHaveBeenCalledWith('cli_agent_path');
     const guide = vi.mocked(clipboard.writeText).mock.lastCall?.[0];
     expect(guide).toContain('taskrail-agent mcp --binding ' + bindingId);
     expect(guide).toContain(executable);
@@ -630,6 +628,12 @@ describe('Agent 管理', () => {
 
   it('预览脱敏，重复制沿用有效码，确认后取消或撤销接入', async () => {
     vi.useFakeTimers();
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+    const dispatch = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'cli_agent_path') throw '无法定位本机 CLI';
+      return dispatch(command, args);
+    });
     const expires = Math.floor(Date.now() / 1000) + 600;
     const onAgentsChange = vi.fn();
     replies.agents = [{ ...grant, hasValidCredential: false }];
@@ -651,6 +655,9 @@ describe('Agent 管理', () => {
     clickDialog('复制接入指引');
     await displayed('等待接入');
     const original = vi.mocked(clipboard.writeText).mock.lastCall?.[0];
+    expect(invoke).toHaveBeenCalledWith('cli_agent_path');
+    expect(original).toContain('taskrail-agent mcp --binding ' + bindingId);
+    expect(original).not.toContain('无法定位本机 CLI');
     expect(target.querySelector('time')?.textContent).toMatch(/^(09:59|10:00)$/);
     expect(target.querySelector('.tr-mcp-source')?.textContent).toContain('["mcp","--binding","' + bindingId + '"]');
     expect(target.querySelector('.tr-mcp-example .tr-mcp-source')?.closest('details')).toBeNull();

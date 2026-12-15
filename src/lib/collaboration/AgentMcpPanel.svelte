@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { resolveResource } from '@tauri-apps/api/path';
+  import { invoke } from '@tauri-apps/api/core';
   import { clipboard } from '../clipboard';
   import { errorMessage } from '../errors';
   import { t } from '../i18n';
   import ProjectIcon from '../ProjectIcon.svelte';
-  import { platformCapabilities } from '../platform';
+  import { isWindowsDesktop, platformCapabilities } from '../platform';
   import Toast from '../Toast.svelte';
   import { topicErrorCode } from '../topics/errors';
   import ActionDialog from './ActionDialog.svelte';
@@ -233,8 +233,8 @@
           dialog = null;
           return;
         }
-        if (platformCapabilities().desktop && /Windows/i.test(navigator.userAgent)) {
-          windowsPath = await resolveResource('taskrail-agent.exe').catch(() => undefined);
+        if (isWindowsDesktop()) {
+          windowsPath = await invoke<string>('cli_agent_path').catch(() => undefined);
           if (!current()) return;
         }
         if (latest.state === 'pending' && pairing?.bindingId === latest.bindingId

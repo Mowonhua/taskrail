@@ -17,11 +17,18 @@
 外部宿主通过 HTTP 或 HTTPS 访问运行中的 Taskrail 主题服务，支持两种服务形态：
 
 - **桌面内嵌服务**：在桌面端启动主题服务后，固定监听本机回环地址 `http://127.0.0.1:<port>`；开启局域网共享后，额外在私网或链路本地 IPv4 地址上监听 HTTPS（优先端口 `8421`，被占用时分配随机端口）并公布自签名证书（base64 编码的 DER，字段名为 `certificate`）。
-- **独立服务（`taskrail-server`）**：通过命令行启动独立仓储服务，默认监听 `127.0.0.1:0`（首次初始化须设置 `TASKRAIL_OWNER_PASSWORD` 与 `--owner`）：
+- **独立服务（`taskrail-server`）**：通过命令行启动独立仓储服务（Windows 正式 NSIS 安装包已随附 `taskrail-server.exe`），默认监听 `127.0.0.1:0`（首次初始化须设置 `TASKRAIL_OWNER_PASSWORD` 与 `--owner`）：
   ```powershell
   taskrail-server --db <DB_PATH> --bind 127.0.0.1:0 --owner <OWNER_NAME>
   ```
   绑定到私网或链路本地 IPv4 地址时自动启用 HTTPS，并在首行标准输出打印包含 `urls` 与 `certificate` 的 JSON。
+
+### 命令行工具安装、PATH 与版本检查
+
+- **Windows 正式 NSIS 安装与 PATH 登记**：Windows 正式 NSIS 安装包随附 `taskrail-agent.exe` 与 `taskrail-server.exe`，在安装目录保留与 `taskrail.exe` 同目录的根原件，并在安装目录 `bin` 子目录同步副本；安装时默认将 `bin` 目录登记到当前用户 `PATH`。升级与卸载仅清理安装器自己登记的路径，不修改系统 `PATH` 和第三方文件。
+- **保留已有 MCP 绝对路径与升级重启**：安装、升级或修复会保留宿主配置中已有的 `taskrail-agent` 绝对路径，安装器与 CLI 均不代改宿主配置。升级后，已运行的外部宿主、已启动的 MCP 子进程或独立 `taskrail-server` 不会自动切换，需自行重启后才使用新版程序或读取更新后的 `PATH`。
+- **桌面端状态检查与修复（设置 → 系统 → 命令行工具）**：打开“设置 → 系统 → 命令行工具”时自动检测桌面端与 `taskrail-agent`、`taskrail-server` 的版本及构建标识，以及当前登记 `PATH` 下 `taskrail-agent` 的实际命中路径与冲突情况；支持直接复制 `taskrail-agent` 绝对路径；异常时可从本地校验原件一键修复 `bin` 副本或补登记当前用户 `PATH`。应用不修改系统 `PATH` 和第三方文件；若系统 `PATH` 中存在优先级更高的同名冲突，需由用户自行处理。
+- **开发版同步与 `--version`**：通过 `npm run tauri dev`（或 `npm run tauri -- dev`）启动开发版桌面 GUI 时，会在仓库 `src-tauri/target/debug` 自动同步 `taskrail-agent` 与 `taskrail-server`，不写入 `PATH`。`taskrail`、`taskrail-agent`、`taskrail-server` 三程序均支持 `--version` 查看版本与构建标识。
 
 ### 创建 Agent、接入指引与会话管理
 
@@ -92,7 +99,7 @@
 - 不将一次性配对凭证、刷新凭证或长期令牌写入 Git 仓库、提交历史、命令行参数、shell 历史或明文共享的 MCP 配置文件。
 - 直接 HTTP MCP 或原有 CLI 模式下，通过宿主的密钥管理或进程环境变量交付令牌，或在本地工作区绑定时通过标准输入管道传给 `connect`。
 - `taskrail-agent` 仅接受 `https://` 或回环 `http://`（`127.0.0.1`、`[::1]`、`localhost`），且地址只能包含协议、主机和端口，禁止携带用户信息、路径、查询串或片段。客户端禁用系统代理和 HTTP 重定向（遇重定向返回 `UNEXPECTED_REDIRECT`），并在响应体中自动将意外出现的当前令牌替换为 `[已隐藏]`。主动通知目标地址同样仅允许 `https://` 或回环 `http://` 且不跟随重定向，通知 URL 与密钥仅存本机、不回显。
-- Windows NSIS 安装包已包含 `taskrail-agent.exe`（与 `taskrail.exe` 同目录），但不承诺自动注入 `PATH`；宿主应按本机实际可执行路径或命令调用（`taskrail-agent register` 会在返回的 `mcpServers.taskrail.command` 中填入当前 CLI 的绝对路径，但 CLI 不会替宿主修改配置文件）。
+- Windows 正式 NSIS 安装包随附 `taskrail-agent.exe` 与 `taskrail-server.exe`（根原件 + `bin` 副本）并默认登记当前用户 `PATH`，升级与卸载仅清理自身登记路径，不改系统 `PATH` 和第三方文件；`taskrail-agent register` 仍在返回的 `mcpServers.taskrail.command` 中填入当前 CLI 的绝对路径，已有 MCP 绝对路径继续保留，安装器、桌面端与 CLI 均不会替宿主修改配置文件（详见上文“命令行工具安装、PATH 与版本检查”）。
 
 ## Skill 安装与使用
 
@@ -136,7 +143,7 @@ taskrail-agent mcp --binding <UUID>
   - **默认返回**：`content` 返回简短摘要，成功时 `structuredContent.data` 返回精简结果，失败时 `structuredContent.error` 返回 `{code, message}` 并置 `isError: true`。
   - **纯文本兼容（`textOnly: true`）**：只读取 `content` 文本的宿主可对任意 MCP 工具传入 `textOnly: true`，仅在 `content` 输出精简 JSON（成功为 `{"data": ...}` 包装，失败为 `{"error": ...}` 包装且仍置 `isError: true`），不返回 `structuredContent`。具体精简字段见下文“MCP 精简响应与纯文本模式”。
 
-宿主配置示意（`command` 填写本机 `taskrail-agent` 的绝对路径；通过 `taskrail-agent register` 注册时会在输出中直接给出当前 CLI 绝对路径，CLI 不替宿主写入配置）：
+宿主配置示意（`command` 填写本机 `taskrail-agent` 的绝对路径，可在桌面端“设置 → 系统 → 命令行工具”直接复制；通过 `taskrail-agent register` 注册时会在输出中直接给出当前 CLI 绝对路径，升级会保留已有 MCP 绝对路径，CLI 不替宿主写入配置）：
 
 ```json
 {
@@ -186,7 +193,7 @@ taskrail-agent mcp --binding <UUID>
 
 #### 调用形状与示例
 
-运行 `taskrail-agent --help` 列出全部子命令，运行 `taskrail-agent <action> --help` 查看单命令参数名、类型与必填标记。需要传参时附加 `--json`，通过 UTF-8 标准输入传入单个具名 JSON 对象（上限 4 MiB，拒绝未知字段）。
+运行 `taskrail-agent --version` 查看版本与构建标识（`taskrail` 与 `taskrail-server` 同样支持 `--version`），运行 `taskrail-agent --help` 列出全部子命令，运行 `taskrail-agent <action> --help` 查看单命令参数名、类型与必填标记。需要传参时附加 `--json`，通过 UTF-8 标准输入传入单个具名 JSON 对象（上限 4 MiB，拒绝未知字段）。
 
 - 成功：stdout 输出原始 RPC JSON 值或 `null`（CLI 与直接 RPC `/api/v1/rpc` 均保持原始完整结构，不执行 MCP 精简），stderr 为空，退出码 `0`。
 - 失败：stderr 输出 `{"code":"...","message":"..."}`，stdout 为空，非零退出码。

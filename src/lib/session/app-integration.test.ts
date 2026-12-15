@@ -13,6 +13,7 @@ import { BrowserFilePort } from '../browser-files';
 import { builtInThemes, paletteKeys, parseTheme, type ThemeDefinition } from '../themes';
 import type { AppConfig, ProjectView } from '../contracts';
 import { setLocalePreference } from '../i18n';
+import { clipboard } from '../clipboard';
 import type { CanvasEngineOptions } from '../canvas/engine-port';
 import { scanCanvasBlocks, serializeCanvasDocument } from '../canvas/model';
 import { createCanvasAssetPort } from '../canvas/assets';
@@ -196,6 +197,92 @@ it('完成子任务经过自动保存、外部检查重载及重启仍保留父�
   expect((await topicStore.read(firstTopic.id)).text).toBe(external);
   expect(button(/^归档/).textContent?.replace(/\s/g, '')).toBe('归档1');
 });
+describe('命令行工具设置', () => {
+  const build = '0.8.8 (ac68818)';
+  const agentPath = 'C:\\Program Files\\Taskrail\\bin\\taskrail-agent.exe';
+
+  async function openSystem(): Promise<void> {
+    button('更多操作').click(); await tick();
+    button('检查更新').click(); await tick();
+    expect(document.querySelector('#settings-update-heading')?.textContent).toBe('应用更新');
+  }
+
+  it('自动检测正式版，展示冲突路径并按需修复', async () => {
+    desktopBoundary.enabled = true;
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+    const olderPath = 'C:\\Other\\taskrail-agent.exe';
+    const status = {
+      development: false, build, agentPath, agentBuild: build, serverBuild: build,
+      installation: 'ok', pathStatus: 'conflict', resolvedPath: olderPath, repairable: true, restartRequired: false,
+    };
+    const repair = vi.fn()
+      .mockRejectedValueOnce('正在使用命令行工具，请关闭后重试。')
+      .mockResolvedValue({ ...status, pathStatus: 'ok', resolvedPath: agentPath, repairable: false, restartRequired: true });
+    desktopBoundary.invoke.mockImplementation(async (command, args) => {
+      if (command === 'cli_status') return status;
+      if (command === 'cli_repair') return repair();
+      return dispatchNativeInvoke(String(command), args as Record<string, unknown> | undefined);
+    });
+    const copy = vi.spyOn(clipboard, 'writeText').mockResolvedValue();
+    const detail = () => document.querySelector('[aria-label="命令行工具"].tr-subpage');
+    await start(['# 清单\n']);
+    expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_status');
+    await openSystem();
+    const entry = await vi.waitFor(() => button(/命令行工具.*路径冲突/));
+    entry.focus(); entry.click(); await tick();
+    await vi.waitFor(() => expect(detail()?.textContent).toContain(olderPath));
+    expect(desktopBoundary.invoke.mock.calls.filter(([command]) => command === 'cli_status')).toEqual([['cli_status'], ['cli_status']]);
+    expect(detail()?.textContent).toContain(build);
+    expect(detail()?.textContent).toContain(agentPath);
+    button('复制绝对路径').click();
+    await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(agentPath));
+    button('修复').click();
+    await vi.waitFor(() => expect(detail()?.querySelector('[role="alert"]')?.textContent).toBe('正在使用命令行工具，请关闭后重试。'));
+    button('修复').click();
+    await vi.waitFor(() => expect(detail()?.textContent).toContain('请重启已打开的终端和 Agent 宿主'));
+    expect(desktopBoundary.invoke).toHaveBeenCalledWith('cli_repair');
+    expect(detail()?.textContent).not.toContain(olderPath);
+    expect(detail()?.textContent).not.toContain('修复');
+    button('返回').click(); await tick();
+    expect(detail()).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement === entry).toBe(true));
+    expect(entry.textContent).toContain('需重启宿主');
+  });
+
+  it('开发版即使缺少二进制也只检测', async () => {
+    desktopBoundary.enabled = true;
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+    const debugPath = 'C:\\Taskrail\\src-tauri\\target\\debug\\taskrail-agent.exe';
+    desktopBoundary.invoke.mockImplementation(async (command, args) => {
+      if (command === 'cli_status') return {
+        development: true, build, agentPath: debugPath, agentBuild: null, serverBuild: build,
+        installation: 'missing', pathStatus: 'development', resolvedPath: null, repairable: false, restartRequired: false,
+      };
+      return dispatchNativeInvoke(String(command), args as Record<string, unknown> | undefined);
+    });
+    await start(['# 清单\n']);
+    await openSystem();
+    button(/命令行工具/).click(); await tick();
+    const detail = document.querySelector('[aria-label="命令行工具"].tr-subpage');
+    await vi.waitFor(() => expect(detail?.textContent).toContain(debugPath));
+    expect(detail?.textContent).toContain('开发版不修改用户 PATH');
+    expect(detail?.textContent).not.toContain('修复');
+    expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_repair');
+  });
+
+  it.each([
+    { platform: 'Windows 浏览器', native: false, userAgent: 'Windows NT 10.0' },
+    { platform: 'Android 应用', native: true, userAgent: 'Android 15' },
+  ])('$platform 隐藏入口且不检测', async ({ native, userAgent }) => {
+    desktopBoundary.enabled = native;
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+    await start(['# 清单\n']);
+    await openSystem();
+    expect(document.querySelector('.settings-content')?.textContent).not.toContain('命令行工具');
+    expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_status');
+  });
+});
+
 describe('应用更新', () => {
   it('Android 启动检查并自动下载，安装交接后恢复编辑且隐藏快捷键入口', async () => {
     desktopBoundary.enabled = true;

@@ -23,7 +23,7 @@ use workspace::{Binding, WorkspaceConnection};
 
 fn command() -> Command {
     let mut command = Command::new("taskrail-agent")
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(env!("TASKRAIL_BUILD"))
         .about("Taskrail Agent 命令行与 STDIO MCP")
         .long_about("使用 taskrail-agent mcp --binding <UUID> 为独立 Bot 配对或恢复身份。CLI 和普通 STDIO 也可使用 --workspace 与 --url 选取本机连接，或由宿主注入 TASKRAIL_AGENT_URL 和 TASKRAIL_AGENT_TOKEN。")
         .arg_required_else_help(true)

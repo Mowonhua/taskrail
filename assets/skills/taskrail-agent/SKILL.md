@@ -12,7 +12,7 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注�
 
 ## 连接与身份校验
 
-切勿将一次性配对凭证、刷新凭证或长期令牌写入 Git 仓库、命令行参数、shell 历史或明文共享配置文件。不假定 `taskrail-agent` 存在固定安装路径或自动 `PATH` 注入，宿主按本机实际可用的可执行路径或命令调用（`register` 会在输出中给出当前 CLI 绝对路径，但不会代写宿主配置）。
+切勿将一次性配对凭证、刷新凭证或长期令牌写入 Git 仓库、命令行参数、shell 历史或明文共享配置文件。Windows 正式 NSIS 安装随附 `taskrail-agent.exe` 与 `taskrail-server.exe`（安装目录根原件 + `bin` 副本），默认将 `bin` 目录登记到当前用户 `PATH`（升级与卸载仅清理安装器自己登记的路径，不改系统 `PATH` 和第三方文件）；开发版（`npm run tauri dev`）启动 GUI 时会在仓库 `src-tauri/target/debug` 同步两工具但不写入 `PATH`。已有 MCP 配置中的绝对路径继续保留（`register` 仍会在输出中给出当前 CLI 绝对路径，也可在桌面端“设置 → 系统 → 命令行工具”复制 Agent 绝对路径，CLI 不会代写宿主配置）。`taskrail`、`taskrail-agent`、`taskrail-server` 三程序均支持 `--version`；若命中异常或版本不一致，可在桌面端“设置 → 系统 → 命令行工具”自动检测、从本地校验原件一键修复副本或补登记当前用户 `PATH`（系统 `PATH` 优先冲突需由用户自行处理）。升级后，已运行的宿主、已启动的 MCP 子进程或独立 `taskrail-server` 需自行重启才会使用新版。
 
 1. **本机受控自主注册（`taskrail-agent register`）**：
    - 前置条件：桌面程序正在运行，且人类用户已在“设置 → 服务”显式切换目标并打开“允许 Agent 自动注册”（按“服务 + 登录账户”独立默认关闭，临时浏览不改变；本机服务需运行，远端登录须有效）。
@@ -84,7 +84,7 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
   - **纯文本兼容（`textOnly: true`）**：只读取 `content` 文本的宿主可对任意 MCP 工具传入 `textOnly: true`，仅在 `content` 输出精简 JSON（`{"data": ...}` 或 `{"error": ...}` 包装，失败仍置 `isError: true`），不返回 `structuredContent`。
   - **未读通知提示**：`taskrail_heartbeat`、`taskrail_assignment`、`taskrail_post_comment`、`taskrail_comments` 成功时，按需在 `structuredContent` 顶层附加 `notifications: {hasUnread: true}` 并给出摘要提示；`textOnly: true` 模式在输出 JSON 顶层带同款字段。
   - **通用精简规则**：省略头像（`avatar`）、值为 `null` 的字段和对象内空数组字段；顶层空列表（`[]`）及 `taskrail_ack` 的 `data: null` 保留。
-- **CLI 与直接 RPC（`/api/v1/rpc`）**：维持原有完整参数与原始返回结构不变（不适用 `textOnly`、`includeEvents`、`includeTasks` 及 MCP 字段精简）。运行 `taskrail-agent --help` 查看全部命令，`taskrail-agent <action> --help` 查看单命令参数。带参命令加 `--json`，从标准输入传入单个 UTF-8 具名 JSON 对象（不超过 4 MiB，拒绝未知字段）。成功在 stdout 输出原始 RPC 数据或 `null` 并返回退出码 `0`；失败以非零退出码在 stderr 输出 `{"code":"...","message":"..."}`。Windows PowerShell 5.1 传入非 ASCII 文本前，先执行 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`。
+- **CLI 与直接 RPC（`/api/v1/rpc`）**：维持原有完整参数与原始返回结构不变（不适用 `textOnly`、`includeEvents`、`includeTasks` 及 MCP 字段精简）。运行 `taskrail-agent --version` 查看版本与构建标识（`taskrail` 与 `taskrail-server` 同样支持 `--version`），运行 `taskrail-agent --help` 查看全部命令，`taskrail-agent <action> --help` 查看单命令参数。带参命令加 `--json`，从标准输入传入单个 UTF-8 具名 JSON 对象（不超过 4 MiB，拒绝未知字段）。成功在 stdout 输出原始 RPC 数据或 `null` 并返回退出码 `0`；失败以非零退出码在 stderr 输出 `{"code":"...","message":"..."}`。Windows PowerShell 5.1 传入非 ASCII 文本前，先执行 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`。
 
 ## 收件箱、重连与执行主循环
 

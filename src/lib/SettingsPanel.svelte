@@ -13,6 +13,7 @@
   import { composeFontStack, DEFAULT_FONT_STACK, GENERIC_FAMILIES, parseFontStack, probeFontInstalled, quoteFontFamily } from './font-stack';
   import FontSelect from './FontSelect.svelte';
   import ThemeSelect from './ThemeSelect.svelte';
+  import CliToolsPanel from './CliToolsPanel.svelte';
   import TopicBackups from './topics/TopicBackups.svelte';
   import type { TopicBackupController } from './topics/backups';
 
@@ -40,6 +41,7 @@
     servicePanel?: Snippet<['account' | 'services']>;
     agentPanel?: Snippet;
     updatePanel?: Snippet;
+    showCliTools?: boolean;
     backups?: TopicBackupController;
     backupBusy?: boolean;
   }
@@ -47,7 +49,7 @@
   let {
     preferences = $bindable(), themes, selectedTheme, material, desktop, configReady,
     importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove,
-    startPage, showServices, showAgents, servicePanel, agentPanel, updatePanel, backups, backupBusy = false,
+    startPage, showServices, showAgents, servicePanel, agentPanel, updatePanel, showCliTools = false, backups, backupBusy = false,
   }: Props = $props();
 
   const modes = $derived([
@@ -295,12 +297,19 @@
       {:else if page.id === 'agents'}
         {@render agentPanel?.()}
       {:else if page.id === 'updates'}
-        <section class="settings-section" aria-labelledby="settings-update-heading" inert={backupBusy}>
-          <h3 id="settings-update-heading">{$t('应用更新')}</h3>
-          {@render updatePanel?.()}
-        </section>
-        {#if backups}
-          <TopicBackups controller={backups} {configReady} busy={backupBusy} />
+        {#snippet systemSettings()}
+          <section class="settings-section" aria-labelledby="settings-update-heading" inert={backupBusy}>
+            <h3 id="settings-update-heading">{$t('应用更新')}</h3>
+            {@render updatePanel?.()}
+          </section>
+          {#if backups}
+            <TopicBackups controller={backups} {configReady} busy={backupBusy} />
+          {/if}
+        {/snippet}
+        {#if showCliTools}
+          <CliToolsPanel home={systemSettings} disabled={backupBusy} />
+        {:else}
+          {@render systemSettings()}
         {/if}
       {/if}
     </div>

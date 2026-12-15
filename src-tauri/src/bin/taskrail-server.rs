@@ -11,7 +11,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("-h" | "--help") => {
-                println!("taskrail-server --db PATH [--bind IP:PORT] [--owner NAME]\n首次启动需设置 TASKRAIL_OWNER_PASSWORD 和所有者姓名。\n环境变量支持 TASKRAIL_DB、TASKRAIL_BIND、TASKRAIL_OWNER。默认监听 127.0.0.1:0。");
+                println!("taskrail-server --db PATH [--bind IP:PORT] [--owner NAME]\ntaskrail-server --version\n首次启动需设置 TASKRAIL_OWNER_PASSWORD 和所有者姓名。\n环境变量支持 TASKRAIL_DB、TASKRAIL_BIND、TASKRAIL_OWNER。默认监听 127.0.0.1:0。");
+                return Ok(());
+            }
+            Some("-V" | "--version") => {
+                println!("taskrail-server {}", env!("TASKRAIL_BUILD"));
                 return Ok(());
             }
             Some("--db") => db = Some(args.next().ok_or("缺少数据库路径")?),

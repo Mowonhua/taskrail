@@ -7,6 +7,8 @@ pub mod agent_mcp;
 #[cfg(not(target_os = "android"))]
 mod agent_tools;
 mod canvas_assets;
+#[cfg(windows)]
+pub mod cli_tools;
 #[cfg(not(target_os = "android"))]
 mod desktop_update;
 #[cfg(windows)]
@@ -395,6 +397,9 @@ pub fn run() {
         .manage(FileState::default())
         .manage(topics::client::vault::PendingSessions::default())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)] cli_tools::cli_status,
+            #[cfg(windows)] cli_tools::cli_repair,
+            #[cfg(windows)] cli_tools::cli_agent_path,
             topics::client::topic_rpc,
             topics::client::vault::read_topic_connections,
             topics::client::vault::write_topic_connections,

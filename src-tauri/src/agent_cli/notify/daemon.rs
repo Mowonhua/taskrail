@@ -76,8 +76,32 @@ pub(super) async fn run(root: PathBuf) -> Result<(), ToolError> {
         Err(_) => return Err(store::storage()),
     }
     let mut workers: HashMap<String, JoinHandle<()>> = HashMap::new();
+    #[cfg(windows)]
+    let installed = std::env::current_exe().ok().and_then(|exe| {
+        if std::env::var_os("TASKRAIL_AGENT_CONFIG_DIR").is_some() {
+            return None;
+        }
+        let dir = exe.parent()?;
+        let root = if dir.ends_with("bin") {
+            dir.parent()?
+        } else {
+            dir
+        };
+        if !root.join("taskrail-tools.json").is_file() {
+            return None;
+        }
+        let version = fs::metadata(&exe).ok()?.modified().ok()?;
+        Some((exe, version))
+    });
     let mut idle = 0;
     loop {
+        #[cfg(windows)]
+        if let Some((exe, version)) = &installed {
+            // 升级由安装端接续已登记的通知服务，卸载则只释放单例锁。
+            if fs::metadata(exe).and_then(|m| m.modified()).ok().as_ref() != Some(version) {
+                return Ok(());
+            }
+        }
         workers.retain(|_, worker| !worker.is_finished());
         let mut configured = false;
         for entry in fs::read_dir(&root).map_err(|_| store::storage())?.flatten() {

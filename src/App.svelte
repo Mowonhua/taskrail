@@ -25,7 +25,7 @@
   import { fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { isolateHistory } from '@codemirror/commands';
-  import { platformCapabilities } from './lib/platform';
+  import { isWindowsDesktop, platformCapabilities } from './lib/platform';
   import appIcon from '../src-tauri/icons/icon.png';
   import WindowControls from './lib/WindowControls.svelte';
   import UpdatePanel from './lib/UpdatePanel.svelte';
@@ -3268,7 +3268,7 @@
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
-          backups={backupController} {backupBusy}>
+          showCliTools={!mobile && isWindowsDesktop(desktop)} backups={backupController} {backupBusy}>
           {#snippet servicePanel(page: 'account' | 'services')}
             <ServicePanel {page} {desktop} {connections} {localProfile}
               bind:activeConnectionId={() => page === 'account' ? accountConnection?.id ?? LOCAL_CONNECTION_ID : currentServiceId,
