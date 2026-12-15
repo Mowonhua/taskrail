@@ -117,14 +117,48 @@ pub(crate) async fn finish(response: Value, command: &str, directory: &Path) -> 
     let mcp = json!({"command":command,"args":["mcp","--binding",ticket.binding_id]});
     let config =
         serde_json::to_string_pretty(&json!({"mcpServers":{"taskrail":mcp}})).expect("JSON 配置");
-    let guide = format!(
-        "已注册 Taskrail Agent「{}」。请在当前 Bot 的独立 MCP 配置中添加以下 STDIO 服务，勿写入全局配置。\n\n{config}\n\n已完成配对。启动后调用 taskrail_profile，核对 kind 为 agent 且 id 为 {}。身份不符时请停止。\n\n\
-         请为当前 Bot 配置主动通知。查找宿主能向本 Bot 发消息的 HTTP POST 入口，使用上方可执行文件运行 taskrail-agent notify configure --binding {}，通过标准输入传入 JSON {{\"url\":\"接收地址\",\"headers\":{{\"Authorization\":\"Bearer 凭据\"}},\"body\":{{\"text\":\"{{{{message}}}}\"}}}}，headers 和 body 可省略。不要回显地址和令牌。\
-         需要授权或宿主不支持时，在上述命令后分别加 --state authorization 或 --state unsupported，无需输入 JSON，照常使用 MCP。\
-         后台服务会自动启动并发送测试通知，无需等待。仅在当前 Bot 收到测试通知后调用 taskrail_profile，传入 notifyCode 回传验证码。收到普通通知后用 taskrail_inbox 顺序处理，处理后再累计确认。",
-        profile.name, profile.id, ticket.binding_id
-    );
+    let guide = registration_guide(&profile.name, &profile.id, &ticket.binding_id, &config);
     Ok(
         json!({"agentId":profile.id,"name":profile.name,"bindingId":ticket.binding_id,"mcp":mcp,"guide":guide}),
     )
+}
+
+#[derive(Deserialize)]
+struct GuideStep {
+    only: Option<String>,
+    text: String,
+    example: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GuideTemplate {
+    #[serde(rename = "notifyCommand")]
+    notify_command: std::collections::HashMap<String, String>,
+    steps: Vec<GuideStep>,
+}
+
+fn registration_guide(name: &str, agent: &str, binding: &str, config: &str) -> String {
+    let template: GuideTemplate = serde_json::from_str(include_str!(
+        "../../../src/lib/collaboration/agent-guide.json"
+    ))
+    .expect("MCP 接入指引格式无效");
+    let command = template.notify_command["stdio"].replace("{bindingId}", binding);
+    template
+        .steps
+        .into_iter()
+        .filter(|step| matches!(step.only.as_deref(), None | Some("stdio" | "registered")))
+        .map(|step| {
+            let mut text = step
+                .text
+                .replace("{agentId}", agent)
+                .replace("{command}", &command)
+                .replace("{name}", name);
+            if let Some(example) = step.example {
+                text.push('\n');
+                text.push_str(&example.replace("{config}", config));
+            }
+            text
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }

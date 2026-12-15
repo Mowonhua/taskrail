@@ -1,0 +1,61 @@
+{
+  "notifyCommand": {
+    "stdio": "taskrail-agent notify configure --binding {bindingId}",
+    "http": "taskrail-agent notify configure --http"
+  },
+  "steps": [
+    {
+      "text": "请仅为当前 Bot 接入 Taskrail Agent「{name}」。"
+    },
+    {
+      "only": "stdio",
+      "text": "在运行 Bot 的机器上注册该 Bot 专属的 STDIO MCP 服务。请确认 taskrail-agent 已安装且可执行。宿主可能需要批准启动或调用工具。"
+    },
+    {
+      "only": "manual",
+      "text": "启动命令",
+      "example": "taskrail-agent mcp --binding {bindingId}"
+    },
+    {
+      "only": "windows",
+      "text": "如果 Bot 与 Taskrail 在同一台 Windows 机器上且找不到命令，可将宿主配置的 command 改用这个绝对路径：{path}"
+    },
+    {
+      "only": "manual",
+      "text": "请在一次性配对码过期前，向这个 STDIO MCP 调用 taskrail_pair 并传入以下参数。配对码仅用于这次调用，请勿写入启动配置。",
+      "example": "{pairing}"
+    },
+    {
+      "only": "registered",
+      "text": "已完成配对。请使用以下启动配置，勿写入全局配置。下文的 taskrail-agent 命令也请使用这里的可执行文件。",
+      "example": "{config}"
+    },
+    {
+      "only": "http",
+      "text": "使用 Streamable HTTP 连接 {endpoint}。请让宿主从当前 Bot 的私有密钥读取登录凭证并设置 Authorization: Bearer <AGENT_TOKEN>。如缺少凭证，请提示我在宿主中单独填写。"
+    },
+    {
+      "text": "调用 taskrail_profile 校验身份。返回的 kind 应为 agent，id 应与 agentId {agentId} 一致。身份不符时请停止。"
+    },
+    {
+      "only": "http",
+      "text": "请在 Bot 所在机器上使用 taskrail-agent，将服务根地址和当前 Bot 的私有凭证分别注入 TASKRAIL_AGENT_URL、TASKRAIL_AGENT_TOKEN。使用自签名证书时同时提供 TASKRAIL_AGENT_CERTIFICATE。"
+    },
+    {
+      "text": "身份校验通过后，请由当前 Bot 为自己配置 Taskrail 主动通知。先探测宿主是否支持通过 Webhook 或其他 HTTP POST 入口向当前 Bot 定向投递消息。若支持，获取投递地址以及所需的请求头和消息格式。"
+    },
+    {
+      "text": "将以下格式的 JSON 通过标准输入传给 {command}。按宿主要求替换示例值，保留 {{message}} 作为通知正文的占位符。headers 和 body 可省略。请勿向用户回显投递地址或令牌。",
+      "example": "{\"url\":\"...\",\"headers\":{\"Authorization\":\"Bearer ...\"},\"body\":{\"text\":\"{{message}}\"}}"
+    },
+    {
+      "text": "配置后会自动启动常驻服务并异步发送测试通知。请继续处理其他工作，不要同步等待。只有收到测试通知的目标 Bot 才应通过已配置的 MCP 调用 taskrail_profile，传入 {\"notifyCode\":\"<通知中的验证码>\"}。"
+    },
+    {
+      "text": "收到普通通知后，通过 taskrail_inbox 读取收件箱，按顺序处理并通过 taskrail_ack 确认。"
+    },
+    {
+      "text": "需要用户授权时，执行 {command} --state authorization，并告知用户需要哪项授权。宿主不支持时，执行 {command} --state unsupported。这两种情况均可继续使用其他 Taskrail 功能。"
+    }
+  ]
+}

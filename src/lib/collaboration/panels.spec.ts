@@ -613,6 +613,8 @@ describe('Agent 管理', () => {
     expect(guide).toContain('"certificate": "' + remote.certificate + '"');
     expect(guide).toContain('agentId a');
     const notifyCommand = 'taskrail-agent notify configure --binding ' + bindingId;
+    expect(guide).toContain('Webhook');
+    expect(guide).not.toContain('已完成配对');
     expect(guide).toContain(notifyCommand);
     expect(guide).toContain('{"url":"...","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}');
     expect(guide).toContain('请勿向用户回显投递地址或令牌');

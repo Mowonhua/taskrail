@@ -297,6 +297,18 @@ async fn local_registration_exchanges_a_private_ticket_over_the_user_pipe() {
     .unwrap();
     let guide = output["guide"].as_str().unwrap();
     assert!(guide.contains("taskrail_profile") && guide.contains("小岚"));
+    let binding = output["bindingId"].as_str().unwrap();
+    let configure = format!("taskrail-agent notify configure --binding {binding}");
+    assert!(
+        guide.contains("主动通知") && guide.contains("Webhook") && guide.contains("{{message}}")
+    );
+    assert!(guide.contains(&format!("{configure} --state authorization")));
+    assert!(guide.contains(&format!("{configure} --state unsupported")));
+    assert!(guide.contains("notifyCode") && guide.contains("taskrail_ack"));
+    assert!(!guide.contains("--http"));
+    let config =
+        serde_json::to_string_pretty(&json!({"mcpServers":{"taskrail":output["mcp"]}})).unwrap();
+    assert!(guide.contains(&config));
     assert!(!guide.contains("taskrail_pair") && !guide.contains(ticket["code"].as_str().unwrap()));
     assert!(dir
         .path()
