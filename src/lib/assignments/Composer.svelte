@@ -12,6 +12,7 @@
     draft: Draft;
     change: (draft: Draft) => void;
     people: Profile[];
+    invitees: ReadonlySet<string>;
     busy: boolean;
     placeholder: string;
     submit: () => void;
@@ -20,7 +21,7 @@
   }
 
   const id = $props.id();
-  let { draft, change, people, busy, placeholder, submit, cancel, editing = false }: Props = $props();
+  let { draft, change, people, invitees, busy, placeholder, submit, cancel, editing = false }: Props = $props();
   let form: HTMLFormElement;
   let input: HTMLTextAreaElement;
   let popup: HTMLDivElement;
@@ -35,7 +36,7 @@
     return people.filter(person => person.name.toLocaleLowerCase().includes(keyword));
   });
   const open = $derived(!busy && !composing && options.length > 0);
-  const label = $derived($t('提及成员', 'Mention someone'));
+  const label = $derived($t('提及', 'Mention someone'));
 
   function close() {
     query = null;
@@ -182,6 +183,7 @@
         {#if people.some(other => other.id !== person.id && other.name === person.name)}
           <small>{person.id}</small>
         {/if}
+        {#if invitees.has(person.id)}<small class="invite">{$t('邀请', 'Invite')}</small>{/if}
       </button>
     {/each}
   </div>
@@ -260,4 +262,5 @@
   .theme-select-popup.dropdown { max-width: min(260px, 100vw - 16px); }
   .theme-select-popup .theme-select-option { justify-content: flex-start; gap: 8px; }
   .theme-select-option small { overflow-wrap: anywhere; font-weight: 400; }
+  .theme-select-option .invite { margin-inline-start: auto; }
 </style>

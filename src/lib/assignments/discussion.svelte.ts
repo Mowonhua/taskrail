@@ -6,7 +6,7 @@ import {
 } from './assignment';
 import { preferenceKey, readPreferences, type AssignmentPreferences } from './preferences';
 import type {
-  AgentGrant, Assignment, DelegationRequest, DiscussionOptions, Profile, Role, TaskActivity,
+  AgentGrant, Assignment, DelegationRequest, DiscussionAgents, DiscussionOptions, Profile, Role, TaskActivity,
 } from './types';
 import Avatar from './Avatar.svelte';
 import InlineDiscussion from './InlineDiscussion.svelte';
@@ -102,17 +102,30 @@ export class Discussion {
       rpc<{ profile: Profile; role: Role }[]>('members', { topic }),
       rpc<Assignment[]>('assignments', { topic }),
     ]);
-    const [members, assignments] = await pending.catch(error => {
-      if (this.extra === pending) this.extra = undefined;
-      throw error;
-    });
-    const people = members.map(member => member.profile);
-    if (group && (group.state === 'running' || group.state === 'delivered')) {
-      people.push(group.agent);
-      if (group.state === 'delivered' && group.reviewer) people.push(group.reviewer);
+    const [[members, assignments], agents] = await Promise.all([
+      pending.catch(error => {
+        if (this.extra === pending) this.extra = undefined;
+        throw error;
+      }),
+      rpc<DiscussionAgents>('discussion_agents', { topic, task }),
+    ]);
+    const participants = new Map(agents.participants.map(agent => [agent.id, agent]));
+    const people = new Map(members.map(member => [member.profile.id, member.profile]));
+    for (const agent of participants.values()) people.set(agent.id, agent);
+    const invitees = new Set<string>();
+    if (canDelegate(profile, this.role)) {
+      for (const agent of agents.candidates) {
+        if (participants.has(agent.id)) continue;
+        people.set(agent.id, agent);
+        invitees.add(agent.id);
+      }
     }
+    people.delete(profile.id);
     return {
-      people: people.filter(person => person.id !== profile.id),
+      people: [...people.values()],
+      participants: [...participants.values()],
+      invitees,
+      active: new Set(agents.active),
       history: assignments.filter(item => item.task === task || item.id === group?.id),
     };
   }

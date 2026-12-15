@@ -9,6 +9,12 @@ export interface Profile {
 
 export type Role = 'viewer' | 'commenter' | 'editor' | 'owner';
 
+export interface DiscussionAgents {
+  participants: Profile[];
+  candidates: Profile[];
+  active: string[];
+}
+
 export interface AgentGrant {
   profile: Profile;
   rights: { canUse: boolean; canManage: boolean };

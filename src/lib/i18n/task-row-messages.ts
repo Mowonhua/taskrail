@@ -14,7 +14,7 @@ export const taskRowMessages = {
   '撤回委托': 'Withdraw delegation',
   '强制结束': 'Force end',
   '恢复为普通待办': 'Restore as a regular task',
-  '附带历史评论': 'Include past comments',
+  '接取时附带历史评论': 'Include past comments on pickup',
   '附加上一段': 'Attach previous paragraph',
   '附加所选内容': 'Attach selected text',
   '附加当前章节': 'Attach this section',

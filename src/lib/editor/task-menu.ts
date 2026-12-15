@@ -153,7 +153,7 @@ export function fillDelegationMenu(panel: HTMLElement, view: EditorView, task: T
     panel.append(button);
   }
   panel.append(document.createElement('hr'));
-  const history = taskMenuButton(translate('附带历史评论'), () => {
+  const history = taskMenuButton(translate('接取时附带历史评论'), () => {
     includeHistory = !includeHistory;
     history.setAttribute('aria-checked', String(includeHistory));
   });

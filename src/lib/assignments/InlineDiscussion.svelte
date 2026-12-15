@@ -8,6 +8,7 @@
   import Avatar from './Avatar.svelte';
   import Composer from './Composer.svelte';
   import Timeline from './Timeline.svelte';
+  import { canDelegate } from './assignment';
   import { taskDrafts } from './drafts.svelte';
   import type { Discussion } from './discussion.svelte';
   import { recipients, type Draft } from './mentions';
@@ -19,10 +20,14 @@
   const { topic, rpc, profile } = options;
   const drafts = untrack(() => taskDrafts(options, task));
   const writable = $derived(discussion.role !== 'viewer' && profile.kind === 'user');
-  let people = $state.raw<Profile[]>([]);
+  const canManageAgents = $derived(canDelegate(profile, discussion.role));
+  let context = $state.raw<Awaited<ReturnType<Discussion['context']>> | null>(null);
+  const people = $derived(context?.people ?? []);
+  const invitees = $derived(context?.invitees ?? new Set<string>());
   let history = $state.raw<Assignment[]>([]);
   let comments = $state.raw<TaskComment[]>([]);
   let loaded = $state(false);
+  let refreshing = $state(false);
   let loadError = $state('');
   let actionError = $state('');
   let highlighted = $state('');
@@ -74,16 +79,17 @@
 
   async function refresh() {
     const current = ++request;
+    refreshing = true;
     try {
-      const [entries, context] = await Promise.all([
+      const [entries, nextContext] = await Promise.all([
         rpc<TaskComment[]>('comments', { topic, task }), discussion.context(task),
       ]);
       if (disposed || current !== request) return;
-      people = context.people;
-      if (history.length !== context.history.length || history.some((item, index) => {
-        const next = context.history[index];
+      context = nextContext;
+      if (history.length !== nextContext.history.length || history.some((item, index) => {
+        const next = nextContext.history[index];
         return item.id !== next.id || item.updatedAt !== next.updatedAt || item.timedOut !== next.timedOut;
-      })) history = context.history;
+      })) history = nextContext.history;
       const countChanged = !loaded || comments.length !== entries.length;
       comments = entries;
       loaded = true;
@@ -98,11 +104,13 @@
       if (disposed || current !== request) return;
       if (['UNAUTHORIZED', 'TOPIC_FORBIDDEN', 'TOPIC_NOT_FOUND', 'TASK_NOT_FOUND'].includes(topicErrorCode(error) ?? '')) {
         comments = [];
-        people = [];
+        context = null;
         history = [];
         loaded = false;
       }
       loadError = errorMessage(error);
+    } finally {
+      if (!disposed && current === request) refreshing = false;
     }
   }
 
@@ -150,6 +158,11 @@
     }
   }
 
+  function removeAgent(agent: Profile) {
+    if (!canManageAgents || refreshing || context?.active.has(agent.id)) return;
+    return mutate(async () => { await rpc<null>('remove_discussion_agent', { topic, task, agent: agent.id }); });
+  }
+
   function send(draft: Draft, target: typeof drafts.target = null) {
     return mutate(async () => {
       const mentions = recipients(draft, people);
@@ -177,7 +190,7 @@
   {@const target = drafts.target}
   {#if target && writable}
     <Composer bind:this={composer} draft={target.draft} change={draft => { target.draft = draft; }}
-      {people} busy={drafts.busy} editing={target.action === 'edit'}
+      {people} {invitees} busy={drafts.busy} editing={target.action === 'edit'}
       placeholder={target.action === 'edit' ? $t('编辑评论', 'Edit comment') : $t('回复 @', 'Reply to @') + target.author}
       submit={() => send(target.draft, target)}
       cancel={() => { drafts.target = null; actionError = ''; }} />
@@ -244,10 +257,25 @@
         <Toast message={loadError} />
         <button type="button" onclick={refresh}>{$t('重试', 'Retry')}</button>
       {/if}
+      {#if context?.participants.length}
+        <ul class="participants" aria-label={$t('参与讨论的 Agent', 'Discussion agents')}>
+          {#each context.participants as agent (agent.id)}
+            <li>
+              <Avatar profile={agent} small />
+              <span title={agent.id}>{agent.name}</span>
+              {#if canManageAgents && !context.active.has(agent.id)}
+                <button type="button" disabled={drafts.busy || refreshing}
+                  aria-label={$t(`移除 ${agent.name}`, `Remove ${agent.name}`)} title={$t('移除', 'Remove')}
+                  onclick={() => removeAgent(agent)}><ProjectIcon icon="lucide:x" /></button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#if loaded && writable}
         <div class="detail-comment-composer-row">
           <Avatar {profile} />
-          <Composer draft={drafts.root} change={value => { drafts.root = value; }} {people} busy={drafts.busy}
+          <Composer draft={drafts.root} change={value => { drafts.root = value; }} {people} {invitees} busy={drafts.busy}
             placeholder={$t('发表评论…', 'Add a comment…')} submit={() => send(drafts.root)} />
         </div>
         {#if drafts.target && !byId.has(drafts.target.id)}
@@ -309,6 +337,11 @@
   .heading { font-size: 13px; }
   .heading strong span { margin-inline-start: 8px; color: var(--muted); font-weight: 400; }
   .heading button { display: grid; place-items: center; width: 30px; height: 30px; }
+  .participants, .participants li { display: flex; align-items: center; gap: 6px; }
+  .participants { flex-wrap: wrap; gap: 4px 12px; list-style: none; margin: 0 0 10px; padding: 0; font-size: 13px; }
+  .participants li { max-width: 100%; }
+  .participants button { display: grid; place-items: center; flex-shrink: 0; }
+  .participants button :global(svg) { width: 14px; height: 14px; }
   .reaction { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
   .reaction :global(.project-icon) { color: inherit; }
   .reaction :global(svg) { width: 15px; height: 15px; }

@@ -158,6 +158,7 @@ async function dispatchNativeInvoke(command: string, args?: Record<string, unkno
     if (action === 'role') return 'owner';
     if (action === 'profile') return { id: 'local', name: '本机用户', kind: 'user', avatar: null };
     if (action === 'agents' || action === 'members') return [];
+    if (action === 'discussion_agents') return { participants: [], candidates: [], active: [] };
   }
   if (command === 'list_topics') return topicStore.list();
   if (command === 'read_topic') return topicStore.read(String(args?.id));
@@ -2604,11 +2605,14 @@ describe('完整搜索结果、恢复草稿、冲突和退出保存', () => {
 describe('主界面任务讨论与委托', () => {
   const profile = { id: 'local', name: '本机用户', kind: 'user', avatar: null };
   const agent = { id: 'agent', name: '小墨', kind: 'agent', avatar: null };
+  const guest = { id: 'guest', name: '小栗', kind: 'agent', avatar: null };
   const actions: { action: string; params: Record<string, unknown> }[] = [];
   const comments: Record<string, unknown>[] = [];
   let assignment: Record<string, unknown> | null;
   let notices: (Record<string, unknown> & { id: number })[];
   let available: boolean;
+  let role: 'owner' | 'editor' | 'commenter';
+  const invited = new Map<string, Set<string>>();
 
   beforeEach(() => {
     desktopBoundary.enabled = true;
@@ -2617,6 +2621,8 @@ describe('主界面任务讨论与委托', () => {
     assignment = null;
     notices = [];
     available = true;
+    role = 'owner';
+    invited.clear();
     desktopBoundary.invoke.mockImplementation(async (command, payload) => {
       const args = payload as Record<string, unknown>;
       if (command !== 'topic_rpc') return dispatchNativeInvoke(String(command), args);
@@ -2628,10 +2634,21 @@ describe('主界面任务讨论与委托', () => {
         return doc.anchors.map(anchor => ({ task: anchor.id, commentCount: comments.length,
           assignment: assignment?.task === anchor.id ? assignment : null }));
       }
+      if (action === 'role') return role;
       if (action === 'agents') return available ? [{ profile: agent, rights: { canUse: true, canManage: false } }] : [];
-      if (action === 'members') return [{ profile, role: 'owner' }];
+      if (action === 'members') return [{ profile, role }, ...(assignment ? [{ profile: agent, role: 'viewer' }] : [])];
       if (action === 'assignments') return assignment ? [assignment] : [];
       if (action === 'comments') return [...comments];
+      if (action === 'discussion_agents') {
+        const active = assignment?.task === params.task && assignment?.state === 'delivered' ? [agent.id] : [];
+        const participants = [agent, guest].filter(person =>
+          active.includes(person.id) || invited.get(String(params.task))?.has(person.id));
+        return { participants, active, candidates: available && !assignment ? [agent, guest].filter(person => !participants.includes(person)) : [] };
+      }
+      if (action === 'remove_discussion_agent') {
+        invited.get(String(params.task))?.delete(String(params.agent));
+        return null;
+      }
       if (action === 'like_comment') {
         const index = comments.findIndex(item => item.id === params.id);
         comments[index] = { ...comments[index], liked: params.liked, likes: params.liked ? 1 : 0 };
@@ -2639,11 +2656,14 @@ describe('主界面任务讨论与委托', () => {
       }
       if (action === 'edit_comment') {
         const index = comments.findIndex(item => item.id === params.id);
-        comments[index] = { ...comments[index], ...params };
+        const previous = comments[index];
+        rememberInvites(previous.task, (params.mentions as string[]).filter(id => !(previous.mentions as string[]).includes(id)));
+        comments[index] = { ...previous, ...params };
         return comments[index];
       }
       if (action === 'post_comment') {
         const comment = { ...params, id: 'reply', rootId: 'reply', author: profile, likes: 0, createdAt: Date.now(), updatedAt: Date.now() };
+        rememberInvites(params.task, params.mentions as string[]);
         comments.push(comment);
         return comment;
       }
@@ -2669,6 +2689,23 @@ describe('主界面任务讨论与委托', () => {
       return dispatchNativeInvoke(String(command), args);
     });
   });
+
+  function rememberInvites(task: unknown, mentions: string[]) {
+    if (role === 'commenter' || assignment) return;
+    const ids = invited.get(String(task)) ?? new Set<string>();
+    for (const id of mentions) ids.add(id);
+    invited.set(String(task), ids);
+  }
+
+  async function openTaskDiscussion() {
+    await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
+    document.querySelector('.fm-task-checkbox')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await tick();
+    button('评论').click();
+    const selector = '.fm-task-comments textarea';
+    await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
+    return document.querySelector<HTMLTextAreaElement>(selector)!;
+  }
 
   it('待办委托子菜单在 Agent 名称旁显示头像', async () => {
     await start(['- [ ] 处理内容']);
@@ -2696,7 +2733,11 @@ describe('主界面任务讨论与委托', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await tick();
     const menu = input.form!.querySelector('[role=listbox]')!;
+    expect(menu.querySelectorAll('[role=option]')).toHaveLength(1);
     expect(menu.querySelector('[role=option] [aria-hidden=true]')?.textContent).toBe('小');
+    const participants = document.querySelector('[aria-label="参与讨论的 Agent"]')!;
+    expect(participants.querySelectorAll('li')).toHaveLength(1);
+    expect(participants.querySelector('button')).toBeNull();
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await tick();
     bounds.mockRestore();
@@ -2716,6 +2757,85 @@ describe('主界面任务讨论与委托', () => {
     edit.form!.requestSubmit();
     await vi.waitFor(() => expect(actions.find(item => item.action === 'edit_comment')?.params)
       .toEqual({ id: 'reply', body: '@小墨 @小墨 补充', mentions: [agent.id], mentionSpans: [mention] }));
+  });
+
+  it('未委托时可在评论与编辑中邀请 Agent，移除后刷新参与者和候选名单', async () => {
+    await start(['- [ ] 讨论任务']);
+    const topic = firstTopic.id;
+    const task = (await topicStore.read(topic)).anchors[0].id;
+    const input = await openTaskDiscussion();
+    const state = () => [...document.querySelectorAll('[aria-label="参与讨论的 Agent"] li span[title]')]
+      .map(item => item.textContent);
+    const enter = (element: HTMLTextAreaElement, value: string) => {
+      element.value = value;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 40));
+    try {
+      expect(state()).toEqual([]);
+      enter(input, '@小墨');
+      await tick();
+      const candidate = input.form!.querySelector<HTMLButtonElement>('[role=option]')!;
+      expect(candidate.textContent).toContain('邀请');
+      candidate.click();
+      await tick();
+      expect(state()).toEqual([]);
+      input.form!.requestSubmit();
+      await vi.waitFor(() => expect(state()).toEqual([agent.name]));
+      expect(comments[0].mentions).toEqual([agent.id]);
+
+      button('编辑').click();
+      await tick();
+      const edit = document.querySelector<HTMLTextAreaElement>('.detail-comment-item textarea')!;
+      enter(edit, edit.value + '@小栗');
+      await tick();
+      const next = edit.form!.querySelector<HTMLButtonElement>('[role=option]')!;
+      expect(next.textContent).toContain('邀请');
+      next.click();
+      await tick();
+      edit.form!.requestSubmit();
+      await vi.waitFor(() => expect(state()).toEqual([agent.name, guest.name]));
+      expect(comments[0].mentions).toEqual([agent.id, guest.id]);
+
+      enter(input, '保留草稿');
+      button('移除 小墨').click();
+      await vi.waitFor(() => expect(state()).toEqual([guest.name]));
+      expect(input.value).toBe('保留草稿');
+      expect(actions.filter(item => item.action === 'remove_discussion_agent'))
+        .toEqual([{ action: 'remove_discussion_agent', params: { topic, task, agent: agent.id } }]);
+      expect(actions.filter(item => item.action === 'discussion_agents').every(item => item.params.topic === topic && item.params.task === task)).toBe(true);
+      enter(input, '@小墨');
+      await tick();
+      expect(input.form!.querySelector('[role=option]')?.textContent).toContain('邀请');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('评论者可提及已参与的 Agent，不能邀请或移除', async () => {
+    role = 'commenter';
+    await start(['- [ ] 讨论任务']);
+    const task = (await topicStore.read(firstTopic.id)).anchors[0].id;
+    invited.set(task, new Set([agent.id]));
+    const input = await openTaskDiscussion();
+    const participants = document.querySelector('[aria-label="参与讨论的 Agent"]')!;
+    expect(participants.textContent).toContain(agent.name);
+    expect(participants.querySelector('button')).toBeNull();
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 40));
+    try {
+      button('提及').click();
+      await tick();
+      const options = input.form!.querySelectorAll<HTMLButtonElement>('[role=option]');
+      expect(options).toHaveLength(1);
+      expect(options[0].textContent).toContain(agent.name);
+      expect(options[0].textContent).not.toContain('邀请');
+      options[0].click();
+      await tick();
+      input.form!.requestSubmit();
+      await vi.waitFor(() => expect(comments[0]?.mentions).toEqual([agent.id]));
+    } finally {
+      bounds.mockRestore();
+    }
   });
 
   it('无 Agent 时仍能在原任务行评论，普通回复不会触发任何委托状态变化', async () => {

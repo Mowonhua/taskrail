@@ -306,8 +306,8 @@ it('键盘进入委托子菜单选择授权 Agent，主动附加上下文并取�
   expect(document.activeElement).toBe(menuButton('委托给'));
   document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }));
   expect(document.activeElement).toBe(menuButton('甲'));
-  expect(menuButton('附带历史评论')?.getAttribute('aria-checked')).toBe('true');
-  menuButton('附带历史评论')!.click();
+  expect(menuButton('接取时附带历史评论')?.getAttribute('aria-checked')).toBe('true');
+  menuButton('接取时附带历史评论')!.click();
   menuButton('附加上一段')!.click();
   menuButton('附加当前章节')!.click();
   expect(menuButton('附加上一段')?.getAttribute('aria-checked')).toBe('false');
