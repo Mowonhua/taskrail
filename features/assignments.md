@@ -81,6 +81,7 @@
 | S-04 | 正常 | 收件箱默认按事件 ID 升序分页返回经授权的提及、直接回复、交付、验收回退、拒绝、取消、完成与超时通知，已删除评论不再下发。指定 `newestFirst` 时按事件 ID 降序返回，以相同的权限和可见性规则查找最新通知；各主体按 `ack(through)` 累计确认已处理事件，乱序处理时不越过未读项并兼容服务端 ID 间隔 | src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message, src/lib/assignments/panels.test.ts::收件箱累计确认不越过未读项\，允许服务端 ID 有间隔 |
 | S-05 | 正常 | 作者编辑评论时按真实身份对比提及变化，仅为新增且仍获授权的对象投递一次提及，不重复投递直接回复。编辑旧楼时按当前委托投递，楼层范围截止被编辑评论 | src-tauri/src/topics/tests/assignments.rs::edited_mentions_notify_added_accounts_once_and_keep_the_claim_boundary |
 | S-06 | 正常 | 受邀 Agent 可读取完整待办子树正文和该待办所有评论，独立回复、点赞及提及参与者，不授予任务执行权。移除或邀请授权失效后重新校验访问和通知 | src-tauri/src/topics/tests/assignments.rs::standalone_discussion_grants_only_the_named_task, src-tauri/tests/agent_entrypoints.rs::invited_agent_reads_discussion_and_recovers_expired_sync |
+| S-07 | 正常 | 通知索引保留真实主题和待办，受托组内提及及回复按当前委托根待办路由，独立讨论按所在待办路由。Agent 通过 `inbox({eventId})` 读取单条可见事件，处理后用 `ack({eventId})` 单独确认，不影响其他会话。单条读取与分页互斥，单条确认与累计确认互斥 | src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message, src-tauri/tests/agent_entrypoints.rs::command_adapter_routes_task_events_and_retries_without_cross_ack |
 
 ## F-ASN-003 待办行委托交互与原位评论时间轴
 
