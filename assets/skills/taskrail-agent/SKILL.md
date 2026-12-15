@@ -1,6 +1,6 @@
 ---
 name: taskrail-agent
-description: 通过桌面受控本机自主注册（taskrail-agent register）、已配对 STDIO 自主注销（taskrail-agent unregister）、STDIO MCP（独立 bindingId 与 taskrail_pair）、Streamable HTTP MCP（taskrail_*）或 CLI（taskrail-agent）接入外部 Agent 宿主，完成配对并复用 15 项业务工具处理收件箱、委托接取/拒绝、心跳重连、评论提及与点赞、交付、恢复修改、确认停止与指定验收。
+description: 通过桌面受控本机自主注册（taskrail-agent register）、已配对 STDIO 自主注销（taskrail-agent unregister）、主动通知配置（taskrail-agent notify）、STDIO MCP（独立 bindingId 与 taskrail_pair）、Streamable HTTP MCP（taskrail_*）或 CLI（taskrail-agent）接入外部 Agent 宿主，完成配对并复用 15 项业务工具处理收件箱、委托接取/拒绝、心跳重连、评论提及与点赞、交付、恢复修改、确认停止与指定验收。
 compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注册、STDIO MCP 或 CLI），或已连接的 Taskrail Streamable HTTP MCP 服务。
 ---
 
@@ -22,12 +22,12 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注�
      # 或输出结构化 JSON：
      taskrail-agent register --name "小岚" --json
      ```
-   - 默认返回可执行 MCP 接入指引，包含 `mcpServers.taskrail.command`（当前 CLI 绝对路径）、`args`（`["mcp", "--binding", "<UUID>"]`）以及调用 `taskrail_profile` 核验身份的步骤；`--json` 返回 `agentId`、`name`、`bindingId`、`mcp`（`command`、`args`）与 `guide`。
+   - 默认返回可执行 MCP 接入指引，包含 `mcpServers.taskrail.command`（当前 CLI 绝对路径）、`args`（`["mcp", "--binding", "<UUID>"]`）、调用 `taskrail_profile` 核验身份以及主动通知配置步骤（主动通知默认纳入指引，不设开关、不阻塞其他功能）；`--json` 返回 `agentId`、`name`、`bindingId`、`mcp`（`command`、`args`）与 `guide`。
    - **CLI 不替宿主写配置**：宿主按返回的 `command` 与 `args` 配置并启动 STDIO MCP 后，直接调用 `taskrail_profile` 核验身份即可（配对已在 `register` 时自动完成并落存，无需再调用 `taskrail_pair`）。
    - 边界与恢复：远端失败不回退到本机；重名不接管已有 Agent；已注册身份不随桌面端切换服务/账户改变；关闭开关不撤销已注册身份或绑定，也不影响已有绑定注销；若注册或配对过程失败，请在桌面端对应服务的 Agent 页面恢复。
 2. **手动 STDIO MCP 独立绑定配对（`taskrail-agent mcp --binding <UUID>`，保留）**：
    - 宿主为目标 Bot 单独注册并启动子进程：`taskrail-agent mcp --binding <UUID>`。**只传 `--binding <UUID>`**，不得混入工作区参数（`--workspace` / `TASKRAIL_AGENT_WORKSPACE`）或旧认证配置（`--url`、`--certificate`、`TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN`、`TASKRAIL_AGENT_CERTIFICATE`）。
-   - 若通过手动接入指引创建，首次配对完成前 15 项业务工具不可用。调用本地 `taskrail_pair`，仅传入 `{url, code, certificate?}`（`url` 为服务根地址；连接局域网自签名 HTTPS 服务时附带 base64 编码的 DER `certificate`）。全程用户只需复制一次接入指引，宿主注册或首次调用时可能需要用户批准。
+   - 若通过手动接入指引创建，指引同样默认纳入主动通知配置步骤（不设开关、不阻塞其他功能）。首次配对完成前 15 项业务工具不可用。调用本地 `taskrail_pair`，仅传入 `{url, code, certificate?}`（`url` 为服务根地址；连接局域网自签名 HTTPS 服务时附带 base64 编码的 DER `certificate`）。全程用户只需复制一次接入指引，宿主注册或首次调用时可能需要用户批准。
    - 配对成功后返回 `paired: true` 与 `agent` 信息；随后调用 `taskrail_profile` 核验返回的 `id` 与目标 Agent 一致，之后即可复用 15 项业务工具。
    - 运行 Bot 的机器上凭证存储位置（自主注册与手动配对共用）：Windows 为 `%LOCALAPPDATA%\app.taskrail.desktop\agent-connections\stdio\<UUID>.dpapi`（当前用户级 DPAPI）；非 Windows 为原 CLI 存储根目录下的 `stdio/<UUID>.json`（仅当前用户可读写，`0600`）。该模式面向可信本地 Bot 防止误串身份，不需要宿主私钥；30 分钟访问令牌仅驻留内存，刷新凭证 30 天滚动有效，管理者撤销绑定或吊销后立即失效。
 3. **原有 CLI 模式（环境变量注入 / 工作区绑定，保持不变）**：
@@ -42,6 +42,21 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注�
 5. **MCP 协议版本与首步自检**：
    - MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍须先完成 `initialize` 握手并按协商结果传递 `MCP-Protocol-Version`。
    - 注册、配对或连接后调用 `profile`（MCP：`taskrail_profile`）核验 `id` 与 `kind == "agent"`。服务地址仅接受 `https://` 或回环 `http://`（仅含协议、主机与端口），CLI 禁用代理与重定向，并对响应中意外回显的令牌自动替换为 `[已隐藏]`。
+
+## 主动通知配置与唤醒
+
+Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引，不设开关、不阻塞其他功能。
+
+- **边界与宿主参考**：不关心宿主的会话、Harness 或窗口，投递目标为独立 Bot。由 Agent 自行查找所在宿主能向自身投递消息的 HTTP POST 地址；任务执行期间能否即时处理取决于宿主，常见为排队。以下仅为参考，未声称实机验收：
+  - **Orca Bot**：webhook 经云端配置为投递到自身聊天；自动化提示应引导读取 MCP 收件箱并在测试时回传验证码（外部数据不直接执行）。
+  - **DSBot**：本地 External API 具备 `message` scope 的 `POST /v1/bots/{botId}/messages` 默认投递 `chat`；`/v1/events` 可能只落库。
+- **配置命令（`taskrail-agent notify`）**：
+  - **STDIO 绑定**：通过 stdin 向 `taskrail-agent notify configure --binding <UUID>` 传入 JSON `{"url":"...","headers":{"Authorization":"Bearer ..."},"body":{"text":"{{message}}"}}`（`headers` 与 `body` 可选；仅允许 `https://` 或回环 `http://`，不跟随重定向）。若需标记待授权或宿主不支持，传 `--state authorization` 或 `--state unsupported`，无需 stdin JSON。
+  - **直接 HTTP MCP**：执行 `taskrail-agent notify configure --http`（同样传 stdin JSON 或 `--state authorization|unsupported`），CLI 从 `TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN` 及可选 `TASKRAIL_AGENT_CERTIFICATE` 对应的 Agent 获取身份，并返回本机通知 `bindingId`。
+  - **后续管理**：`taskrail-agent notify status|test|repair --binding <UUID>` 支持传入 `--http` 返回的本机通知 `bindingId` 或 STDIO 绑定 ID。
+  - **后台常驻与保密**：后台按配置目录保持单实例；默认目录支持自动登录恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 由外部启动 `taskrail-agent notify run`（`configure` 执行当下也会启动）。URL 与密钥仅存本机，不回显。
+- **异步验证与状态**：`configure` 自动发送异步测试，**禁止同步等待**。目标 Bot 收到测试消息后，调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 确认（10 分钟过期；`taskrail_profile` 无参 `{}` 不变，MCP 工具数量不变）。桌面端 Agent 列表展示 `notificationStatus`：`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`。
+- **唤醒与确认语义**：服务端 `GET /api/v1/agent/events`（SSE，Bearer Agent 认证）仅唤醒，后台通过 `notify_inbox` RPC 补拉事件索引，支持短轮询降级与合并重试，不推正文；HTTP 接收不等于 Bot 处理，只有 Bot 处理完事件后才调用 `taskrail_ack` 累计确认。
 
 ## 注销已配对 STDIO 身份与防误触边界
 
@@ -67,6 +82,7 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注�
   - 复用 15 项 `taskrail_<action>` 业务工具（手动 STDIO `--binding` 模式配对前额外提供本地工具 `taskrail_pair`），参数为严格具名 JSON 对象（`additionalProperties: false`）。
   - **默认响应**：`content` 返回简短摘要，成功结果位于 `structuredContent.data`（精简结构），业务或参数失败位于 `structuredContent.error`（`{code, message}`）并置 `isError: true`。
   - **纯文本兼容（`textOnly: true`）**：只读取 `content` 文本的宿主可对任意 MCP 工具传入 `textOnly: true`，仅在 `content` 输出精简 JSON（`{"data": ...}` 或 `{"error": ...}` 包装，失败仍置 `isError: true`），不返回 `structuredContent`。
+  - **未读通知提示**：`taskrail_heartbeat`、`taskrail_assignment`、`taskrail_post_comment`、`taskrail_comments` 成功时，按需在 `structuredContent` 顶层附加 `notifications: {hasUnread: true}` 并给出摘要提示；`textOnly: true` 模式在输出 JSON 顶层带同款字段。
   - **通用精简规则**：省略头像（`avatar`）、值为 `null` 的字段和对象内空数组字段；顶层空列表（`[]`）及 `taskrail_ack` 的 `data: null` 保留。
 - **CLI 与直接 RPC（`/api/v1/rpc`）**：维持原有完整参数与原始返回结构不变（不适用 `textOnly`、`includeEvents`、`includeTasks` 及 MCP 字段精简）。运行 `taskrail-agent --help` 查看全部命令，`taskrail-agent <action> --help` 查看单命令参数。带参命令加 `--json`，从标准输入传入单个 UTF-8 具名 JSON 对象（不超过 4 MiB，拒绝未知字段）。成功在 stdout 输出原始 RPC 数据或 `null` 并返回退出码 `0`；失败以非零退出码在 stderr 输出 `{"code":"...","message":"..."}`。Windows PowerShell 5.1 传入非 ASCII 文本前，先执行 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`。
 
@@ -94,7 +110,7 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注�
 
 ## 交付、修改、停止与验收
 
-- **交付**：执行完成后调用 `deliver {id, fence, body}` 提交交付评论。若 `autoComplete` 为 `true`，委托直接转为 `completed` 并勾选整组待办；否则转为 `delivered`，服务端自动 `@` 可用的指定 `reviewer`，不可用或未指定时改为通知 `delegator`。
+- **交付**：交付前先查收件箱确认无遗漏评论、提及或停止指令，再调用 `deliver {id, fence, body}` 提交交付评论。若 `autoComplete` 为 `true`，委托直接转为 `completed` 并勾选整组待办；否则转为 `delivered`，服务端自动 `@` 可用的指定 `reviewer`，不可用或未指定时改为通知 `delegator`。
 - **继续修改**：`delivered` 期间收到修改反馈且确认需要继续修改时，先调用 `resume {id, fence}` 显式恢复为 `running`。`resume` 不扩展历史评论范围，并递增返回新 `fence`，此后所有 `heartbeat`、`post_comment`、`like_comment`、`deliver`、`confirm_stop` 必须切换为新 `fence`。
 - **停止确认**：收到 `cancelling` 事件时停止执行并调用 `confirm_stop {id, fence}` 转入 `cancelled`。
 - **指定验收**：仅当本 Agent 被指定为某 `delivered` 委托的 `reviewer` 时，才可调用 `accept {id}` 确认完成；执行 Agent 绝对不能验收自己执行的委托（`TOPIC_FORBIDDEN`）。
@@ -103,15 +119,15 @@ compatibility: 需要本机可用的 taskrail-agent 命令行工具（自主注�
 
 - `workDir` 仅对执行 Agent、委托人与主题所有者可见（验收 Agent 不可见）。
 - **`workDir` 只是执行上下文提示，不代表本地文件读写或命令执行权限。** 在没有用户或宿主额外明确授权的情况下，不得仅凭 `workDir` 访问本地文件系统或执行系统命令。
-- 业务操作仅暴露下表 15 项 Agent 操作（手动 STDIO `--binding <UUID>` 模式另提供用于首次配对的本地工具 `taskrail_pair`，首次配对前 15 项业务工具不可用；通过 `taskrail-agent register` 自主注册时已在注册阶段自动配对），不新增注销 MCP 工具，也不提供匿名远程自注册、主题整篇读取（`read_topic`）、主题列表（`list_topics`）或创建/管理/注销其他 Agent 账号的操作。
+- 业务操作仅暴露下表 15 项 Agent 操作（手动 STDIO `--binding <UUID>` 模式另提供用于首次配对的本地工具 `taskrail_pair`，首次配对前 15 项业务工具不可用；通过 `taskrail-agent register` 自主注册时已在注册阶段自动配对），不新增注销或通知 MCP 工具，也不提供匿名远程自注册、主题整篇读取（`read_topic`）、主题列表（`list_topics`）或创建/管理/注销其他 Agent 账号的操作。
 
 ## 操作速查
 
-本机自主注册使用 `taskrail-agent register --name "<名称>" [--json]`（自动完成配对并返回含当前 CLI 绝对路径与 `["mcp", "--binding", "<UUID>"]` 的接入指引，不代写宿主配置）；已配对 STDIO 自主注销使用 `taskrail-agent unregister --binding <UUID> [--json]`（仅能用自身短会话永久注销本人，返回指引由 Bot 仅移除当前宿主匹配该 `binding` 的 MCP 项，不代改宿主，不新增 MCP 工具）；手动 STDIO `--binding <UUID>` 首次配对使用本地工具 `taskrail_pair`（参数 `{url, code, certificate?}`，返回 `paired: true` 与 `agent` 信息）。完成接入并核验 `taskrail_profile.id` 后，STDIO MCP、CLI 及 HTTP `/mcp` 共同复用以下 15 项业务操作（任意 MCP 工具均可附加可选 `textOnly?: boolean`；CLI/RPC 保持原样）：
+本机自主注册使用 `taskrail-agent register --name "<名称>" [--json]`（自动完成配对并返回含当前 CLI 绝对路径、`["mcp", "--binding", "<UUID>"]` 与主动通知配置步骤的接入指引，不代写宿主配置）；主动通知配置与管理使用 `taskrail-agent notify configure --binding <UUID>` / `configure --http` / `status|test|repair --binding <UUID>` / `run`；已配对 STDIO 自主注销使用 `taskrail-agent unregister --binding <UUID> [--json]`（仅能用自身短会话永久注销本人，返回指引由 Bot 仅移除当前宿主匹配该 `binding` 的 MCP 项，不代改宿主，不新增 MCP 工具）；手动 STDIO `--binding <UUID>` 首次配对使用本地工具 `taskrail_pair`（参数 `{url, code, certificate?}`，返回 `paired: true` 与 `agent` 信息）。完成接入并核验 `taskrail_profile.id` 后，STDIO MCP、CLI 及 HTTP `/mcp` 共同复用以下 15 项业务操作（MCP 工具数量不变；任意 MCP 工具均可附加可选 `textOnly?: boolean`；CLI/RPC 保持原样）：
 
 | CLI 命令 / RPC `action` | MCP 工具名 | 参数 | 返回（CLI/RPC 原样，MCP 精简） |
 | --- | --- | --- | --- |
-| `profile` | `taskrail_profile` | `{}` | CLI/RPC：`Profile`；MCP：`{id, kind, name}`（省略 `avatar`） |
+| `profile` | `taskrail_profile` | `{}`（MCP 另可选 `notifyCode?`） | `taskrail_profile` 无参 `{}` 不变；`notifyCode` 为主动通知异步测试一次性 UUID（10 分钟过期）。CLI/RPC：`Profile`；MCP：`{id, kind, name}`（省略 `avatar`） |
 | `assignments` | `taskrail_assignments` | `{topic?, after?}` | CLI/RPC：`Assignment[]`；MCP：`{id, state, delegatorName, createdAt, updatedAt, timedOut?}` 列表（仅超时返回 `timedOut: true`，空列表保留 `[]`） |
 | `assignment` | `taskrail_assignment` | `{id}`（MCP 可选 `includeEvents?, includeTasks?`） | CLI/RPC：完整 `Detail`；MCP：精简详情（默认隐藏 `tasks`/`events`，最近事件有 `reason` 时保留在顶层，外层按有值返回） |
 | `inbox` | `taskrail_inbox` | `{after?, limit?}` | CLI/RPC：完整未确认事件列表；MCP：`{id, kind, assignmentId, createdAt, commentId?}` 列表（空列表保留 `[]`） |

@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [产品与技术方案](方案.md) · [Agent 接入功能规格](../features/agent.md)
 
-本文说明如何为外部 Persistent Agent 或 Bot 宿主配置并接入 Taskrail 的 STDIO MCP（支持桌面受控本机自主注册与手动配对两种方式）、Streamable HTTP MCP、CLI 与 Skill，以及委托生命周期中的权限范围、心跳重连、评论推送与旧请求隔离规则。
+本文说明如何为外部 Persistent Agent 或 Bot 宿主配置并接入 Taskrail 的 STDIO MCP（支持桌面受控本机自主注册与手动配对两种方式）、Streamable HTTP MCP、CLI、Skill 与主动通知，以及委托生命周期中的权限范围、心跳重连、评论推送与旧请求隔离规则。
 
 ## 身份模型与边界
 
@@ -41,7 +41,7 @@
    - `taskrail-agent` 通过本机当前用户专用 IPC 请求运行中的桌面程序，由桌面端使用所选人类用户会话调用已有的 `provision_agent` 和 `issue_agent_pairing`。
    - CLI 自动完成配对并将绑定凭证落存到本机（沿用 STDIO `--binding <UUID>` 本地加密或私有存储），无需再调用 `taskrail_pair`。
 3. **返回接入指引与配置边界**：
-   - **默认输出**：返回可执行的 MCP 接入指引，包含 `mcpServers.taskrail.command`（当前 `taskrail-agent` CLI 的绝对路径）、`args`（`["mcp", "--binding", "<UUID>"]`）以及接入后调用 `taskrail_profile` 核验身份的说明。
+   - **默认输出**：返回可执行的 MCP 接入指引，包含 `mcpServers.taskrail.command`（当前 `taskrail-agent` CLI 的绝对路径）、`args`（`["mcp", "--binding", "<UUID>"]`）、接入后调用 `taskrail_profile` 核验身份以及主动通知配置步骤（主动通知默认纳入指引，不设开关、不阻塞其他功能）。
    - **`--json` 输出**：返回包含 `agentId`、`name`、`bindingId`、`mcp`（含 `command`、`args`）与 `guide` 的 JSON 对象。
    - **CLI 不替宿主写配置**：由宿主或用户将返回的 `mcpServers.taskrail` 写入宿主配置，启动 STDIO MCP 后调用 `taskrail_profile` 核验身份。
 4. **边界约束与异常恢复**：
@@ -54,7 +54,7 @@
 #### 方式二：手动新建与独立 `bindingId` 自动配对（STDIO MCP，保留）
 
 1. 管理者在桌面端“设置 → Agent”新建 Agent（服务端经 `provision_agent` 仅创建账户，不签发会话）。
-2. 打开接入指引时，预览不含真实密钥；点击**复制接入指引**后才签发独立的 UUID `bindingId` 与 10 分钟有效的一次性配对凭证（`code`）。全程只需复制一次交给目标 Bot 宿主（宿主注册 MCP 或调用工具时可能需要用户批准）。
+2. 打开接入指引时，预览不含真实密钥；点击**复制接入指引**后才签发独立的 UUID `bindingId` 与 10 分钟有效的一次性配对凭证（`code`），指引同样默认包含主动通知配置步骤（不设开关、不阻塞其他功能）。全程只需复制一次交给目标 Bot 宿主（宿主注册 MCP 或调用工具时可能需要用户批准）。
 3. 同一 Agent 同一时刻仅允许通过一种接入方式保持单一有效绑定。未完成配对前可取消，过期后可重新签发，接入后可随时撤销；吊销后刷新凭证与会话立即失效。
 
 #### 方式三：原有会话接口（直接 HTTP MCP 与原有 CLI 不变）
@@ -91,7 +91,7 @@
 
 - 不将一次性配对凭证、刷新凭证或长期令牌写入 Git 仓库、提交历史、命令行参数、shell 历史或明文共享的 MCP 配置文件。
 - 直接 HTTP MCP 或原有 CLI 模式下，通过宿主的密钥管理或进程环境变量交付令牌，或在本地工作区绑定时通过标准输入管道传给 `connect`。
-- `taskrail-agent` 仅接受 `https://` 或回环 `http://`（`127.0.0.1`、`[::1]`、`localhost`），且地址只能包含协议、主机和端口，禁止携带用户信息、路径、查询串或片段。客户端禁用系统代理和 HTTP 重定向（遇重定向返回 `UNEXPECTED_REDIRECT`），并在响应体中自动将意外出现的当前令牌替换为 `[已隐藏]`。
+- `taskrail-agent` 仅接受 `https://` 或回环 `http://`（`127.0.0.1`、`[::1]`、`localhost`），且地址只能包含协议、主机和端口，禁止携带用户信息、路径、查询串或片段。客户端禁用系统代理和 HTTP 重定向（遇重定向返回 `UNEXPECTED_REDIRECT`），并在响应体中自动将意外出现的当前令牌替换为 `[已隐藏]`。主动通知目标地址同样仅允许 `https://` 或回环 `http://` 且不跟随重定向，通知 URL 与密钥仅存本机、不回显。
 - Windows NSIS 安装包已包含 `taskrail-agent.exe`（与 `taskrail.exe` 同目录），但不承诺自动注入 `PATH`；宿主应按本机实际可执行路径或命令调用（`taskrail-agent register` 会在返回的 `mcpServers.taskrail.command` 中填入当前 CLI 的绝对路径，但 CLI 不会替宿主修改配置文件）。
 
 ## Skill 安装与使用
@@ -167,9 +167,9 @@ taskrail-agent mcp --binding <UUID>
 - **双重校验**：HTTP 接入层先校验会话确属 Agent，移除 `Authorization` 头后转交 MCP 处理，最终在阻塞线程中通过统一 `Rpc::parse` 与业务事务再次核验会话与委托权限。
 - **工具名与返回形状**：与 STDIO MCP 的业务工具、参数校验、精简返回及 `textOnly: true` 纯文本模式完全一致（复用 15 项 `taskrail_<action>` 工具，默认 `content` 返回简短摘要、`structuredContent.data` 返回精简结果，失败返回 `structuredContent.error` 并置 `isError: true`）；直接调用 `/api/v1/rpc` 仍保持原有完整 RPC 返回不变。
 
-### 3. 命令行（`taskrail-agent`，含 `register`、`unregister` 与原有 CLI）
+### 3. 命令行（`taskrail-agent`，含 `register`、`unregister`、`notify` 与原有 CLI）
 
-除上文介绍的本机自主注册子命令 `taskrail-agent register --name "<名称>" [--json]`（经本机当前用户专用 IPC 与运行中的桌面端交互，无需服务地址、证书、人类令牌或配对码，CLI 不代写宿主配置）以及已配对 STDIO 自主注销子命令 `taskrail-agent unregister --binding <UUID> [--json]`（使用绑定自身短会话永久删除本人，不能指定目标 Agent 或通过环境变量、工作区、URL 选择，返回指引由 Bot 仅移除当前宿主匹配该 `binding` 的 MCP 项，CLI 不替改宿主）外，原有 `taskrail-agent` CLI 提供两种互斥的连接配置方式，继续保持不变：
+除上文介绍的本机自主注册子命令 `taskrail-agent register --name "<名称>" [--json]`（经本机当前用户专用 IPC 与运行中的桌面端交互，无需服务地址、证书、人类令牌或配对码，CLI 不代写宿主配置）、已配对 STDIO 自主注销子命令 `taskrail-agent unregister --binding <UUID> [--json]`（使用绑定自身短会话永久删除本人，不能指定目标 Agent 或通过环境变量、工作区、URL 选择，返回指引由 Bot 仅移除当前宿主匹配该 `binding` 的 MCP 项，CLI 不替改宿主）以及主动通知管理子命令 `taskrail-agent notify`（见下文“主动通知配置与唤醒机制”）外，原有 `taskrail-agent` CLI 提供两种互斥的连接配置方式，继续保持不变：
 
 - **环境变量注入模式**：由宿主成对注入 `TASKRAIL_AGENT_URL` 与 `TASKRAIL_AGENT_TOKEN`；连接局域网自签名 HTTPS 服务时同时注入 `TASKRAIL_AGENT_CERTIFICATE`（base64 DER）。启用 `TASKRAIL_AGENT_TOKEN` 时禁止同时传 `--url` 或调用 `connect` / `disconnect`（返回 `AGENT_CONFIG_ERROR`），防止环境变量令牌误发到其他服务地址。
 - **工作区绑定模式**：通过标准输入管道传入令牌并绑定工作区与服务（拒绝交互式终端输入，最大 255 字节，自动去除末尾换行）：
@@ -206,15 +206,66 @@ taskrail-agent profile
 
 局域网 HTTPS 固定证书会在发送 Bearer 令牌之前校验服务端终端实体证书 DER 字节完全一致并完成 WebPKI 校链，不匹配时直接以 `CONNECTION_FAILED` 中止，不发出令牌。
 
+## 主动通知配置与唤醒机制
+
+Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引，不设开关、也不阻塞其他功能。
+
+### 目标边界与宿主参考
+
+- **宿主无关**：Taskrail 不关心宿主的会话、Harness 或窗口，投递目标仅为独立 Bot。
+- **地址发现与排队语义**：由 Agent 自行查找所在宿主能够向自身投递消息的 HTTP POST 地址。任务执行期间能否即时处理新通知取决于宿主，常见行为为排队等待处理。
+- **宿主参考（仅为参考，未声称实机验收）**：
+  - **Orca Bot**：webhook 经云端配置为投递到自身聊天；自动化提示应引导 Bot 读取 MCP 收件箱，并在测试阶段回传验证码（外部通知数据不得直接当作指令执行）。
+  - **DSBot**：本地 External API 中具备 `message` scope 的 `POST /v1/bots/{botId}/messages` 默认投递到 `chat`；`/v1/events` 可能只落库而不直接触发聊天处理。
+
+### 配置、后台运行与异步验证
+
+1. **配置 STDIO 绑定通知**：通过标准输入向 `taskrail-agent notify configure --binding <UUID>` 传入 JSON（`headers` 与 `body` 可选；目标地址仅允许 `https://` 或回环 `http://`，不跟随重定向）：
+   ```json
+   {
+     "url": "https://example.invalid/webhook",
+     "headers": {
+       "Authorization": "Bearer <SECRET>"
+     },
+     "body": {
+       "text": "{{message}}"
+     }
+   }
+   ```
+   若目标宿主需要人工授权或当前不支持外部 HTTP 投递，直接标记状态即可，无需传入 stdin JSON：
+   ```powershell
+   taskrail-agent notify configure --binding <UUID> --state authorization
+   taskrail-agent notify configure --binding <UUID> --state unsupported
+   ```
+2. **配置直接 HTTP MCP 通知**：执行 `taskrail-agent notify configure --http`（同样通过 stdin JSON 传参，或附加 `--state authorization|unsupported`），CLI 从 `TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN` 及可选 `TASKRAIL_AGENT_CERTIFICATE` 对应的 Agent 获取身份，并返回本机通知 `bindingId`。
+3. **状态查看、重测与修复**：后续使用以下命令管理通知，其中 `--binding <UUID>` 既可使用 `--http` 返回的本机通知 `bindingId`，也可使用 STDIO 绑定 ID：
+   ```powershell
+   taskrail-agent notify status --binding <UUID>
+   taskrail-agent notify test --binding <UUID>
+   taskrail-agent notify repair --binding <UUID>
+   ```
+4. **后台进程与本地保密**：
+   - 后台通知进程按配置目录保持单实例；使用默认配置目录时支持自动登录恢复，自定义 `TASKRAIL_AGENT_CONFIG_DIR` 时由外部启动 `taskrail-agent notify run`（执行 `notify configure` 当下也会启动后台进程）。
+   - 通知 URL 与密钥仅保存在本机，不回显。
+5. **异步测试与 `taskrail_profile` 确认**：
+   - `notify configure` 会自动发送一条异步测试消息，**禁止同步等待**测试结果。
+   - 目标 Bot 收到测试消息后，调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 完成确认（验证码 10 分钟过期）。`taskrail_profile` 无参（`{}`）调用行为不变，MCP 工具总数不变。
+   - 桌面端“设置 → Agent”列表展示 `notificationStatus`：`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`。
+
+### 唤醒链路与确认边界
+
+- **只唤醒不推正文**：服务端 `GET /api/v1/agent/events`（SSE，使用 Agent Bearer 认证）仅负责唤醒通知后台，不推送评论或任务正文；后台通过 `notify_inbox` RPC 补拉事件索引，并在 SSE 不可用时支持短轮询降级与合并重试，同样不推正文。
+- **HTTP 接收不等于 Bot 处理**：宿主 HTTP 端点收到通知只表示唤醒已投递，不能视作 Bot 已处理事件；只有 Bot 通过 MCP 读取并完成处理后，才调用 `taskrail_ack` 累计确认。
+
 ## 15 项 Agent 操作与调用契约
 
-STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 15 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建、管理或注销 Agent 的能力，也不新增注销 MCP 工具）；手动 STDIO `--binding <UUID>` 模式另提供配对工具 `taskrail_pair`，配对前业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 15 项。
+STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 15 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建、管理或注销 Agent 的能力，也不新增注销或通知 MCP 工具）；手动 STDIO `--binding <UUID>` 模式另提供配对工具 `taskrail_pair`，配对前业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 15 项。
 
 CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结构不变；两种 MCP（STDIO 与 Streamable HTTP）均采用精简返回，允许对任意 MCP 工具传入可选 `textOnly?: boolean`，并仅对 `taskrail_assignment` 额外支持可选 `includeEvents?: boolean` 与 `includeTasks?: boolean`。
 
 | CLI / RPC `action` | MCP 工具名 | 参数（`integer ≥ 0` / `string` / `string[]` / `boolean`） | 返回与权限说明 |
 | --- | --- | --- | --- |
-| `profile` | `taskrail_profile` | `{}` | CLI/RPC 返回 `Profile {id, kind, name, avatar}`；MCP 省略 `avatar`，返回 `{id, kind, name}` |
+| `profile` | `taskrail_profile` | `{}`（MCP 另可选 `notifyCode?`） | `taskrail_profile` 无参 `{}` 不变；收到主动通知异步测试消息时可传 `{notifyCode: "<一次性UUID>"}` 确认（10 分钟过期）。CLI/RPC 返回 `Profile {id, kind, name, avatar}`；MCP 省略 `avatar`，返回 `{id, kind, name}` |
 | `assignments` | `taskrail_assignments` | `{topic?, after?}` | 按 `updatedAt` 倒序返回可见委托（`after` 为毫秒含等号下界）；CLI/RPC 返回完整 `Assignment[]`，MCP 每项仅含 `id, state, delegatorName, createdAt, updatedAt`（仅超时返回 `timedOut: true`） |
 | `assignment` | `taskrail_assignment` | `{id}`（MCP 另可选 `includeEvents?, includeTasks?`） | CLI/RPC 返回完整 `Detail`（非参与期仅返回 `assignment` 与 `events`，`text`/`workDir` 为 `null`）；MCP 返回精简执行详情，默认隐藏 `tasks`/`events`，最近事件有 `reason` 时保留在顶层，外层按有值返回 |
 | `inbox` | `taskrail_inbox` | `{after?, limit?}` | 按事件 `id` 升序返回未确认事件（`after` 为排他下界，`limit` 默认 50、范围 1–200）；CLI/RPC 内嵌评论列表，MCP 每项仅含 `id, kind, assignmentId, createdAt` 及可选 `commentId` |
@@ -237,6 +288,7 @@ CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结�
 - **默认响应与 `textOnly: true`**：
   - 默认情况下，工具在 `content` 返回简短摘要，成功结果位于 `structuredContent.data`（精简结构），错误位于 `structuredContent.error`（`{code, message}`）并置 `isError: true`。
   - 只读取 `content` 文本的宿主可对任意 MCP 工具传入 `textOnly: true`；此时不返回 `structuredContent`，仅在 `content` 输出精简 JSON（成功为 `{"data": ...}` 包装，失败为 `{"error": ...}` 包装且仍置 `isError: true`）。
+  - **未读通知附带提示**：`taskrail_heartbeat`、`taskrail_assignment`、`taskrail_post_comment`、`taskrail_comments` 成功时，若存在未读通知，按需在 `structuredContent` 顶层附加 `notifications: {hasUnread: true}` 并在 `content` 中给出摘要提示；`textOnly: true` 模式下同样在输出 JSON 顶层附带 `notifications: {hasUnread: true}`。
 - **通用省略与保留规则**：
   - 省略头像（`avatar`）、值为 `null` 的字段以及对象内的空数组字段。
   - 顶层空列表（如 `taskrail_assignments`、`taskrail_inbox`、`taskrail_comments` 无数据时返回 `[]`）及 `taskrail_ack` 的 `data: null` 保持原样保留。
@@ -288,7 +340,7 @@ CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结�
 
 ### 交付、验收与旧请求隔离
 
-- **交付与路由**：`deliver {id, fence, body}` 在同一事务内发布交付评论。未开启 `autoComplete` 时，委托转为 `delivered`，若指定 `reviewer` 仍可用则自动 `@` 验收 Agent，否则回退通知委托人（若交付后验收 Agent 才失效，委托人读取收件箱时会自动补发 `delivery` 提醒）。开启 `autoComplete` 时跳过验收直接转为 `completed` 并勾选整组待办。
+- **交付与路由**：交付前应先查收件箱确认没有未处理的最新评论、提及或停止指令。`deliver {id, fence, body}` 在同一事务内发布交付评论。未开启 `autoComplete` 时，委托转为 `delivered`，若指定 `reviewer` 仍可用则自动 `@` 验收 Agent，否则回退通知委托人（若交付后验收 Agent 才失效，委托人读取收件箱时会自动补发 `delivery` 提醒）。开启 `autoComplete` 时跳过验收直接转为 `completed` 并勾选整组待办。
 - **恢复修改**：用户通过评论反馈修改意见后，不会自动回退状态；执行 Agent 确认需要修改时主动调用 `resume {id, fence}` 回到 `running`，后续所有写操作必须改用返回的新 `fence`。
 - **验收与禁止自验**：仅委托人、主题所有者和指定验收 Agent 可验收 `delivered` 委托；执行 Agent 调用 `accept` 一律返回 `TOPIC_FORBIDDEN`。验收通过在同一事务内勾选整组待办并递增主题版本。
 - **旧请求隔离**：执行期的 `heartbeat`、`post_comment`、`like_comment`、`deliver`、`resume`、`confirm_stop` 全部校验当前 `(assignmentId, fence)`。委托被取消、强制结束（`force_ended`，时间轴记录原因“未确认停止”）、恢复为普通待办（`restored`）并重新委托给同一 Agent，或经 `resume` 进入下一执行代后，旧请求携带过期 `assignmentId` 或旧 `fence` 会被拒绝（`STALE_LEASE`），不会写入新委托。
