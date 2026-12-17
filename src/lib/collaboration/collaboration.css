@@ -545,11 +545,48 @@
   display: none;
 }
 
-.tr-collab-checks {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+.tr-grant-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tr-grant-form .theme-select-field,
+.tr-grant-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tr-grant-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  gap: 8px;
+}
+
+.tr-grant-form legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.modal .tr-grant-form .tr-collab-check {
+  min-height: 40px;
+  padding: 0 12px;
+  gap: 8px;
+  font-size: 13px;
+  border: 1px solid var(--field-border, var(--line));
+  border-radius: var(--field-radius, 5px);
+  background: var(--field-background, var(--surface));
+}
+
+.modal .tr-grant-form .tr-collab-check:has(:checked) {
+  border-color: var(--accent);
+}
+
+.tr-grant-form .tr-dialog-actions {
+  margin-top: 4px;
 }
 
 .tr-collab-check {
@@ -620,7 +657,7 @@
 }
 
 .tr-share-context dt,
-.modal .tr-share-panel .theme-select-field label {
+.modal :is(.tr-share-panel, .tr-grant-form) .theme-select-field label {
   font-size: 12px;
   color: var(--muted);
   margin: 0 0 5px;

@@ -13,11 +13,12 @@
   import AvatarEditor from './AvatarEditor.svelte';
   import AgentMcpPanel from './AgentMcpPanel.svelte';
   import { randomAgentAvatar } from '../avatar-presets';
+  import AccountSelect from './AccountSelect.svelte';
   import AccountAvatar from './AccountAvatar.svelte';
   import './collaboration.css';
   import {
     deleteAgent,
-    findUser,
+    listAgentGrantCandidates,
     listAgentGrants,
     listAgents,
     provisionAgent,
@@ -81,7 +82,8 @@
   let readingAvatar = $state(false);
   const working = $derived(saving || readingAvatar || mcpBusy);
 
-  let grantUserName = $state('');
+  let grantCandidates = $state<Profile[] | null>(null);
+  let grantUserId = $state('');
   let grantCanUse = $state(true);
   let grantCanManage = $state(false);
 
@@ -322,24 +324,23 @@
     });
   }
 
-  function applyUserRights(userId: string | null, rights: AgentRights): void {
+  $effect(() => {
+    if (!addingMember || !selectedAgent?.rights.canManage) return;
+    const signal = getAbortSignal();
+    void listAgentGrantCandidates(selectedAgent.profile.id, remote).then(list => {
+      if (!signal.aborted) grantCandidates = list;
+    }).catch(cause => {
+      if (signal.aborted) return;
+      addingMember = false;
+      showError(cause);
+    });
+  });
+
+  function applyUserRights(userId: string, rights: AgentRights): void {
     const current = selectedAgent;
     if (!current?.rights.canManage || grantsLoading) return;
     const target = remote && { ...remote };
     void runTask(async signal => {
-      if (!userId) {
-        const user = await findUser(grantUserName, target);
-        if (signal.aborted) return;
-        if (user?.kind !== 'user') {
-          notify($t('未找到对应用户。'));
-          return;
-        }
-        if (grants.some(item => item.profile.id === user.id)) {
-          notify($t('该成员已在授权列表中。'));
-          return;
-        }
-        userId = user.id;
-      }
       await setAgentRights(current.profile.id, userId, rights, target);
       if (!signal.aborted) await loadAgentList(signal, current.profile.id);
     });
@@ -348,7 +349,8 @@
   function openAddMember(): void {
     notice = null;
     pendingRemoval = null;
-    grantUserName = '';
+    grantCandidates = null;
+    grantUserId = '';
     grantCanUse = true;
     grantCanManage = false;
     addingMember = true;
@@ -356,12 +358,8 @@
 
   function handleAddGrant(event: SubmitEvent): void {
     event.preventDefault();
-    if (!grantUserName.trim()) return;
-    if (!grantCanUse && !grantCanManage) {
-      notify($t('请至少勾选使用权或管理权中的一项。'));
-      return;
-    }
-    applyUserRights(null, { canUse: grantCanUse, canManage: grantCanManage });
+    if (!grantUserId || (!grantCanUse && !grantCanManage)) return;
+    applyUserRights(grantUserId, { canUse: grantCanUse, canManage: grantCanManage });
   }
 
   function toggleRight(grant: AgentGrant, key: keyof AgentRights, input: HTMLInputElement): void {
@@ -494,18 +492,10 @@
   </ActionDialog>
 {:else if addingMember && selectedAgent?.rights.canManage}
   <ActionDialog title={$t('添加成员')} busy={working} close={() => { addingMember = false; notice = null; }}>
-    <form class="tr-collab-details-body" onsubmit={handleAddGrant}>
-      <label class="tr-collab-field">
-        <input
-          type="text"
-          aria-label={$t('分配给同服务用户')}
-          data-first-field
-          bind:value={grantUserName}
-          placeholder={$t('输入用户姓名')}
-          disabled={working}
-        />
-      </label>
-      <div class="tr-collab-checks">
+    <form class="tr-grant-form" onsubmit={handleAddGrant}>
+      <AccountSelect id="grant-account" candidates={grantCandidates} bind:value={grantUserId} disabled={working} />
+      <fieldset>
+        <legend>{$t('权限')}</legend>
         <label class="tr-collab-check">
           <input type="checkbox" bind:checked={grantCanUse} disabled={working} />
           {$t('使用权')}
@@ -514,10 +504,10 @@
           <input type="checkbox" bind:checked={grantCanManage} disabled={working} />
           {$t('管理权')}
         </label>
-      </div>
+      </fieldset>
       <div class="tr-dialog-actions">
         <button type="button" class="tr-collab-btn" disabled={working} onclick={() => { addingMember = false; notice = null; }}>{$t('取消')}</button>
-        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserName.trim()}>
+        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || grantsLoading || !grantUserId || (!grantCanUse && !grantCanManage)}>
           {$t('授予权限')}
         </button>
       </div>

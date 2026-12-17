@@ -483,7 +483,7 @@ describe('Agent 管理', () => {
       replies.agent_binding = httpBinding;
       return { profile: agent, session: { ...session, token: 'rotated' } };
     };
-    replies.find_user = guest;
+    replies.agent_grant_candidates = [guest, { ...guest, id: 'w', name: '小云' }];
     component = mount(AgentPanel, { target, props: { remote } });
     await displayed('当前服务下暂无 Agent');
     replies.agents = [{ ...grant, hasValidCredential: false }];
@@ -570,13 +570,23 @@ describe('Agent 管理', () => {
     expect(permissions.open).toBe(false);
     permissions.querySelector('summary')!.click();
     click('添加成员');
-    fill('input[placeholder="输入用户姓名"]', guest.name);
+    await displayed('选择账户');
+    expect(button('授予权限').disabled).toBe(true);
+    click('选择账户');
+    fill('#grant-account-listbox input', '林');
+    const options = target.querySelectorAll<HTMLButtonElement>('#grant-account-results [role=option]');
+    expect(options).toHaveLength(1);
+    flushSync(() => options[0].click());
+    expect(target.querySelector('#grant-account .tr-collab-avatar')).not.toBeNull();
     const [use, manage] = target.querySelectorAll<HTMLInputElement>('dialog[open] input[type=checkbox]');
-    use.click();
-    manage.click();
+    expect(use.checked).toBe(true);
+    expect(manage.checked).toBe(false);
+    flushSync(() => use.click());
+    expect(button('授予权限').disabled).toBe(true);
+    flushSync(() => manage.click());
     replies.agent_grants = [{ profile: guest, rights: { canManage: true, canUse: false } }];
     click('授予权限');
-    await displayed('小林');
+    await vi.waitFor(() => expect(permissions.textContent).toContain('小林'));
     expect(permissions.open).toBe(true);
     expect(target.querySelector('dialog')).toBeNull();
     expect(requests).toContainEqual({ action: 'set_agent_rights', remote, params: {

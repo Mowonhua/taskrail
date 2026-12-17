@@ -7,6 +7,7 @@
   import { errorMessage } from '../errors';
   import { t } from '../i18n';
   import { isTopicError } from '../topics/errors';
+  import AccountSelect from './AccountSelect.svelte';
   import AccountAvatar from './AccountAvatar.svelte';
   import './collaboration.css';
   import {
@@ -165,8 +166,6 @@
 
   const roles: ShareableRole[] = ['viewer', 'commenter', 'editor'];
   const roleOptions = $derived(roles.map(value => ({ value, label: roleLabel(value) })));
-  const avatars = $derived(new Map(candidates?.map(profile => [profile.id, profile.avatar])));
-  const accounts = $derived((candidates ?? []).map(profile => ({ value: profile.id, label: profile.name })));
 
   function roleLabel(value: Role): string {
     if (value === 'owner') return $t('所有者');
@@ -203,23 +202,7 @@
   {:else}
     {#if canManage}
       <form class="tr-collab-inline-form" onsubmit={event => { event.preventDefault(); void changeMember(null, inviteRole); }}>
-        <ThemeSelect
-          id="share-account"
-          label={$t('邀请账户')}
-          placeholder={candidates === null ? $t('正在加载…') : accounts.length ? $t('选择账户') : $t('暂无可邀请账户')}
-          searchLabel={$t('搜索账户')}
-          emptyLabel={$t('没有匹配的账户')}
-          options={accounts}
-          bind:value={inviteId}
-          disabled={working || !accounts.length}
-        >
-          {#snippet renderOption(option)}
-            <span class="tr-share-account">
-              <AccountAvatar name={option.label} avatar={avatars.get(option.value)} size="sm" />
-              <span>{option.label}</span>
-            </span>
-          {/snippet}
-        </ThemeSelect>
+        <AccountSelect id="share-account" {candidates} bind:value={inviteId} disabled={working} />
         <ThemeSelect id="share-role" label={$t('权限')} options={roleOptions} bind:value={inviteRole} disabled={working} />
         <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || !inviteId}>
           {$t('添加成员')}

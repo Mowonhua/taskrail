@@ -137,6 +137,9 @@ pub(super) enum Rpc {
     AgentGrants {
         agent: String,
     },
+    AgentGrantCandidates {
+        agent: String,
+    },
     SetAgentRights {
         agent: String,
         user: String,
@@ -394,6 +397,7 @@ impl Rpc {
             }
             Self::Agents {} => data(access.agents()?),
             Self::AgentGrants { agent } => data(access.agent_grants(&agent)?),
+            Self::AgentGrantCandidates { agent } => data(access.agent_grant_candidates(&agent)?),
             Self::SetAgentRights {
                 agent,
                 user,

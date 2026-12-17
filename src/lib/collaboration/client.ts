@@ -118,6 +118,7 @@ export type TopicRpcAction =
   | 'cancel_agent_pairing'
   | 'agents'
   | 'agent_grants'
+  | 'agent_grant_candidates'
   | 'set_agent_rights'
   | 'update_agent'
   | 'rotate_agent_session'
@@ -377,6 +378,10 @@ export async function cancelAgentPairing(
 
 export function listAgentGrants(agent: string, remote?: RemoteService | null): Promise<AgentGrant[]> {
   return rpc<AgentGrant[]>('agent_grants', { agent }, remote);
+}
+
+export function listAgentGrantCandidates(agent: string, remote?: RemoteService | null): Promise<Profile[]> {
+  return rpc<Profile[]>('agent_grant_candidates', { agent }, remote);
 }
 
 export async function setAgentRights(

@@ -123,6 +123,20 @@ impl TopicAccess<'_> {
         })
     }
 
+    pub fn agent_grant_candidates(&self, agent: &str) -> Result<Vec<Profile>> {
+        self.read_user(|tx, actor| {
+            require_manager(tx, actor, agent)?;
+            let mut stmt = tx.prepare(
+                "SELECT id,kind,name,avatar FROM accounts a
+                 WHERE kind='user' AND NOT EXISTS (
+                     SELECT 1 FROM agent_grants WHERE agent_id=?1 AND user_id=a.id
+                 ) ORDER BY name COLLATE NOCASE, id",
+            )?;
+            let rows = stmt.query_map([agent], profile_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn set_agent_rights(&self, agent: &str, user: &str, grant: AgentRights) -> Result<()> {
         self.write_user(|tx, actor| {
             require_manager(tx, actor, agent)?;

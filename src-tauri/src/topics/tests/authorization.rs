@@ -383,6 +383,9 @@ fn agent_grants_are_independent_of_membership_and_of_each_other() {
     let agent = repo.session(&issued.session.token);
     assert_eq!(agent.profile().unwrap().kind, AccountKind::Agent);
     assert!(owner.find_user("小墨").unwrap().is_none());
+    let candidates = owner.agent_grant_candidates(id).unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].id, *user_id);
     assert!(repo.login("小墨", PASSWORD).is_err());
     let manage = AgentRights {
         can_manage: true,
@@ -423,6 +426,8 @@ fn agent_grants_are_independent_of_membership_and_of_each_other() {
     denied(user.set_agent_rights(id, user_id, manage));
     denied(user.update_agent(id, "篡改", None));
     denied(user.agent_grants(id));
+    denied(user.agent_grant_candidates(id));
+    assert!(owner.agent_grant_candidates(id).unwrap().is_empty());
     denied(user.rotate_agent_session(id));
     denied(user.revoke_agent_session(id));
     owner.set_member(TOPIC, user_id, None).unwrap();
