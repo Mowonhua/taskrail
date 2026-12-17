@@ -1,4 +1,3 @@
-/** 文件职责：验证会话内段内换行身份的映射、历史和外部替换边界。 */
 import { expect, it } from 'vitest';
 import { Compartment, EditorState, Transaction } from '@codemirror/state';
 import { history, redo, undo } from '@codemirror/commands';

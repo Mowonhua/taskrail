@@ -1,4 +1,3 @@
-/** 文件职责：验证同一视觉行末右侧空白的定位覆盖各类行形状，并保护隐藏整行、折行、正文点击及源码模式的原生行为。 */
 import { afterEach, expect, it, vi } from 'vitest';
 import { EditorController } from './index';
 import { EditorView } from '@codemirror/view';
@@ -14,7 +13,6 @@ function setup(text: string, mode: 'todo' | 'source' = 'todo') {
   vi.spyOn(instance.view, 'coordsAtPos').mockReturnValue({ left: 150, right: 150, top: 10, bottom: 30 });
 }
 
-/** 按源码行号取渲染行，隐藏的分隔行不占用下标。 */
 function lineOf(number: number): Element {
   const view = instance.view;
   return [...view.contentDOM.querySelectorAll<Element>('.cm-line')].find(el => view.state.doc.lineAt(view.posAtDOM(el, 0)).number === number)!;
@@ -71,7 +69,6 @@ it('源码模式不接管右侧空白定位', () => {
   expect(click().defaultPrevented).toBe(false);
 });
 
-/** 链接行末的隐藏换行会让原生命中落到下一源码行起点，各类行形状都定位本源码行末尾。 */
 it.each([
   { shape: '正文链接', doc: '正文 [AAA](a/link)\n\n下一段', number: 1, end: 16 },
   { shape: '标题链接', doc: '# 标题 [AAA](a/link)\n\n下一段', number: 1, end: 18 },
@@ -92,7 +89,6 @@ it.each([
   expect(instance.undo()).toBe(false);
 });
 
-/** 整行正文隐藏（围栏、分隔线、空任务）没有可见行末，继续由各自点击契约处理。 */
 it.each([
   { shape: '开围栏行', doc: '```js\nconst a = 1\n```\n\n下一段', number: 1 },
   { shape: '闭围栏行', doc: '```js\nconst a = 1\n```\n\n下一段', number: 3 },

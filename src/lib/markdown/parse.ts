@@ -1,31 +1,18 @@
-/**
- * 文件职责：从共享 Markdown 语法树构建列表关系模型。
- * 定义范围：语法解析、源文坐标及父子关系。
- */
 import { parser } from '@lezer/markdown';
 import type { Tree } from '@lezer/common';
 import type { DocumentModel, ListItem } from './types';
 import { markdownExtensions } from './syntax';
 const sharedParser = parser.configure(markdownExtensions);
 
-/** 返回包含 position 的物理行起点；所有位置均为 UTF-16 偏移。 */
 export function lineStart(text: string, position: number): number { return text.lastIndexOf('\n', position - 1) + 1; }
-/** 返回行内容末端，排除 CRLF 的两个字符。 */
 export function lineEnd(text: string, position: number): number {
   const lf = text.indexOf('\n', position);
   const end = lf < 0 ? text.length : lf;
   return end > 0 && text[end - 1] === '\r' ? end - 1 : end;
 }
-/** 返回当前行分隔符之后的位置；文件末尾无需存在换行。 */
 export function afterLine(text: string, position: number): number {
   const lf = text.indexOf('\n', position); return lf < 0 ? text.length : lf + 1;
 }
-/**
- * 函数职责：从与编辑器一致的语法树提取列表及任务模型。
- * 输入说明：外部树必须对应相同文本；没有提供时调用共享解析器。
- * 输出说明：保留节点和物理行坐标，tasks 与 items 共享对象。
- * 实现思路：单次深度遍历建立父子关系，再按同列表相邻项确定移动分隔。
- */
 export function parseDocument(text: string, tree?: Tree): DocumentModel {
   const syntax = tree ?? sharedParser.parse(text);
   const model: DocumentModel = { text, tree: syntax, items: [], tasks: [], headings: [] };

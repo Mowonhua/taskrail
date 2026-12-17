@@ -46,7 +46,6 @@ try {
     await page.waitForTimeout(320);
   }
   const drawer = () => page.locator('.sidebar').count();
-  // 抽屉手势区为视口正中宽 50%、高 75% 的矩形，起手点必须落在区域内。
   const { width: viewWidth, height: viewHeight } = page.viewportSize();
   await swipe(viewWidth / 2, viewHeight * 0.45, 130);
   assert.equal(await drawer(), 1, '视口中心向右滑动展开导航');
@@ -69,7 +68,6 @@ try {
     await swipe(width / 2, 60, 80);
     assert.equal(await drawer(), 0, `${width}px 视口顶部横滑不展开导航`);
   }
-  // 滑动正文只触发展开，不把焦点交给编辑器；轻点正文才聚焦。
   const content = await page.locator('.cm-content').boundingBox();
   const centerX = page.viewportSize().width / 2;
   await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });

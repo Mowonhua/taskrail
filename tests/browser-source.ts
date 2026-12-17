@@ -1,4 +1,3 @@
-/** 文件职责：用真实 DOM 几何验收来源视图源码切换，覆盖行高差、分区隐藏和返回阅读位置。 */
 import { EditorController } from '../src/lib/editor';
 
 const taskText = (archive: boolean, index: number): string => {
@@ -15,12 +14,10 @@ const button = document.querySelector<HTMLButtonElement>('#verify')!;
 const output = document.querySelector<HTMLElement>('#result')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 
-/** 等待编辑器测量、滚动和虚拟化完成；这些帧只用于布局稳定，不作为性能数据。 */
 async function settled(): Promise<void> {
   for (let count = 0; count < 14; count++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 }
 
-/** 从真实行元素反查原文，不使用生产代码的位置采集函数作为验收依据。 */
 function topVisibleLine(): { from: number; line: number; text: string; top: number; bottom: number; offset: number } {
   const top = editor.view.scrollDOM.getBoundingClientRect().top + editor.view.scrollDOM.clientTop;
   const element = [...editor.view.contentDOM.querySelectorAll<HTMLElement>('.cm-line')].find(line => line.getBoundingClientRect().bottom > top + 0.5);
@@ -66,7 +63,6 @@ async function verify(mode: 'todo' | 'archive') {
   editor.focusAt(cursor);
   await settled();
   const scroll = editor.view.scrollDOM;
-  // 让中段任务行的顶部轻微越出视口，检查负像素偏移也能恢复。
   scroll.scrollTop += lineElement(task.from).getBoundingClientRect().top - scroll.getBoundingClientRect().top + 7;
   await settled();
   const from = measure(task.from);
@@ -97,7 +93,6 @@ async function verify(mode: 'todo' | 'archive') {
   };
 }
 
-/** 源码中完成上方任务会在返回时实际搬移文本，阅读锚点和光标应跟随剩余任务映射。 */
 async function verifyArchiveAboveAnchor() {
   editor.setText(text, true);
   editor.setMode('todo', false);

@@ -1,4 +1,3 @@
-/** 文件职责：验证轻量内容预览及图片资源的释放边界。 */
 import { describe, expect, it, vi } from 'vitest';
 import { createCanvasThumbnail } from './thumbnail';
 import { createCanvasDocument } from './model';

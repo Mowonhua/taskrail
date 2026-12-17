@@ -13,7 +13,6 @@ export interface Draft {
 
 export function editDraft(draft: Draft, body: string, start: number, end: number): Draft {
   const delta = body.length - draft.body.length;
-  // 仅保留编辑区外原位置可追踪的提及。粘贴或重新输入同名文本不会生成身份。
   const mentions: Mention[] = [];
   for (const mention of draft.mentions) {
     if (mention.start + mention.text.length <= start &&

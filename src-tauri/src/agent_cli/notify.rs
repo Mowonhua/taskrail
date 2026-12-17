@@ -128,7 +128,6 @@ pub(super) async fn run(args: &ArgMatches) -> ToolResult {
     }
     if action == "start" || action == "resume" {
         if action == "resume" {
-            // 被替换的常驻进程在下次检查后释放单例锁。其他安装的服务仍在运行时复用它。
             for _ in 0..50 {
                 if !startup::running(&root) {
                     break;

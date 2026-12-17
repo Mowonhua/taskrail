@@ -1,7 +1,3 @@
-/**
- * 文件职责：通过公开 DOM 和真实 IndexedDB/Tauri 主题端口验证真实 App 的编辑保存闭环。
- * 定义范围：首开直写、任务编辑、锚点持久化、主题隔离、置顶排序、搜索、聚合勾选、旧版迁移导入导出及桌面窗口控制与退出保存。
- */
 import 'fake-indexeddb/auto';
 import { defaultPreferences } from '../config-defaults';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -176,7 +172,6 @@ it('完成子任务经过自动保存、外部检查重载及重启仍保留父�
   documentInput().querySelectorAll<HTMLButtonElement>('[role="checkbox"][aria-checked="false"]')[1].click();
   await tick();
   await savedText(firstTopic, expected);
-  // 等待超过保存与预览刷新窗口，避免只验证点击当下的临时 DOM。
   await new Promise(resolve => setTimeout(resolve, 1000));
   expect((await topicStore.read(firstTopic.id)).text).toBe(expected);
   expect(button(/^归档/).textContent?.replace(/\s/g, '')).toBe('归档1');
@@ -522,9 +517,6 @@ afterEach(async () => {
   document.body.replaceChildren(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
-/**
- * 函数职责：以真实 TopicPort 写入初始主题及配置后启动 App。
- */
 async function start(texts: string[], views: Record<string, ProjectView> = {}): Promise<void> {
   const fixtures = [firstTopic, secondTopic].slice(0, texts.length);
   for (let index = 0; index < texts.length; index++) {
@@ -540,7 +532,6 @@ async function start(texts: string[], views: Record<string, ProjectView> = {}): 
   await remount();
 }
 
-/** 重启只重新挂载 App，正文恢复必须经过持久化主题端口。 */
 async function remount(): Promise<void> {
   if (mounted) await unmount(mounted);
   mounted = mount(App, { target: container });
@@ -548,7 +539,6 @@ async function remount(): Promise<void> {
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Markdown 任务文档"]')).not.toBeNull());
 }
 
-/** 按控件对外声明的名称查找，允许标签后附带任务数或快捷键。 */
 function button(name: string | RegExp): HTMLButtonElement {
   const result = [...document.querySelectorAll<HTMLButtonElement>('button')].find(candidate => {
     const label = (candidate.getAttribute('aria-label') ?? candidate.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -563,12 +553,10 @@ function pointerDown(target: Element): void {
   target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
 }
 
-/** 面包屑主题名在主题界面是切换按钮，全部待办是纯文本。 */
 function crumbName(): string | undefined {
   return document.querySelector('.breadcrumb .crumb-project, .breadcrumb strong')?.textContent;
 }
 
-/** 通过侧栏主题标识选择主题，等待导航标题与编辑文档完成切换。 */
 async function switchTopic(topic: TopicFixture): Promise<void> {
   const control = document.querySelector<HTMLButtonElement>(`.project-list button[data-topic-id="${topic.id}"]`);
   if (!control) throw new Error(`找不到主题：${topic.name}`);
@@ -582,28 +570,22 @@ function documentInput(): HTMLElement {
   if (!element) throw new Error('编辑文档尚未挂载'); return element;
 }
 
-/**
- * 函数职责：通过浏览器粘贴入口向当前选区输入文本。
- */
 async function paste(text: string): Promise<void> {
   const event = new Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(event, 'clipboardData', { value: { getData: (format: string) => format === 'text/plain' ? text : '', files: [], types: ['text/plain'] } });
   documentInput().dispatchEvent(event); await tick();
 }
 
-/** 用真实键盘事件覆盖当前主题的编辑历史和应用保存快捷键。 */
 async function shortcut(key: string): Promise<void> {
   documentInput().dispatchEvent(new KeyboardEvent('keydown', { key, code: `Key${key.toUpperCase()}`, ctrlKey: true, bubbles: true, cancelable: true }));
   await tick();
 }
 
-/** 通过更多操作菜单新增任务，保留与用户操作相同的编辑事务。 */
 async function insertTask(): Promise<void> {
   button('更多操作').click(); await tick();
   button(/^新增任务/).click(); await tick();
 }
 
-/** 等待可从主题端口重新读取的正文，避免将仅有 DOM 变化误判为已保存。 */
 async function savedText(topic: TopicFixture, expected: string): Promise<void> {
   await vi.waitFor(async () => expect((await topicStore.read(topic.id)).text).toBe(expected), { timeout: 5000 });
 }
@@ -685,7 +667,6 @@ describe('弹窗外部关闭', () => {
     button('更多操作').click(); await tick();
     button('设置').click(); await tick();
     const modal = document.querySelector<HTMLElement>('[role="dialog"]')!;
-    // 按下发生在弹窗内部，即拖动选择文本的起点。
     pointerDown(modal); await tick();
     // 鼠标移出窗口松开后，浏览器会把 click 的落点合成到弹窗外（此处以遮罩为代表）。
     document.querySelector<HTMLElement>('.modal-backdrop')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -870,7 +851,6 @@ describe('左栏主题拖动排序', () => {
   });
 });
 
-/** 从关联标签定位设置控件，测试不依赖组件状态或固定 DOM 排列。 */
 function themeControl(name: string): HTMLButtonElement {
   const label = [...document.querySelectorAll('label')].find(candidate => candidate.textContent?.trim() === name);
   const select = label ? document.getElementById(label.htmlFor) as HTMLButtonElement : null;
@@ -1107,7 +1087,6 @@ async function importThemeFile(content: string): Promise<void> {
   await vi.waitFor(() => expect(button('导入主题').disabled).toBe(false));
 }
 
-/** 通过用户可见的折叠入口展开主题操作，避免在隐藏控件上触发导入或下载。 */
 async function openThemeManager(): Promise<void> {
   const manager = document.querySelector<HTMLDetailsElement>('.settings-theme-manager')!;
   if (!manager.open) { manager.querySelector<HTMLElement>('summary')!.click(); await tick(); }
@@ -3651,7 +3630,6 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     expect(document.activeElement).toBe(documentInput());
     expect(await topicStore.list()).toEqual([]);
 
-    // 首个输入自动建档并保存，不往 localStorage 写普通 Markdown。
     await paste('- [ ] 第一条随手记');
     await vi.waitFor(async () => expect(await topicStore.list()).toHaveLength(1));
     const created = (await topicStore.list())[0];
@@ -3659,14 +3637,12 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     await savedText(created, '- [ ] 第一条随手记');
     expect(Object.keys(localStorage).some(key => key.startsWith('taskrail:file:'))).toBe(false);
 
-    // 点击新建主题无弹窗；不输入直接切回原主题，不会产生空主题。
     button('新建主题').click(); await tick();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(crumbName()).toBe('未命名主题');
     await switchTopic(created);
     expect(await topicStore.list()).toHaveLength(1);
 
-    // 重启后恢复上次停留的主题与正文。
     await remount();
     expect(documentInput().textContent).toContain('第一条随手记');
   });
@@ -3680,10 +3656,8 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     await vi.waitFor(async () => expect((await files.loadConfig())?.pinnedTopicIds).toEqual([secondTopic.id]));
     const order = () => [...document.querySelectorAll<HTMLButtonElement>('.project-list button')].map(el => el.dataset.topicId);
     expect(order()).toEqual([secondTopic.id, firstTopic.id]);
-    // 置顶属于个人偏好，不递增主题库版本号。
     expect((await topicStore.read(secondTopic.id)).revision).toBe(1);
 
-    // 在甲主题有未保存正文编辑期间改名，既不报冲突也不丢失编辑内容。
     await insertTask(); await paste('改名期间未落盘的新任务');
     button('更多操作').click(); await tick();
     button('重命名主题').click(); await tick();
@@ -3699,7 +3673,6 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     });
     expect(document.querySelector('.conflict-banner')).toBeNull();
 
-    // 重启后置顶顺序与新主题名均保持。
     await remount();
     expect(order()).toEqual([secondTopic.id, firstTopic.id]);
     expect(crumbName()).toBe('甲重命名');
@@ -3713,12 +3686,10 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     button(/全部待办/).click(); await tick();
     await vi.waitFor(() => expect(document.querySelectorAll('.aggregate-task')).toHaveLength(4));
 
-    // 直接勾选未打开主题的独立待办。
     button('完成任务：未打开主题待办').click(); await tick();
     await vi.waitFor(async () => expect((await topicStore.read(secondTopic.id)).text).toContain('- [x] 未打开主题待办'));
     await vi.waitFor(() => expect(document.querySelectorAll('.aggregate-task')).toHaveLength(3));
 
-    // 直接勾选含未完成子项的父待办，弹出整组确认并完成整组。
     button('完成任务：父级待办').click(); await tick();
     await vi.waitFor(() => expect(document.querySelector('.aggregate-group-prompt')).not.toBeNull());
     button('完成整组').click(); await tick();
@@ -3894,14 +3865,12 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     });
 
     await remount();
-    // 首开保留用户主题偏好且不丢失旧配置，左侧无独立灵感入口，并展示非阻塞迁移横幅。
     expect(document.documentElement.style.getPropertyValue('--document-size')).toBe('18px');
     expect(document.querySelector('.inspiration-nav')).toBeNull();
     expect(document.querySelector('.legacy-banner')).not.toBeNull();
     expect((await files.loadConfig())?.projects).toHaveLength(1);
     expect((await files.loadConfig())?.inspiration?.path).toBe(inspirationPath);
 
-    // 打开批量导入弹窗：同时勾选旧版来源并追加一份外部 ZIP 文档包一起导入。
     button('导入旧版文档').click(); await tick();
     const zipSourceId = crypto.randomUUID();
     await canvasAssets.put(`topics/${zipSourceId}.md`, png, 'image/png');
@@ -3918,11 +3887,9 @@ describe('首开直写、空白丢弃、置顶、元数据并发与旧版批量�
     expect(list.map(item => item.name).sort()).toEqual(['外部包', '旧项目', '灵感']);
     const migrated = list.find(item => item.name === '旧项目')!;
     expect(migrated.icon).toBe('emoji:📦');
-    // 画布附件已托管到共享 topics/.assets/，且原旧文件丝毫未被改写。
     expect(await canvasAssets.read(`topics/${migrated.id}.md`, asset)).toEqual(png);
     expect((await files.read(legacyPath)).text).toBe(legacyText);
     expect((await files.read(inspirationPath)).text).toBe(inspirationText);
-    // 原始 config.projects 与 inspiration 仍完好保留。
     expect((await files.loadConfig())?.projects).toHaveLength(1);
     expect((await files.loadConfig())?.inspiration?.path).toBe(inspirationPath);
   });
@@ -4097,7 +4064,6 @@ describe('主题全文搜索与聚合排除', () => {
     await openMenuFor(secondTopic);
     button('退出全部待办').click(); await tick();
     await vi.waitFor(async () => expect((await files.loadConfig())?.excludedProjectIds).toEqual([secondTopic.id]));
-    // 不递增主题库版本号。
     expect((await topicStore.read(secondTopic.id)).revision).toBe(1);
 
     button(/全部待办/).click(); await tick();

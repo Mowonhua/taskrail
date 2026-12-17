@@ -188,7 +188,6 @@ fn theme(value: &Value) -> Result<Value> {
     Ok(selected)
 }
 
-// 备份与恢复共用字段投影，不携带项目文件关联、服务连接或凭证。
 pub(super) fn project(source: Option<&Value>) -> Result<Value> {
     let mut out = json!({});
     let Some(source) = source else { return Ok(out) };

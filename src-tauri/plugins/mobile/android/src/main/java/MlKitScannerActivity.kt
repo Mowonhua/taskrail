@@ -40,7 +40,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class MlKitScannerActivity : AppCompatActivity() {
     companion object {
-        /** MobilePlugin 用同一个键取回扫码结果。 */
         const val RESULT = "SCAN_RESULT"
         private const val REQUEST_CAMERA = 4101
     }
@@ -51,7 +50,6 @@ class MlKitScannerActivity : AppCompatActivity() {
     private val scanner: BarcodeScanner by lazy {
         BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
     }
-    /** 解码回调与用户操作可能同时到达，只允许第一个结果结束页面。 */
     private val delivered = AtomicBoolean(false)
     private var camera: Camera? = null
     private var torchOn = false
@@ -128,7 +126,6 @@ class MlKitScannerActivity : AppCompatActivity() {
     }
 }
 
-/** 取景框只负责视觉引导与遮罩，不裁剪识别区域：整幅预览都参与解码。 */
 class ScannerFrame(context: Context, attrs: AttributeSet?) : View(context, attrs) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 

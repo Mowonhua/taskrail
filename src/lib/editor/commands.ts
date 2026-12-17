@@ -1,37 +1,15 @@
-/**
- * 文件职责：实现任务结构中的键盘输入，保留普通 Markdown 与 IME 行为。
- * 定义范围：代码围栏补全、任务首行续项、正文换行和整项缩进。
- */
 import type { EditorView, KeyBinding } from '@codemirror/view';
 import { indentItemChanges } from '../markdown';
 import { documentField, modeFacet } from './state';
 import { editParagraph } from './paragraph-editing';
 import { completeFencedBlock, fencedBlockEnter } from './fenced-block-editing';
 
-/**
- * 函数职责：在预览正文中插入段落分隔或段内换行。
- * 输入说明：只接管可编辑预览的普通段落与列表；引用、代码及表格继续使用各自规则。
- * 输出说明：替换选区并将光标放在新段落起点，整个操作可一次撤销。
- * 实现思路：统一交给段落模型规划结构编辑，避免键位与预览各自推断空白分隔。
- */
 export function paragraphEnter(view: EditorView, soft = false): boolean {
   return editParagraph(view, soft ? 'soft-enter' : 'enter');
 }
 
-/**
- * 函数职责：补全尚无有效正文的代码或公式开围栏。
- * 输入说明：仅接管 todo、source 中的单个空选区；组合输入及已有闭围栏交给默认行为。
- * 输出说明：返回是否接管 Enter；成功时以一笔可撤销事务插入空代码行和闭围栏，光标停在代码行缩进之后。
- * 实现思路：委托共享块编辑器确认开围栏身份，保留围栏字符及结构缩进。
- */
 export function codeFenceEnter(view: EditorView): boolean { return completeFencedBlock(view); }
 
-/**
- * 函数职责：仅在单光标位于任务首行时接管列表输入。
- * 输入说明：预览交给共享段落编辑器；源码仅保留一次退出空任务的规则，其余行为交给 CodeMirror。
- * 输出说明：同级新任务或退出空任务是一笔可撤销事务。
- * 实现思路：任务范围取语法树，缩进与标记从原文保留。
- */
 export function taskEnter(view: EditorView, continuation = false): boolean {
   if (view.composing) return false;
   const mode = view.state.facet(modeFacet);
@@ -45,7 +23,6 @@ export function taskEnter(view: EditorView, continuation = false): boolean {
     const marker = /^[ \t]+\[ \]([ \t]*)$/.exec(model.text.slice(candidate.markerTo, candidate.firstLineTo));
     return marker !== null && pos >= candidate.firstLineTo - marker[1].length;
   });
-  // 源码模式也必须一次退出空任务；其他输入继续交给 Markdown 默认键位，保留原有续项和 Shift-Enter 行为。
   if (mode === 'source' && !emptyItem) return false;
   const item = emptyItem ?? model.tasks.find(candidate => pos >= candidate.contentFrom && pos <= candidate.firstLineTo);
   if (!item) return false;
@@ -56,7 +33,6 @@ export function taskEnter(view: EditorView, continuation = false): boolean {
   return true;
 }
 
-/** 整项缩进复用语法模型；不在任务首行时允许常规 Tab 行为。 */
 export function indentTask(view: EditorView, direction: 1 | -1): boolean {
   if (view.composing || view.state.facet(modeFacet) !== 'todo') return false;
   const pos = view.state.selection.main.head;

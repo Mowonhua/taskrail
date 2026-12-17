@@ -1,4 +1,3 @@
-/** 文件职责：验证空任务正文定位和末尾空段落的分隔补齐，不接管任务控件手势。 */
 import { afterEach, expect, it, vi } from 'vitest';
 import type { TransactionSpec } from '@codemirror/state';
 import { EditorController } from './index';
@@ -77,7 +76,6 @@ it.each([
   click();
   expect(instance.text).toBe(expected);
   instance.view.dispatch(instance.state.replaceSelection('正文'));
-  // 空段落输入正文后，布局整理会保留活动正文与归档标题之间的分隔空行。
   expect(instance.text).toBe(expected.replace('- [ ] 任务\n\n', '- [ ] 任务\n\n正文').replace('\n# 归档', '\n\n# 归档'));
   expect(hiddenContentRanges(instance.state).some(range => instance.state.selection.main.head > range.from && instance.state.selection.main.head < range.to)).toBe(false);
 });
@@ -90,7 +88,6 @@ it('点击归档前的无归属空行补出可编辑空段落，光标与输入�
   expect(emptyLine.textContent?.trim()).toBeFalsy();
   expect(emptyLine.getAttribute('data-empty-paragraph-from')).toBeNull();
   emptyLine.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 100, clientY: 150, bubbles: true, cancelable: true }));
-  // 边界空行没有段落归属，点击后必须补出真实的空段落，光标才能画在输入将要落下的位置。
   const paragraph = paragraphLayout(instance.state).paragraphs.find(entry => entry.from === instance.state.selection.main.head);
   expect(paragraph?.kind).toBe('empty');
   expect(instance.state.selection.main.head).toBeLessThan(instance.text.indexOf('# 归档'));
@@ -117,7 +114,6 @@ it('点击末尾边界行与更下方留白得到相同结果', () => {
   const viaPadding = read();
 
   expect(viaLine).toEqual(viaPadding);
-  // 已经补出空段落后，再次点击更下方只复用同一行。
   const stable = instance.text;
   instance.view.contentDOM.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 100, clientY: 150, bubbles: true, cancelable: true }));
   expect(instance.text).toBe(stable);
@@ -248,7 +244,6 @@ it('有正文的任务不接管原生文字定位', () => {
   expect(event.defaultPrevented).toBe(false);
 });
 
-/** 点击路径可能先补齐正文，再调用 focusAt；两者都请求滚动会让视口先跳一次再动画。 */
 function scrollRequests(dispatch: ReturnType<typeof vi.spyOn>): { nearest: number; centers: number } {
   const calls = dispatch.mock.calls.map(([spec]) => spec as TransactionSpec);
   return {

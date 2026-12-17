@@ -24,7 +24,6 @@ $taskOutput = Join-Path (Get-Location) "dist-android/Taskrail-$taskVersion-arm64
 Copy-Item -LiteralPath $taskApk.FullName -Destination $taskOutput
 Write-Output "签名 APK：$taskOutput"
 if ($Publish) {
-    # 只向已有版本追加 APK，不替换已经公开的资源；手机从该 Release 检查更新。
     & gh release upload "v$taskVersion" $taskOutput --repo Mowonhua/taskrail
     if ($LASTEXITCODE -ne 0) { throw 'APK 发布失败，请检查对应 Release 是否存在及 GitHub 登录状态。' }
 }

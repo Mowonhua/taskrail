@@ -1,4 +1,3 @@
-/** 文件职责：通过真实浏览器几何验证任务内块缩进与公式前间距，补足 jsdom 的布局边界。 */
 import { EditorController } from '../src/lib/editor';
 
 const nestedText = '- [ ] 标题\n  ```\n  ggg = fun()\n  ```\n\n  $$\n  a=b\n  $$\n\n  > 引用\n\n  - [ ] 子任务\n    ```\n    nested()\n    ```\n\n    $$\n    x=y\n    $$\n\n末尾';

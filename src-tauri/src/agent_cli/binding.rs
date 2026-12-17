@@ -93,7 +93,6 @@ struct BindingLock<'a> {
 
 impl Drop for BindingLock<'_> {
     fn drop(&mut self) {
-        // 仍持有排他锁。等待者获取旧文件的锁后必须确认它仍是有效的路径。
         if matches!(self.agent.file.try_exists(), Ok(false)) {
             let _ = fs::remove_file(self.agent.file.with_extension("lock"));
         }
@@ -192,7 +191,6 @@ impl BoundAgent {
         }
         let result = session.client.call(request.clone()).await;
         if matches!(&result, Err(e) if e.code == "UNAUTHORIZED") {
-            // 仅在服务明确拒绝身份时重试。连接中断时不得重放交付、评论等写入。
             *session = self.refresh(Some(session)).await?;
             return session.client.call(request).await;
         }
@@ -219,7 +217,6 @@ impl BoundAgent {
     }
 
     async fn refresh(&self, expected: Option<&Session>) -> Result<Session, ToolError> {
-        // 其他宿主进程可能刚完成轮换，持锁后重新读取磁盘中的最新凭证。
         let _lock = self.lock().await?;
         let record = self.load()?;
         if expected.is_some_and(|session| {

@@ -3,7 +3,6 @@ use crate::{storage, topics::LOCAL_ACTOR};
 use std::{fs, io::ErrorKind, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager};
 
-// 远端用户会话仅保存在进程内。磁盘仅保留本机授权和 Agent 寻址所需的服务配置。
 static SESSION: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 pub(super) struct Vault(PathBuf);

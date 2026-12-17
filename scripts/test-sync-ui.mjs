@@ -1,4 +1,3 @@
-/** 在开发服务器中验证服务面板，只模拟原生 IPC。 */
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 

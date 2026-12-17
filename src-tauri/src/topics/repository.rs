@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-/// 每次请求独立连接。原生调用传入受信主体，网络请求使用 session 入口。
 #[derive(Clone)]
 pub struct TopicRepository {
     pub(super) path: PathBuf,
@@ -189,7 +188,6 @@ impl TopicAccess<'_> {
                     "主题权限已变化，请确认草稿。",
                 ));
             }
-            // 先核对权限，再重放同一请求。正文由匹配的请求提供，日志仅保存当时的元数据。
             let previous: Option<Option<String>> = tx.query_row(
                 "SELECT CASE WHEN topic_id=?2 AND actor_id=?3 AND request_hash=?4 THEN summary END
                  FROM topic_operations WHERE operation_id=?1",

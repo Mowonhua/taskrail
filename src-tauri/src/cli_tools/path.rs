@@ -55,7 +55,6 @@ fn matches_entry(entry: &str, bin: &str) -> bool {
     normalized(entry) == normalized(bin)
 }
 
-// PATH 可能含环境变量、引号及空项。只移除本次安装登记的目录，保留其他项原文及顺序。
 fn without(path: &str, bin: &str) -> String {
     path.split(';')
         .filter(|part| !matches_entry(part, bin))

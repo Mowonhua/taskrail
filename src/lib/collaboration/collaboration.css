@@ -1,5 +1,3 @@
-/* 文件职责：定义协作服务、主题共享与 Agent 管理面板的布局与交互样式，仅消费通用主题语义变量。 */
-
 .tr-collab-section {
   display: flex;
   flex-direction: column;

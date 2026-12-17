@@ -159,7 +159,6 @@ impl ServerHandler for ToolServer {
                 "heartbeat" | "assignment" | "comments" | "post_comment"
             )
         {
-            // 写入已经提交，提示查询失败不能使宿主误以为需要重放写入。
             let query = json!({"action":"notify_inbox","params":{"limit":1}});
             if let Ok(Ok(Value::Array(rows))) = self.dispatch(query, &context).await {
                 view.unread = !rows.is_empty();
@@ -178,7 +177,6 @@ pub struct McpService {
 }
 
 impl McpService {
-    /// origins 使用服务公布的地址。dispatch 在阻塞线程调用，须通过同一 RPC 入口按令牌解析业务会话。
     pub fn new(
         repository: TopicRepository,
         origins: &[Url],

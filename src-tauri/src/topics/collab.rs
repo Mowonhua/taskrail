@@ -150,7 +150,6 @@ impl Collaboration {
     }
 
     fn wait(&self, generation: u64, remaining: Duration) {
-        // 提交可能发生在读取快照与开始等待之间。用同一把锁比较代数并进入等待。
         drop(
             self.wake
                 .wait_timeout_while(self.lock(), remaining.min(RECHECK), |state| {
@@ -175,7 +174,6 @@ impl Drop for Waiter<'_> {
     }
 }
 
-// 评论或委托等不改变正文的写入在原事务内调用，回滚时不会发布变化。
 pub(super) fn touch(tx: &Transaction<'_>, topic: &str) -> Result<()> {
     tx.execute(
         "INSERT INTO topic_activity(topic_id,version) VALUES (?1,1)
@@ -340,7 +338,6 @@ impl TopicAccess<'_> {
                         presence.push(cursor);
                     }
                 }
-                // 游标仅包含本次可见状态，其他主题的写入不能通过全局序号泄露。
                 let mut digest = Sha256::new();
                 digest.update(live.nonce.as_bytes());
                 serde_json::to_writer(

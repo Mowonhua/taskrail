@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证任务语义、完整源文事务及视图边界。
- * 定义范围：语法节点识别、完成恢复、排序缩进和可靠身份的行为测试。
- */
 import { describe, expect, it } from 'vitest';
 import { parseDocument, taskToggleChanges, moveItemChanges, moveItemPosition, indentItemChanges, getHiddenRanges, searchTasks, foldKey, normalizeArchiveChanges, type TextChange } from './index';
 const apply = (text: string, changes: TextChange[]): string => [...changes].sort((a,b)=>b.from-a.from).reduce((s,c)=>s.slice(0,c.from)+c.insert+s.slice(c.to),text);

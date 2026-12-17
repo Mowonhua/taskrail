@@ -1,7 +1,3 @@
-/**
- * 文件职责：在原生附件目录与浏览器 IndexedDB 中保存不可变画布图片。
- * 定义范围：附件边界校验、内容寻址、平台端口与二进制读取。
- */
 import type { CanvasAsset, CanvasAssetPort, CanvasImageMime } from './types';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -11,12 +7,6 @@ const extensions: Record<CanvasImageMime, string> = { 'image/png': 'png', 'image
 
 function invalid(message: string): Error { return Object.assign(new Error(message), { code: 'CANVAS_ASSET_INVALID' }); }
 
-/**
- * 函数职责：验证正文或同步消息中的图片引用。
- * 输入说明：引用必须使用内容摘要命名，路径只允许 .assets/ 下的单级文件。
- * 输出说明：非法引用抛错，不接触持久化数据。
- * 实现思路：同时检查摘要、格式、尺寸与标准相对路径。
- */
 export function validateCanvasAsset(asset: unknown): asserts asset is CanvasAsset {
   if (!asset || typeof asset !== 'object') throw invalid('画布图片引用无效。');
   const value = asset as CanvasAsset;
@@ -27,12 +17,6 @@ export function validateCanvasAsset(asset: unknown): asserts asset is CanvasAsse
   if (value.path !== `.assets/${value.id}.${extensions[value.mimeType]}`) throw invalid('画布图片路径无效。');
 }
 
-/**
- * 函数职责：核验导入图片的格式与资源上限。
- * 输入说明：只接收 PNG、JPEG、WebP，单张不超过 20 MiB。
- * 输出说明：格式声明与文件头不匹配时抛错。
- * 实现思路：检查长度与格式签名，完整解码由白板引擎负责。
- */
 export function validateCanvasImage(bytes: Uint8Array, mimeType: CanvasImageMime): void {
   if (!Object.hasOwn(extensions, mimeType)) throw invalid('仅支持 PNG、JPEG 和 WebP 图片。');
   if (bytes.length === 0 || bytes.length > MAX_CANVAS_IMAGE_BYTES) throw invalid('单张图片不能超过 20 MiB。');
@@ -49,12 +33,6 @@ async function digest(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/**
- * 函数职责：验证完整图片字节与引用的一致性。
- * 输入说明：bytes 来自磁盘、IndexedDB、完整包或同步分块组装结果。
- * 输出说明：成功返回原始字节，格式、大小、摘要或路径错误均抛错。
- * 实现思路：先验证引用和格式，再对完整字节计算 SHA-256；不使用旧缓存掩盖损坏。
- */
 export async function verifyCanvasAssetBytes(bytes: Uint8Array, asset: CanvasAsset): Promise<Uint8Array> {
   validateCanvasAsset(asset);
   validateCanvasImage(bytes, asset.mimeType);
@@ -77,7 +55,6 @@ function namespace(documentPath: string): string {
   return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//') ? joined.toLowerCase() : joined;
 }
 
-/** 结构职责：将引用和原始二进制一起提交，避免正文拿到尚未写完的附件。 */
 interface StoredAsset { asset: CanvasAsset; bytes: Uint8Array }
 let database: Promise<IDBDatabase> | undefined;
 function openDatabase(): Promise<IDBDatabase> {
@@ -91,7 +68,6 @@ function openDatabase(): Promise<IDBDatabase> {
   return database;
 }
 
-/** 同一事务先读后写，重复内容保留首次创建时间；现存数据只读，损坏时也不覆盖。 */
 async function stored(key: string, candidate?: StoredAsset): Promise<StoredAsset> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
@@ -119,28 +95,15 @@ async function command<T>(name: string, args: Record<string, unknown> | Uint8Arr
   }
 }
 
-/**
- * 函数职责：将系统选择路径的 PNG 或完整文档包作为二进制发送到原生端保存。
- * 输入说明：bytes 为调用方持有的完整快照，调用完成前不能改写；最大 128 MiB。
- * 输出说明：原子保存完成才返回；失败保留原始文件。
- * 实现思路：使用原始 IPC 请求体承载字节，以 ASCII 头传递路径元数据，避免数字数组与 JSON 膨胀。
- */
 export async function nativeSaveCanvasFile(path: string, bytes: Uint8Array): Promise<void> {
   if (!bytes.length || bytes.length > MAX_NATIVE_EXPORT_BYTES) throw invalid('导出数据不能为空且不能超过 128 MiB。');
   await command<void>('save_canvas_bundle', bytes, { path });
 }
 
-/**
- * 函数职责：创建平台无关的不可变附件端口。
- * 输入说明：native 仅由应用的平台识别传入；documentPath 决定共享附件的父目录。
- * 输出说明：成功 put 后才可将引用写入正文；read 始终验证原始字节摘要。
- * 实现思路：原生调用后台磁盘命令，浏览器使用 IndexedDB 原子事务。
- */
 export function createCanvasAssetPort(native: boolean): CanvasAssetPort {
   return {
     async put(documentPath, input, mimeType) {
       validateCanvasImage(input, mimeType);
-      // 在首个 await 前复制；调用方可复用导入缓冲区，摘要与落盘必须使用同一份快照。
       const bytes = new Uint8Array(input);
       if (native) {
         const asset = await command<CanvasAsset>('put_canvas_asset', bytes, { documentPath, mimeType });

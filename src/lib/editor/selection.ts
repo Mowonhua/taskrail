@@ -1,4 +1,3 @@
-/** 文件职责：裁去选区的行间留白，并将代码区域的高亮限制在各行边框内。 */
 import { Decoration, Direction, EditorView, RectangleMarker, layer } from '@codemirror/view';
 
 interface CodeRowBounds { left: number; right: number; top: number; bottom: number }
@@ -21,7 +20,6 @@ function lineGaps(view: EditorView, originTop: number): VerticalBounds[] {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      // 行内操作入口不属于可选正文，其按钮尺寸与绝对定位不能扩大文字高亮。
       if (node.parentElement?.closest('.fm-item-controls, .fm-line-action')) continue;
       range.selectNodeContents(node);
       for (const rect of range.getClientRects()) {
@@ -43,7 +41,6 @@ function lineGaps(view: EditorView, originTop: number): VerticalBounds[] {
   return gaps.sort((a, b) => a.top - b.top);
 }
 
-/** 跨多行的矩形按留白区间拆开，保留每段原有的水平边界。 */
 function clipLineGaps(marker: RectangleMarker, gaps: VerticalBounds[]): RectangleMarker[] {
   const pieces: RectangleMarker[] = [];
   const bottom = marker.top + marker.height;
@@ -58,10 +55,6 @@ function clipLineGaps(marker: RectangleMarker, gaps: VerticalBounds[]): Rectangl
   return pieces;
 }
 
-/**
- * 跨行选区可能用一个矩形覆盖多行；按代码行上下边界拆分，才能分别处理不同缩进。
- * 代码区域之外的片段保持原样，避免改变段落、控件以及源码模式的选择显示。
- */
 function clipToCodeRows(marker: RectangleMarker, rows: CodeRowBounds[]): RectangleMarker[] {
   if (marker.width === null) return [marker];
   const bottom = marker.top + marker.height;
@@ -80,9 +73,7 @@ function clipToCodeRows(marker: RectangleMarker, rows: CodeRowBounds[]): Rectang
 }
 
 export const codeSelection = [
-  // 背景层无法改变文字颜色；标记跟随选区更新，使实色主题也能提供可读的反色选区。
   EditorView.decorations.compute(['selection'], state => Decoration.set(
-    // 全文替换映射可能产生端点倒置的瞬时选区；倒置范围没有可绘制内容，不能交给标记装饰。
     state.selection.ranges.filter(range => range.from < range.to).map(range => Decoration.mark({ class: 'fm-selected' }).range(range.from, range.to)),
   )),
   layer({
@@ -92,7 +83,6 @@ export const codeSelection = [
       const ranges = view.state.selection.ranges.filter(range => range.from < range.to);
       if (!ranges.length) return [];
       const scroll = view.scrollDOM.getBoundingClientRect();
-      // RectangleMarker 使用滚动内容坐标；DOM 边框须转换到同一坐标系，并保留缩放比例。
       const originLeft = (view.textDirection === Direction.LTR ? scroll.left : scroll.right - view.scrollDOM.clientWidth * view.scaleX) - view.scrollDOM.scrollLeft * view.scaleX;
       const originTop = scroll.top - view.scrollDOM.scrollTop * view.scaleY;
       const gaps = lineGaps(view, originTop);
@@ -105,7 +95,6 @@ export const codeSelection = [
     },
     update: update => update.docChanged || update.selectionSet || update.viewportChanged || update.transactions.some(transaction => transaction.effects.length > 0),
   }),
-  // drawSelection 继续负责光标和原生选区隐藏；只替换它的背景，保持输入与多选区行为。
   EditorView.baseTheme({
     '.cm-selectionLayer .cm-selectionBackground': { display: 'none' },
     '.fm-selectionLayer': { zIndex: '-2 !important' },

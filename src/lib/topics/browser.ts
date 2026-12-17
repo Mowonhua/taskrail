@@ -1,7 +1,3 @@
-/**
- * 文件职责：在浏览器预览环境中通过 IndexedDB 实现同形 TopicPort。
- * 定义范围：摘要/正文/操作日志分表存储、原子版本冲突校验与幂等保存；不写入 localStorage。
- */
 import { TopicError } from './errors';
 import type {
   CreateTopicInput,
@@ -27,7 +23,6 @@ const TEXT_ENCODER = new TextEncoder();
 export interface BrowserTopicPortOptions {
   /** 自定义 IndexedDB 库名；缺省为 taskrail-topics。 */
   dbName?: string;
-  /** 注入自定义 IDBFactory；缺省使用全局 indexedDB。 */
   indexedDB?: IDBFactory;
 }
 
@@ -215,12 +210,6 @@ function toTopicDocument(summary: TopicSummary, text: string, anchors: readonly 
   };
 }
 
-/**
- * 接口职责：提供与原生数据库同形的浏览器预览持久化端口。
- * 实现要点：
- * - summaries / bodies / operations 分表存储，list() 仅在只读事务中访问 summaries。
- * - 所有写入、版本检查、操作日志记录与删除都在单个 IndexedDB 事务内原子执行。
- */
 export class BrowserTopicPort implements TopicPort {
   private readonly dbName: string;
   private readonly factory?: IDBFactory;
@@ -232,7 +221,6 @@ export class BrowserTopicPort implements TopicPort {
     this.factory = options.indexedDB;
   }
 
-  /** 关闭当前实例持有的数据库连接，便于测试模拟重启或释放句柄。 */
   async close(): Promise<void> {
     const pending = this.dbPromise;
     this.dbPromise = undefined;
@@ -241,7 +229,6 @@ export class BrowserTopicPort implements TopicPort {
       const db = await pending;
       db.close();
     } catch {
-      // 打开失败的句柄无需关闭。
     }
   }
 

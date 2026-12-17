@@ -1,5 +1,3 @@
-//! 文件职责：连接桌面命令与文件基础设施。
-//! 定义范围：Tauri 启动入口和平台命令适配。
 #[cfg(not(target_os = "android"))]
 pub mod agent_cli;
 #[cfg(not(target_os = "android"))]
@@ -41,9 +39,6 @@ use storage::{FileError, FileSnapshot};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-/// 结构职责：保持进程内磁盘操作顺序并持有监听生命周期。
-/// 字段说明：gate 只在后台阻塞线程使用；watchers 由订阅编号显式移除。
-/// 约束条件：同一应用所有写入必须经过 gate，调用方仍须串行提交同文档快照。
 #[derive(Default)]
 struct FileState {
     gate: Arc<Mutex<()>>,
@@ -114,7 +109,6 @@ async fn open_external_link(url: String, app: tauri::AppHandle) -> Result<(), Fi
     .map_err(|error| FileError::new("LINK_OPEN", error.to_string()))?
 }
 
-/// 本地资源打开独立于正文持久化；文件存在性与类型校验在后台线程执行。
 #[tauri::command]
 async fn open_local_document(path: String, app: tauri::AppHandle) -> Result<(), FileError> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -244,8 +238,6 @@ async fn clear_recovery(
     .await
 }
 
-/// 删除仅限应用私有 documents 目录中的 Markdown 副本；必须先结束编辑保存与同步写入。
-/// 路径核验先于草稿清理，拒绝符号链接和越界路径；重复删除视为成功。
 fn delete_managed_document(path: &Path, root: &Path, draft: &Path) -> Result<(), FileError> {
     let root = std::fs::canonicalize(root).map_err(FileError::io)?;
     let parent = path.parent().ok_or_else(|| FileError::new("FILE_PATH", "私有文档路径无效。"))?;
@@ -292,7 +284,6 @@ fn watch_file(
     Ok(watch_id)
 }
 
-/// 保持目录订阅独立于桌面事件总线，使原子替换、删除和重建行为可直接验证。
 fn watch_path(
     path: &Path,
     on_change: impl Fn() + Send + 'static,
@@ -302,7 +293,6 @@ fn watch_path(
         .parent()
         .ok_or_else(|| FileError::new("FILE_PATH", "文件没有父目录。"))?
         .to_path_buf();
-    // 监听父目录才能在原子替换后继续收到通知；读操作事件不能触发再读取的反馈循环。
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let changed = match event {
             Ok(event) => {
@@ -340,7 +330,6 @@ pub fn run() {
         None => return,
     };
     let mut context = tauri::generate_context!();
-    // 插件注册时读取配置；必须在运行前选择通道，正式版不能收到预发布更新。
     let channel = if context.package_info().version.pre.is_empty() {
         "stable"
     } else {
@@ -383,7 +372,6 @@ pub fn run() {
         tauri::async_runtime::spawn(agent_cli::notify::supervise());
         #[cfg(target_os = "windows")]
         single_instance::mark_window(app, &window_key)?;
-        // 窗口此时尚未显示，恢复上次几何不会露出移动过程。
         #[cfg(not(target_os = "android"))]
         window_state::restore(app);
         #[cfg(target_os = "android")]

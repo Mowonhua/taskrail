@@ -1,4 +1,3 @@
-/** 文件职责：验证卡片窗口的几何恢复、串行切换与故障回滚。 */
 import { describe, expect, it, vi } from 'vitest';
 import { currentMonitor, LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/window';
 import { createCardWindowController } from './card-window';

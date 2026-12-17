@@ -1,4 +1,3 @@
-/** 文件职责：验证共享段落解码、边界和局部序列化契约。 */
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { markdown } from '@codemirror/lang-markdown';

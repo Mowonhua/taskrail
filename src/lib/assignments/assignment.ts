@@ -78,7 +78,6 @@ export function assignmentRows(
     }
   }
   const groups = new Map(active);
-  // 锚点按正文顺序排列，子项继承受托范围，只有根行显示操作和状态。
   for (const anchor of anchors) {
     const group = anchor.parentId && groups.get(anchor.parentId);
     if (group) groups.set(anchor.id, group);

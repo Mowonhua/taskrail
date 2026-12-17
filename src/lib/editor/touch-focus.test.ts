@@ -1,4 +1,3 @@
-/** 文件职责：验证手机触摸滑动不聚焦正文、轻点保留系统聚焦，并保留长按选字。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 

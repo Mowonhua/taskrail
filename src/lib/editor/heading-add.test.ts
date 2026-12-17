@@ -1,4 +1,3 @@
-/** 文件职责：验证待办视图标题下新增入口的渲染条件、悬停联动与插入落点。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 
@@ -28,7 +27,6 @@ it('控件内联在标题行末尾，空行照常折叠', () => {
   const text = '## 甲\n\n- [ ] 乙';
   const view = editor(text);
   const headLine = view.view.dom.querySelector('.cm-line[data-heading-line]')!;
-  // 控件内联在标题行内；紧随标题的空行由段落分隔折叠，标题行的下一个可见块就是任务行。
   expect(headLine.querySelector('.fm-heading-add')).toBeTruthy();
   expect(headLine.nextElementSibling?.classList.contains('cm-line')).toBe(true);
   expect(headLine.nextElementSibling?.textContent).toContain('乙');
@@ -49,7 +47,6 @@ it('入口默认关闭，可经控制器开关实时启用与停用', () => {
   off.setHeadingAddEnabled(false);
   expect(off.view.dom.querySelectorAll('.fm-heading-add')).toHaveLength(0);
   expect(off.text).toBe(text);
-  // 停用状态创建的后台项目在恢复时对齐当前开关。
   off.setHeadingAddEnabled(true);
   const stale = off.createState(text, 'todo');
   off.setHeadingAddEnabled(false);

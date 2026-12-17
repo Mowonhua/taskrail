@@ -81,7 +81,6 @@ fn revision(root: &str) -> Result<Option<String>> {
         if (path == &dir && !meta.is_dir()) || (path == &file && !meta.is_file()) {
             return Err(conflict());
         }
-        // 已登记的目录被替换成链接时，不能跟随它更新其他位置的副本。
         if file_identity(&storage::canonical_path(path, false)?)
             != file_identity(&path.to_string_lossy())
         {

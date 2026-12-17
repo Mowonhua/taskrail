@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证发布 CLI 在真实临时目录中读取清单并整理签名资源。
- * 定义范围：多清单版本一致性、缺少说明和完整资源包的 IO 验收。
- */
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

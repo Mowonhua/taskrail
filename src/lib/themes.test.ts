@@ -1,4 +1,3 @@
-/** 文件职责：验证外部主题边界、模式应用和双色约束。 */
 import { describe, expect, it } from 'vitest';
 import { applyTheme, builtInThemes, paletteKeys, parseTheme, validateTheme } from './themes';
 import { validateAppConfig } from './config-validation';
@@ -153,7 +152,6 @@ describe('主题文件', () => {
     const theme = validateTheme({ ...custom(), appearance });
     expect(theme.appearance?.light).not.toHaveProperty('unknown-color');
     const root = document.createElement('div');
-    // 配置验证不替换原对象，应用边界仍须限制写入字段。
     applyTheme(root, { ...theme, appearance }, 'light', false);
     expect(root.style.getPropertyValue('--unknown-color')).toBe('');
     expect(root.style.getPropertyValue('--control-radius')).toBe('0px');

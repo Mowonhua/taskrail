@@ -1,4 +1,3 @@
-/** 文件职责：验证预览控件激活后清除文本选区，同时保留控件动作和正文。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 

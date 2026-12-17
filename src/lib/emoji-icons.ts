@@ -1,7 +1,3 @@
-/**
- * 文件职责：按界面语言懒加载 Unicode 表情数据，并提供分类和关键词搜索。
- * 定义范围：emojibase 数据解析、分类组织与搜索；不渲染界面，也不涉及配置。
- */
 import type { Locale } from './i18n';
 import { recommendedEmojis } from './project-icons';
 
@@ -38,17 +34,10 @@ interface Messages {
 
 const cache = new Map<Locale, Promise<EmojiDataset>>();
 
-/**
- * 函数职责：加载并缓存当前语言的表情全集。
- * 输入说明：locale 只区分受支持的简体中文和英文；数据包随构建产物本地分发。
- * 输出说明：返回已排序的根表情、分类和推荐集合；加载失败由调用方重试。
- * 实现思路：按语言动态导入 emojibase 的紧凑数据和分类文案，避免启动时加载整表。
- */
 export function loadEmojiDataset(locale: Locale): Promise<EmojiDataset> {
   let pending = cache.get(locale);
   if (!pending) {
     pending = load(locale); cache.set(locale, pending);
-    // 失败不保留失败 Promise，选择器重试时可以重新发起加载。
     pending.catch(() => cache.delete(locale));
   }
   return pending;
@@ -76,17 +65,10 @@ async function load(locale: Locale): Promise<EmojiDataset> {
   return { entries, categories, recommended };
 }
 
-/** 当前表情所在分类；自定义输入的新表情可能不在数据集内，由调用方回退到推荐分类。 */
 export function emojiCategoryFor(dataset: EmojiDataset, unicode: string): EmojiCategory | undefined {
   return dataset.categories.find(category => category.emojis.some(entry => entry.unicode === unicode));
 }
 
-/**
- * 函数职责：在 locale 的名称和标签中搜索表情。
- * 输入说明：query 为用户输入，允许大小写和首尾空白；limit 控制单次渲染上限。
- * 输出说明：按精确名称、名称前缀、名称包含、标签命中排序，并返回截断前总数。
- * 实现思路：名称优先级高于标签，同分保持 Unicode 数据顺序。
- */
 export function searchEmojis(dataset: EmojiDataset, query: string, limit = 240): EmojiSearchResult {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return { items: [], total: 0 };

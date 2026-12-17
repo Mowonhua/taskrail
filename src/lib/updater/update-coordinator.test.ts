@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证更新生命周期中的并发、失败恢复和保存边界。
- * 定义范围：使用可控平台端口覆盖下载签名结果及迟到资源释放。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { UpdateCandidate, UpdateOptions } from './contracts';
 import { UpdateCoordinator } from './update-coordinator';
@@ -102,7 +98,6 @@ describe('更新检查与后台下载', () => {
       now.mockReturnValue(2000);
       progress({ downloadedBytes: 600, totalBytes: 1000 });
       expect(f.coordinator.status).toMatchObject({ kind: 'downloading', bytesPerSecond: 500 });
-      // 旧样本滑出窗口后没有可比较基准，速度重新缺省而不是沿用旧值。
       now.mockReturnValue(5000);
       progress({ downloadedBytes: 1600, totalBytes: 1000 });
       expect(f.coordinator.status.bytesPerSecond).toBeUndefined();

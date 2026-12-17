@@ -191,7 +191,6 @@ fn nested_locked_task_sorts_by_identity_even_with_identical_text() {
     let saved = repo.local().save_topic(save_tree(restored, 3)).unwrap();
     assert_eq!(saved.anchors[1].id, LEAF);
     assert_eq!(saved.anchors[2].id, SIBLING);
-    // 自动保存可能把排序和紧随其后的兄弟正文编辑合成一次写入。
     let mut edited = tree();
     edited.text = "- [ ] P\n  - [ ] 编辑\n  - [ ] A\n- [ ] C".into();
     edited.anchors[1].id = SIBLING.into();

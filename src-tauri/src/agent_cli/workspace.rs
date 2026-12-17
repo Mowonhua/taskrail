@@ -174,7 +174,6 @@ fn restrict_connection_acl(file: &fs::File) -> io::Result<()> {
     // 在写入任何凭证前收紧这个临时文件的 ACL。原子替换将连同 ACL 一起移入目标路径。
     unsafe {
         let mut descriptor = null_mut();
-        // OW 是文件所有者，SY 是本机系统账户。P 禁止从父目录继承其他访问权限。
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
             windows_sys::core::w!("D:P(A;;FA;;;OW)(A;;FA;;;SY)"),
             SDDL_REVISION_1,

@@ -34,10 +34,8 @@
   } from './client';
 
   export interface Props {
-    /** 当前管理目标服务（null 表示本机内嵌服务）。 */
     remote: RemoteService | null;
     servicePicker?: Snippet;
-    /** 服务作用域标识；变化时立即清空旧服务的列表、授权与内存凭证。 */
     serviceKey?: string;
     registeredAgentId?: string;
     native?: boolean;
@@ -146,7 +144,6 @@
       const target = remote;
       let list = await listAgents(target);
       if (signal.aborted) return;
-      // 桌面通知可能早于 CLI 兑换配对凭证。
       if (!list.find(item => item.profile.id === agentId)?.hasValidCredential) {
         await new Promise(resolve => setTimeout(resolve, 500));
         if (signal.aborted) return;

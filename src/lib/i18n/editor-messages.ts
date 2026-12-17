@@ -1,4 +1,3 @@
-/** 文件职责：编辑器界面英文文案；所有模板仅用于界面，不转换用户正文。 */
 export const editorMessages: Record<string, string> = {
   "正文编辑": "Text editing",
   "文本格式": "Text format",

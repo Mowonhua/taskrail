@@ -1,13 +1,7 @@
-/**
- * 文件职责：定义主题持久化端口的数据模型、输入参数与错误码类型。
- * 定义范围：与 kernel.md 对齐的主题摘要、正文快照、任务锚点与异步端口接口；不包含持久化实现。
- */
-
 import type { TaskAnchor } from '../editor/task-anchors';
 
 export type { TaskAnchor };
 
-/** 结构职责：承载主题列表所需的轻量元数据，不含正文与任务锚点。 */
 export interface TopicSummary {
   id: string;
   name: string;
@@ -16,13 +10,11 @@ export interface TopicSummary {
   revision: number;
 }
 
-/** 结构职责：承载主题完整读写快照；单一 Markdown 文本含归档内容，锚点按正文顺序排列。 */
 export interface TopicDocument extends TopicSummary {
   text: string;
   anchors: TaskAnchor[];
 }
 
-/** 结构职责：创建主题的边界输入；id 由调用方预先生成 UUID。 */
 export interface CreateTopicInput {
   id: string;
   name: string;
@@ -31,7 +23,6 @@ export interface CreateTopicInput {
   anchors: readonly TaskAnchor[];
 }
 
-/** 结构职责：保存主题正文与任务锚点的边界输入；operationId 用于幂等重试。 */
 export interface SaveTopicInput {
   id: string;
   expectedRevision: number;
@@ -40,10 +31,6 @@ export interface SaveTopicInput {
   anchors: readonly TaskAnchor[];
 }
 
-/**
- * 结构职责：更新主题元数据的边界输入。
- * 约定：icon 为 string 时设置图标，为 null 时清除图标，省略时保持既有图标。
- */
 export interface UpdateTopicInput {
   id: string;
   expectedRevision: number;
@@ -62,16 +49,11 @@ export type TopicErrorCode =
   | 'TOPIC_EXISTS'
   | 'TOPIC_IO';
 
-/** 结构职责：与 Rust 端一致的结构化错误形状。 */
 export interface TopicErrorShape {
   code: string;
   message: string;
 }
 
-/**
- * 接口职责：隔离平台主题持久化实现与应用会话逻辑。
- * 实现要求：写入与版本冲突校验必须原子完成，保留稳定错误码，不把原生端口回退到浏览器存储。
- */
 export interface TopicPort {
   list(): Promise<TopicSummary[]>;
   read(id: string): Promise<TopicDocument>;

@@ -1,4 +1,3 @@
-/** 文件职责：验证画布卡片、局部提交和跨文档会话隔离。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorController, type EditorOptions } from './index';
 import { createCanvasDocument, scanCanvasBlocks, serializeCanvasDocument } from '../canvas/model';
@@ -15,7 +14,6 @@ function editor(text: string, options: Partial<EditorOptions> = {}): EditorContr
   editors.push(instance); return instance;
 }
 const fence = (canvas: CanvasDocument) => `\`\`\`canvas\n${serializeCanvasDocument(canvas)}\n\`\`\``;
-/** 按键必须在内容区冒泡，删除守卫按真实键盘事件路径执行。 */
 function key(instance: EditorController, name: string): void {
   instance.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
 }
@@ -193,7 +191,6 @@ describe('Markdown 内嵌画布', () => {
     const source = `前文\n\n${fence(createCanvasDocument())}\n\n后文`;
     const instance = editor(source, { nativeSelection });
     const block = scanCanvasBlocks(source)[0];
-    // 闭围栏行尾、其后空行及后文段首都紧邻画布，删除键必须整块移除而不是拆开快照。
     for (const position of [block.to, block.to + 1, source.indexOf('后文')]) {
       instance.view.dispatch({ selection: { anchor: position } });
       key(instance, 'Backspace');
@@ -219,7 +216,6 @@ describe('Markdown 内嵌画布', () => {
   it('画布与相邻段落之间隔着空行时，删除键只合并空行而不删画布', () => {
     const source = `前文\n\n${fence(createCanvasDocument())}\n\n\n后文`;
     const after = editor(source);
-    // 隔着一个完整空行时删除键只作用于最近的一行，不能跨过空行删掉画布。
     after.view.dispatch({ selection: { anchor: source.indexOf('后文') } });
     key(after, 'Backspace');
     expect(after.text).toBe(source.replace('\n\n\n后文', '\n\n后文'));
@@ -251,10 +247,8 @@ describe('Markdown 内嵌画布', () => {
   it('画布卡片不与下一段之间残留空行，光标不能停进闭围栏', () => {
     const source = `前文\n\n${fence(createCanvasDocument())}\n\n后文`;
     const instance = editor(source);
-    // 卡片整体替换要连闭围栏后的分隔一起吃掉，否则卡片和下一段之间会多出可点击的一行。
     const direct = [...instance.view.contentDOM.children].filter(child => child.nodeName === 'DIV' && child.classList.contains('cm-line') && !child.textContent?.trim());
     expect(direct).toHaveLength(0);
-    // 从后文上移必须越过闭围栏落到画布之前，不能停在围栏行尾再去改快照。
     instance.view.dispatch({ selection: { anchor: source.indexOf('后文') } });
     key(instance, 'ArrowUp');
     expect(instance.view.state.selection.main.head).toBe(0);
@@ -267,7 +261,6 @@ describe('Markdown 内嵌画布', () => {
     const instance = editor(source);
     dragLayout(instance);
     const card = instance.view.dom.querySelector<HTMLElement>('.fm-canvas-card')!;
-    // 末尾落点位于最后一个可见段落下边缘之外，画布自身不提供落点。
     dragCanvas(instance, card, 120 + 3 * 40 + 32);
     expect(document.querySelector('.fm-drag-preview')?.textContent).toBe('示意');
     expect(document.querySelector<HTMLElement>('.fm-drop-line')!.hidden).toBe(false);
@@ -284,7 +277,6 @@ describe('Markdown 内嵌画布', () => {
     const instance = editor(source);
     dragLayout(instance);
     const card = instance.view.dom.querySelector<HTMLElement>('.fm-canvas-card')!;
-    // 正文底部留白远大于 30px；落点必须覆盖最后一段下方的空白，而不是要求指针停在文字下缘。
     dragCanvas(instance, card, 320);
     expect(document.querySelector<HTMLElement>('.fm-drop-line')!.hidden).toBe(false);
     window.dispatchEvent(new MouseEvent('pointerup', { button: 0 }));

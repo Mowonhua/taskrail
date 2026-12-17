@@ -1,13 +1,5 @@
-/** 文件职责：提供设置下拉菜单共用的锚点定位与展开期间的事件生命周期。 */
-
-/**
- * 函数职责：把已展开的浮层限制在可视视口内；锚点完全离开裁切祖先时请求关闭。
- * 输入说明：调用方须先更新 DOM 并显示 popover，浮层采用 fixed 定位。
- * 输出说明：只更新浮层几何；不改变焦点、选择值或组件的展开状态。
- */
 export function positionAnchoredPopover(trigger: HTMLElement, popup: HTMLElement, close: () => void): void {
   const bounds = trigger.getBoundingClientRect();
-  // 顶层浮层不受父容器裁切；锚点滚出任一裁切祖先时收起，避免菜单脱离字段悬浮。
   for (let ancestor = trigger.parentElement; ancestor; ancestor = ancestor.parentElement) {
     const style = getComputedStyle(ancestor);
     const clip = ancestor.getBoundingClientRect();
@@ -36,12 +28,6 @@ export function positionAnchoredPopover(trigger: HTMLElement, popup: HTMLElement
   popup.style.top = `${placeAbove ? Math.max(viewportTop + margin, bounds.top - gap - popup.getBoundingClientRect().height) : bounds.bottom + gap}px`;
 }
 
-/**
- * 函数职责：在展开期间处理外部按下、滚动和视口变化，返回卸载清理函数。
- * 输入说明：每次展开建立一次监听，收起或卸载时必须调用返回值。
- * 输出说明：外部按下请求关闭，滚动和视口变化重新定位；清理还会退出 manual popover 顶层。
- * 实现思路：不监听 focusout，避免滚动条取得焦点时误关菜单。
- */
 export function observeAnchoredPopover(trigger: HTMLElement, popup: HTMLElement, close: () => void): () => void {
   const position = () => positionAnchoredPopover(trigger, popup, close);
   const onPointerdown = (event: PointerEvent) => {

@@ -1,4 +1,3 @@
-/** 文件职责：验证行内格式边界的输入法编辑不会破坏正文 DOM 或后续编辑能力。 */
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { markdownActionEnabled, runMarkdownAction } from './markdown-actions';

@@ -186,7 +186,6 @@ describe('createTopicBackupController', () => {
       freezeAndReload: () => {
         clearTimeout(pendingTimer);
         reloaded = true;
-        // 模拟 reload 同步派发 beforeunload 与迟到回调
         if (!controller.writebackBlocked) savedConfigs.push('beforeunload-config');
         flushDoc();
       },
@@ -205,7 +204,6 @@ describe('createTopicBackupController', () => {
     expect(reloaded).toBe(true);
     expect(controller.busy).toBe(true);
     expect(controller.writebackBlocked).toBe(true);
-    // 恢复成功后迟到的配置保存、正文保存和列表读取全部被阻断
     expect(persistConfig()).toBe(false);
     flushDoc();
     await new Promise(resolve => setTimeout(resolve, 25));

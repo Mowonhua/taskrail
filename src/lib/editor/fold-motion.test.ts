@@ -1,4 +1,3 @@
-/** 文件职责：验证折叠位移的行关联、降级与交互中断，不依赖浏览器真实动画计时。 */
 import { EditorState } from '@codemirror/state';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FoldMotion } from './fold-motion';

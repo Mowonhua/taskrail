@@ -1,4 +1,3 @@
-/** 文件职责：验证待办稳定 UUID 锚点在真实编辑器事务、重排、归档、撤销及边界替换下的行为。 */
 import { afterEach, describe, expect, it } from 'vitest';
 import { Transaction } from '@codemirror/state';
 import { parseDocument } from '../markdown';
@@ -68,8 +67,8 @@ describe('待办锚点契约与初始化', () => {
 
     const dirtySeed: TaskAnchor[] = [
       seed[0],
-      { ...seed[1], id: seed[0].id }, // 重复 ID 不得复用
-      { ...seed[2], from: seed[2].from + 1 }, // from 不匹配不得复用
+      { ...seed[1], id: seed[0].id },
+      { ...seed[2], from: seed[2].from + 1 },
       { id: '00000000-0000-4000-8000-000000000099', from: 999, marker: 1001, to: 1010, parentId: null },
     ];
     const reloaded = instance.createState(text, 'todo', dirtySeed);
@@ -81,7 +80,6 @@ describe('待办锚点契约与初始化', () => {
     expect(restored[2].id).not.toBe(seed[2].id);
     expect(restored[2].id).toMatch(uuidV4);
 
-    // 切换状态时各自保留独立的锚点快照与撤销历史
     const originalState = instance.state;
     instance.restoreState(reloaded);
     expect(getTaskAnchors(instance.state)).toEqual(restored);
@@ -135,7 +133,6 @@ describe('同名移动与跨列表拖拽', () => {
     expect(instance.undo()).toBe(true);
     expect(assertAnchorsMatchModel(instance).map(anchor => anchor.id)).toEqual([parent.id, child.id, sibling.id, target.id]);
 
-    // 跨不同列表标记相邻列表移动（回归 moveItemPosition 跨列表判定）
     const cross = createEditor('- [ ] 甲\n* [ ] 乙\n');
     const [a, b] = assertAnchorsMatchModel(cross);
     const fromA = cross.model.tasks[0].from;
@@ -192,12 +189,10 @@ describe('归档整理、完成组重排与整组恢复', () => {
     const instance = createEditor(text);
     const [keep, newB, archA, archB] = assertAnchorsMatchModel(instance);
 
-    // 归档 ## B 下的核对账单：必须前插到归档 ## B 顶部，不影响归档 ## A 的身份
     instance.toggleTask(instance.model.tasks[1].from);
     const afterArchive = assertAnchorsMatchModel(instance);
     expect(afterArchive.map(anchor => anchor.id)).toEqual([keep.id, archA.id, newB.id, archB.id]);
 
-    // 从归档恢复 ## A 的核对账单：回到正文 ## A，同时保留 ## B 内两项顺序与身份
     instance.setMode('archive');
     instance.toggleTask(instance.model.tasks[1].from);
     const afterRestore = assertAnchorsMatchModel(instance);
@@ -241,7 +236,6 @@ describe('归档整理、完成组重排与整组恢复', () => {
     expect(archived.map(anchor => anchor.id)).toEqual([parent.id, child1.id, child2.id]);
     expect(archived.map(anchor => anchor.parentId)).toEqual([null, parent.id, parent.id]);
 
-    // 恢复子一：父与子一回到正文，仍完成的子二留在父项完成组下并保留原 UUID 与父锚点
     instance.setMode('archive');
     instance.toggleTask(instance.model.tasks[1].from);
     const restored = assertAnchorsMatchModel(instance);
@@ -283,25 +277,21 @@ describe('常规编辑、缩进、复制、删粘与整页替换边界', () => {
     const instance = createEditor('# 标题\n\n- [ ] 原标题\n- [ ] 第二项\n');
     const [first, second] = assertAnchorsMatchModel(instance);
 
-    // 修改整段标题文字
     const titleFrom = instance.text.indexOf('原标题');
     instance.view.dispatch({ changes: { from: titleFrom, to: titleFrom + 3, insert: '新标题内容' } });
     expect(assertAnchorsMatchModel(instance).map(anchor => anchor.id)).toEqual([first.id, second.id]);
 
-    // 缩进第二项成为第一项子待办
     instance.focusAt(instance.text.indexOf('第二项'));
     expect(indentTask(instance.view, 1)).toBe(true);
     const indented = assertAnchorsMatchModel(instance);
     expect(indented.map(anchor => anchor.id)).toEqual([first.id, second.id]);
     expect(indented[1].parentId).toBe(first.id);
 
-    // 反缩进回到顶层
     expect(indentTask(instance.view, -1)).toBe(true);
     const outdented = assertAnchorsMatchModel(instance);
     expect(outdented.map(anchor => anchor.id)).toEqual([first.id, second.id]);
     expect(outdented[1].parentId).toBe(null);
 
-    // 回车新建同级空任务（必须获得新 UUID，原任务不变）
     instance.focusAt(instance.text.indexOf('新标题内容') + '新标题内容'.length);
     expect(taskEnter(instance.view)).toBe(true);
     const afterEnter = assertAnchorsMatchModel(instance);
@@ -329,18 +319,15 @@ describe('常规编辑、缩进、复制、删粘与整页替换边界', () => {
     const [first, second] = assertAnchorsMatchModel(instance);
     instance.setMode('source');
 
-    // 删除第一行
     const cut = '- [ ] 甲\n';
     instance.view.dispatch({ changes: { from: 0, to: cut.length, insert: '' }, annotations: Transaction.addToHistory.of(true) });
     expect(assertAnchorsMatchModel(instance).map(anchor => anchor.id)).toEqual([second.id]);
 
-    // 粘贴完全相同的文本到末尾：必须新建 UUID
     instance.view.dispatch({ changes: { from: instance.text.length, insert: cut } });
     const pasted = assertAnchorsMatchModel(instance);
     expect(pasted[0].id).toBe(second.id);
     expect(pasted[1].id).not.toBe(first.id);
 
-    // 撤销粘贴 + 撤销删除：恢复原始 UUID
     expect(instance.undo()).toBe(true);
     expect(assertAnchorsMatchModel(instance).map(anchor => anchor.id)).toEqual([second.id]);
     expect(instance.undo()).toBe(true);
@@ -352,17 +339,14 @@ describe('常规编辑、缩进、复制、删粘与整页替换边界', () => {
     const instance = createEditor(text);
     const [first, second] = assertAnchorsMatchModel(instance);
 
-    // 整页替换（即使正文完全相同）不能静默复用旧身份
     instance.setText(text, false);
     const replaced = assertAnchorsMatchModel(instance);
     expect(replaced[0].id).not.toBe(first.id);
     expect(replaced[1].id).not.toBe(second.id);
 
-    // 撤销整页替换恢复原身份
     expect(instance.undo()).toBe(true);
     expect(assertAnchorsMatchModel(instance).map(anchor => anchor.id)).toEqual([first.id, second.id]);
 
-    // 源码替换整个 [ ] 标记也不复用旧身份
     instance.setMode('source');
     instance.view.dispatch({ changes: { from: first.marker, to: first.marker + 3, insert: '[x]' } });
     const bracketReplaced = assertAnchorsMatchModel(instance);
@@ -387,16 +371,13 @@ describe('常规编辑、缩进、复制、删粘与整页替换边界', () => {
     const instance = createEditor('- [ ] 本地\n');
     const [local] = assertAnchorsMatchModel(instance);
 
-    // 本地历史编辑
     const editPos = instance.text.indexOf('本地') + 2;
     instance.view.dispatch({ changes: { from: editPos, insert: '修改' } });
     expect(assertAnchorsMatchModel(instance).map(anchor => anchor.id)).toEqual([local.id]);
 
-    // 穿插一笔不进历史的新增任务
     instance.view.dispatch({ changes: { from: instance.text.length, insert: '- [ ] 远端\n' }, annotations: Transaction.addToHistory.of(false) });
     const [, remote] = assertAnchorsMatchModel(instance);
 
-    // 撤销本地编辑：本地恢复原文字与原 ID，远端新增保留自身 ID
     expect(instance.undo()).toBe(true);
     expect(instance.text).toBe('- [ ] 本地\n- [ ] 远端\n');
     expect(assertAnchorsMatchModel(instance).map(anchor => anchor.id)).toEqual([local.id, remote.id]);
@@ -419,7 +400,6 @@ describe('常规编辑、缩进、复制、删粘与整页替换边界', () => {
     const after = assertAnchorsMatchModel(instance);
 
     expect(after.map(anchor => anchor.id)).toEqual(before.map(anchor => anchor.id));
-    // 编辑点之前的锚点直接复用原对象引用，避免无谓重建
     for (let index = 0; index < 250; index++) expect(after[index]).toBe(before[index]);
     expect(after[250].to).toBe(before[250].to + 2);
     expect(after[251].from).toBe(before[251].from + 2);

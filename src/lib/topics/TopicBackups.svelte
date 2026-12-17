@@ -1,10 +1,6 @@
 <script lang="ts">
   import ProjectIcon from '../ProjectIcon.svelte';
   import Toast from '../Toast.svelte';
-  /**
-   * 文件职责：在次级设置中展示本机主题快照列表，提供立即备份、按条恢复与二次确认交互。
-   * 定义范围：仅原生环境挂载；不直接访问 Tauri 或持久化细节，通过控制器执行写入屏障与重载。
-   */
   import { onMount, tick } from 'svelte';
   import { dismissOnOutsidePress } from '../dialog';
   import { errorMessage } from '../errors';

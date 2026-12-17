@@ -1,14 +1,3 @@
-/**
- * 文件职责：解析 Markdown 文档的本地资源与文件身份。
- * 定义范围：Windows 本地路径解析；协议白名单由编辑器与系统外链端口负责。
- */
-
-/**
- * 函数职责：解析本地图片路径，并保留网络、数据及文档内锚点。
- * 输入说明：documentPath 来自文件关联，resource 来自 Markdown 链接；convert 由平台提供。
- * 输出说明：本地路径经过 convert，其他 URI 保持原值。
- * 实现思路：按文件 URL 规则合并父目录和相对路径，再转换为平台路径。
- */
 export function resolveDocumentResource(documentPath: string, resource: string, convert: (path: string) => string): string {
   if (/^(?:https?:|mailto:|data:|#)/i.test(resource)) return resource;
   if (resource.startsWith('//')) return `https:${resource}`;
@@ -17,7 +6,6 @@ export function resolveDocumentResource(documentPath: string, resource: string, 
   const base = document.startsWith('//') ? `file:${document}` : document.startsWith('/') ? `file://${document}` : `file:///${document}`;
   const relative = /^[a-z]:\//i.test(target) ? `file:///${target}` : target;
   const url = new URL(relative, encodeURI(base).replace(/#/g, '%23').replace(/\?/g, '%3F'));
-  // 单独保留损坏的百分号序列，避免一个无效资源地址使整份编辑器预览抛错。
   let path = url.pathname.replace(/(?:%[\da-f]{2})+/gi, encoded => {
     try { return decodeURIComponent(encoded); } catch { return encoded; }
   });
@@ -26,10 +14,6 @@ export function resolveDocumentResource(documentPath: string, resource: string, 
   return convert(path);
 }
 
-/**
- * 函数职责：生成项目关联共用的文件身份键，忽略路径分隔符与大小写差异。
- * 约束条件：沿用应用现有的 Windows 路径语义；不解析相对段、符号链接或访问文件系统。
- */
 export function documentPathKey(path: string): string {
   return path.replace(/\\/g, '/').toLocaleLowerCase();
 }

@@ -1,7 +1,3 @@
-/**
- * 文件职责：提供连接服务、主题共享与 Agent 管理界面的英文文案。
- * 定义范围：仅包含协作模块新增的界面字符串；与既有词典重复的通用词继续复用既有译文。
- */
 export const collaborationMessages: Readonly<Record<string, string>> = {
   "主题标识无效。": "Invalid topic ID.",
   "连接未能保存到此设备。": "Could not save connections on this device.",

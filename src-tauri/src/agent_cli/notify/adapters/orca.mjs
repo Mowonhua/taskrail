@@ -24,7 +24,6 @@ function invoke(executable, args) {
   });
   if (result.error || result.signal) throw new Error('无法调用 Orca');
   const response = JSON.parse(result.stdout);
-  // 只有明确拒绝即时追加时才能改为排队。超时或回执丢失时不能直接再发一次。
   if (args.includes('--now') && response.error?.code === 'agent_unavailable') {
     return { status: 'refused' };
   }
@@ -83,7 +82,6 @@ function deliver() {
     throw new Error('无效的 Taskrail 通知');
   }
 
-  // 后台按绑定串行投递，不同绑定使用独立的状态文件。
   const directory = join(dirname(fileURLToPath(import.meta.url)), 'orca-state');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const scope = digest(bindingId, agentId, bot);
@@ -102,7 +100,6 @@ function deliver() {
     if (current) {
       send(executable, current.id, message);
     } else {
-      // 创建后查找会话可能暂时失败，重试时先查找同次投递的标记。
       const subject = 'Taskrail ' + digest(key, idempotencyKey).slice(0, 20);
       const matches = chat => !chat.home && (chat.title?.includes(subject) || chat.lastAsked?.includes(subject));
       let created = chats.find(matches);

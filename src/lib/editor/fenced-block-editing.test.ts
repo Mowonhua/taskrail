@@ -1,4 +1,3 @@
-/** 文件职责：通过实际编辑器按键验证代码与公式共用的块内输入和空块删除。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { paragraphLayout } from './paragraphs';

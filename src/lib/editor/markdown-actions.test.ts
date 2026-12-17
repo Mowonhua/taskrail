@@ -1,4 +1,3 @@
-/** 文件职责：验证 Markdown 菜单动作的局部编辑、安全边界和撤销契约。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorSelection } from '@codemirror/state';
 import { EditorController } from './index';

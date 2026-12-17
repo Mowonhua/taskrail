@@ -1,7 +1,3 @@
-/**
- * 文件职责：承载正文右键菜单及其编辑意图，复用 CodeMirror 事务与剪贴板过滤契约。
- * 定义范围：菜单生命周期、选区定位、编辑操作和异步意图失效保护。
- */
 import { EditorSelection, type EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { isolateHistory, redoDepth, selectAll, undoDepth } from '@codemirror/commands';
@@ -17,13 +13,7 @@ import type { TaskAnchor } from './task-anchors';
 const submenuLabels = { paragraph: '段落', insert: '插入', delegate: '委托给' };
 type SubmenuGroup = keyof typeof submenuLabels;
 
-/**
- * 结构职责：记录正文菜单的二级面板及其返回锚点。
- * 字段说明：trigger 属于主菜单；panel 进入顶层，不受主菜单滚动裁切。
- * 约束条件：同一时间仅打开一个面板，主菜单关闭时一起释放。
- */
 interface Submenu { trigger: HTMLButtonElement; panel: HTMLDivElement; dispose?: () => void }
-/** 菜单元数据仅描述动作入口；语法可用性、活动态与写入契约由共享 Markdown 命令决定。 */
 interface MarkdownEntry { action: MarkdownAction; label: string; glyph?: string }
 const inlineEntries: readonly MarkdownEntry[] = [
   { action: 'bold', label: '粗体', glyph: 'B' }, { action: 'italic', label: '斜体', glyph: 'I' },
@@ -40,37 +30,22 @@ const insertEntries: readonly MarkdownEntry[] = [
   { action: 'mathBlock', label: '公式块' }, { action: 'horizontalRule', label: '分隔线' },
 ];
 
-/** 菜单只提供正文编辑动作；模式切换和项目操作继续由应用管理。 */
 type MenuCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll';
 interface MenuEntry { command: MenuCommand; label: string; shortcut?: string; enabled: boolean }
 
-// ==================== 接口和抽象契约 ====================
-/**
- * 接口职责：注入正文菜单需要的历史与反馈能力。
- * 调用方：唯一 EditorController。
- * 实现要求：历史命令保留归档的受控撤销能力，剪贴板失败通过状态端口反馈。
- */
 export interface ContextMenuOptions {
   clipboard: ClipboardPort;
   undo: () => boolean;
   redo: () => boolean;
   onStatus?: (message: string) => void;
-  /** 画布复用控制器的同一插入与删除命令；缺省时菜单不显示画布入口。 */
   canvas?: { canInsert(): boolean; insert(): boolean; remove(from: number): boolean };
 }
 
-// ==================== 函数和方法定义 ====================
-/**
- * 接口职责：管理一个编辑视图的正文菜单与异步剪贴板意图。
- * 调用方：EditorController 生命周期及更新监听器。
- * 实现要求：关闭时不抢外部焦点；状态替换与卸载必须使待提交剪切、粘贴失效。
- */
 export class EditorContextMenu {
   private popup: HTMLDivElement | null = null;
   private submenu: Submenu | null = null;
   private generation = 0;
   private disposed = false;
-  /** 本次菜单指向的画布起点；只在打开瞬间读取，关闭后不得沿用旧坐标。 */
   private canvasFrom?: number;
   private task?: TaskAnchor;
   constructor(private readonly view: EditorView, private readonly options: ContextMenuOptions) {
@@ -86,19 +61,7 @@ export class EditorContextMenu {
     window.visualViewport?.addEventListener('resize', this.invalidate);
     window.visualViewport?.addEventListener('scroll', this.invalidate);
   }
-  /**
-   * 函数职责：关闭菜单并取消尚未提交的剪贴板编辑意图。
-   * 输入说明：由项目、正文、模式或选区变化及销毁路径调用。
-   * 输出说明：仅移除浮层和监听，不修改正文或外部焦点。
-   * 实现思路：递增意图代数，清理菜单专属事件。
-   */
   invalidate = (): void => { this.generation++; this.close(); };
-  /**
-   * 函数职责：释放正文菜单拥有的事件和浮层。
-   * 输入说明：控制器销毁时调用一次。
-   * 输出说明：异步返回不得再访问已卸载的视图。
-   * 实现思路：先取消意图，再解绑编辑视图上的入口事件。
-   */
   destroy(): void {
     this.disposed = true; this.invalidate();
     this.view.dom.removeEventListener('mousedown', this.rightMouseDown, true);
@@ -114,7 +77,6 @@ export class EditorContextMenu {
     window.visualViewport?.removeEventListener('scroll', this.invalidate);
   }
 
-  /** 待办标记和行身共用菜单，普通列表标记保留独立的结构菜单。 */
   private ownsTarget(target: EventTarget | null): boolean {
     return target instanceof Element && this.view.dom.contains(target)
       && !target.closest('input, textarea, select, .fm-task-comments')
@@ -165,12 +127,6 @@ export class EditorContextMenu {
     this.submenu?.panel.remove(); this.submenu = null;
   }
 
-  /**
-   * 函数职责：展示依赖当前语法上下文的 Markdown 二级动作。
-   * 输入说明：trigger 为主菜单项，group 决定段落转换或结构插入动作。
-   * 输出说明：不修改正文，键盘右键打开时移入面板，左键或 Escape 返回锚点。
-   * 实现思路：复用主题浮层，按窗口剩余空间向右或左展开并钳位。
-   */
   private openSubmenu(trigger: HTMLButtonElement, group: SubmenuGroup, focus: boolean): void {
     if (trigger.getAttribute('aria-disabled') === 'true') return;
     if (this.submenu?.trigger === trigger) {
@@ -249,7 +205,6 @@ export class EditorContextMenu {
     const button = document.createElement('button');
     button.type = 'button'; button.tabIndex = -1; button.dataset.command = entry.command;
     button.setAttribute('role', 'menuitem'); button.setAttribute('aria-label', translate(entry.label));
-    // 禁用项可接收焦点，辅助技术仍能发现操作；激活时再次校验，禁止修改正文。
     button.setAttribute('aria-disabled', String(!entry.enabled));
     button.title = `${translate(entry.label)}${entry.shortcut ? ` (${entry.shortcut})` : ''}`;
     const label = document.createElement('span'); label.textContent = translate(entry.label); button.append(label);
@@ -288,14 +243,12 @@ export class EditorContextMenu {
       { command: 'cut', label: '剪切', shortcut: `${modifier} X`, enabled: writable && selected },
       { command: 'copy', label: '复制', shortcut: `${modifier} C`, enabled: selected },
       { command: 'paste', label: '粘贴', shortcut: `${modifier} V`, enabled: writable },
-      // 画布快照不能被拆开编辑，命中画布时删除动作整块移除，不要求先选中。
       { command: 'delete', label: '删除', enabled: writable && (selected || this.canvasFrom !== undefined && !!this.options.canvas) },
       { command: 'selectAll', label: '全选', shortcut: `${modifier} A`, enabled: state.doc.length > 0 },
     ];
     return entries;
   }
 
-  /** 鼠标菜单锚定点击处，键盘菜单锚定当前选区；顶层浮层避免正文容器裁切。 */
   private reveal(point: { x: number; y: number } | null, event: MouseEvent | KeyboardEvent): void {
     this.invalidate();
     const element = event.target instanceof Element ? event.target : null;
@@ -307,7 +260,6 @@ export class EditorContextMenu {
     this.canvasFrom = from !== undefined && this.options.canvas ? Number(from) : undefined;
     if (point && !card && !marker && event instanceof MouseEvent) {
       const geometricPosition = this.view.posAtCoords(point, false);
-      // 空段落及底部留白的源文身份由已有指针定位端口决定，不能使用几何近邻覆盖它。
       const position = this.view.plugin(markerGestures)?.contextPosition(event, geometricPosition) ?? geometricPosition;
       if (position !== null) taskPosition = position;
       if (position !== null && !this.view.state.selection.ranges.some(range => !range.empty && position >= range.from && position <= range.to)) {
@@ -350,8 +302,6 @@ export class EditorContextMenu {
   }
 
   private appendEditingCommands(menu: HTMLElement): void {
-    // 常用行内格式与编辑动作紧凑横排，结构能力按语义分入二级面板。
-    // 只读或字面块省略无可用 Markdown 能力的区域，不将无关操作铺满菜单。
     if (inlineEntries.some(entry => markdownActionEnabled(this.view, entry.action))
       || [...paragraphEntries, ...insertEntries].some(entry => markdownActionEnabled(this.view, entry.action))) {
       const formats = document.createElement('div'); formats.className = 'fm-menu-grid fm-format-row';
@@ -372,14 +322,12 @@ export class EditorContextMenu {
   }
 
   private positionMenu(menu: HTMLElement, x: number, y: number, trigger?: DOMRect): void {
-    // 尺寸必须在浮层显示后测量；小窗口允许菜单内部滚动，四边保留安全间距。
     const viewport = window.visualViewport;
     const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
     const width = viewport?.width ?? window.innerWidth, height = viewport?.height ?? window.innerHeight;
     menu.style.maxWidth = `${Math.max(0, width - 16)}px`;
     menu.style.maxHeight = `${Math.max(0, height - 16)}px`;
     const size = menu.getBoundingClientRect();
-    // 二级面板优先向右展开，右侧不足则翻到左侧；窄窗口最后统一钳位。
     if (trigger && x + size.width > left + width - 8) x = trigger.left - size.width - 4;
     menu.style.left = `${Math.max(left + 8, Math.min(x, left + width - size.width - 8))}px`;
     menu.style.top = `${Math.max(top + 8, Math.min(y, top + height - size.height - 8))}px`;
@@ -391,7 +339,6 @@ export class EditorContextMenu {
     const active = document.activeElement as HTMLButtonElement;
     const grid = active?.parentElement?.classList.contains('fm-menu-grid') ? active.parentElement : null;
     const canMoveLeft = grid && [...grid.querySelectorAll('button')].indexOf(active) > 0;
-    // 标题网格内的左键先移动到前一项；网格起点或普通二级菜单项才返回主菜单。
     if (this.submenu && panel === this.submenu.panel && (event.key === 'Escape' || event.key === 'ArrowLeft' && !canMoveLeft)) {
       event.preventDefault(); event.stopPropagation();
       const trigger = this.submenu.trigger; this.closeSubmenu(); trigger.focus({ preventScroll: true }); return;
@@ -418,7 +365,6 @@ export class EditorContextMenu {
     buttons[index]?.focus();
   };
 
-  /** 等待剪贴板期间允许焦点事务；正文、选区、模式或生命周期变化后取消旧编辑意图。 */
   private currentIntent(state: EditorState, generation: number): boolean {
     const current = this.view.state;
     return !this.disposed && generation === this.generation && current.doc === state.doc
@@ -431,7 +377,6 @@ export class EditorContextMenu {
     if (!this.entries().find(entry => entry.command === command)?.enabled) return;
     const canvasFrom = this.canvasFrom;
     this.close(); this.view.focus();
-    // 画布删除不依赖选区：仅在无选中文本时把删除解释为整块移除，有选区仍按原文删除。
     if (command === 'delete' && canvasFrom !== undefined && this.view.state.selection.ranges.every(range => range.empty)) { this.options.canvas?.remove(canvasFrom); return; }
     const state = this.view.state, generation = ++this.generation;
     try {
@@ -459,11 +404,9 @@ export class EditorContextMenu {
       if (command === 'copy' || command === 'cut') {
         let text = state.selection.ranges.filter(range => !range.empty).map(range => state.sliceDoc(range.from, range.to)).join(state.lineBreak);
         for (const filter of state.facet(EditorView.clipboardOutputFilter)) text = filter(text, state);
-        // 写入成功之前不删除正文；失败或目标已变化时保留原文。
         await this.options.clipboard.writeText(text);
         if (command === 'copy' || !this.currentIntent(state, generation)) return;
       }
-      // 源码写保护和隐藏分区过滤仍经过普通事务管线，禁止 bypass filter。
       this.view.dispatch({ ...state.replaceSelection(''), userEvent: command === 'cut' ? 'delete.cut' : 'delete.selection', annotations: isolateHistory.of('full'), scrollIntoView: true });
     } catch {
       if (this.currentIntent(state, generation)) this.options.onStatus?.(translate(command === 'paste' ? '无法读取剪贴板' : '无法写入剪贴板'));

@@ -1,7 +1,3 @@
-/**
- * 文件职责：为单篇 Markdown 文档提供按原始正文分区与 UTF-16 坐标的纯函数全文检索。
- * 定义范围：主题名、各级标题、普通段落、列表、待办正文检索；排除父子重复命中与内部标记。
- */
 import type { SyntaxNode } from '@lezer/common';
 import type { DocumentModel, DocumentPartition, DocumentSearchOptions, DocumentSearchResult, ListItem } from './types';
 import { archiveSections, type ArchiveSection } from './archive';
@@ -39,7 +35,6 @@ function isCanvasFence(node: SyntaxNode, text: string): boolean {
   return !!info && text.slice(info.from, info.to).trim() === 'canvas';
 }
 
-/** 收集范围内所有语法标记、HTML 注释及画布围栏，避免内部标记参与搜索或进入摘要。 */
 function collectExcludedRanges(model: DocumentModel, from: number, to: number, extra: readonly TextRange[] = []): TextRange[] {
   const excluded: TextRange[] = [...extra];
   model.tree.iterate({
@@ -69,7 +64,6 @@ function collectExcludedRanges(model: DocumentModel, from: number, to: number, e
   return mergeExclusions(excluded, from, to);
 }
 
-/** 提取去除内部标记后的纯文本，并保留每段对应的原始 UTF-16 坐标映射。 */
 function extractCleanText(model: DocumentModel, from: number, to: number, extra: readonly TextRange[] = []): CleanText {
   if (from >= to) return { text: '', segments: [] };
   const excluded = collectExcludedRanges(model, from, to, extra);
@@ -106,7 +100,6 @@ function collapseSpaces(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-/** 截取字符串时不拆断 UTF-16 代理对，避免表情符号在摘要首尾产生乱码。 */
 function safeSlice(value: string, start: number, end: number): string {
   let from = Math.max(0, start);
   let to = Math.min(value.length, end);
@@ -161,15 +154,9 @@ function firstMatchOffset(clean: CleanText, terms: readonly string[], fallback: 
 }
 
 function childListRange(parent: ListItem, child: ListItem): TextRange {
-  // 同行嵌套列表标记（如 `- - nested`）时只排除子项自身范围，避免吞掉父项首行。
   return { from: child.moveFrom > parent.firstLineTo ? child.moveFrom : child.from, to: child.moveTo };
 }
 
-/**
- * 函数职责：对单篇文档执行全文搜索，按原始正文分区与 UTF-16 坐标返回统一命中。
- * 输入说明：query 按空白拆词并要求全部命中；空查询返回空数组；topicArchived 且未开启 includeArchived 时直接返回空数组。
- * 输出说明：按文档顺序返回主题名、标题、待办、普通列表与正文段落命中，不包含父子重复命中及注释/画布/系统归档头等内部标记。
- */
 export function searchDocument(model: DocumentModel, query: string, options: DocumentSearchOptions = {}): DocumentSearchResult[] {
   const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
@@ -226,7 +213,6 @@ export function searchDocument(model: DocumentModel, query: string, options: Doc
   }
 
   if (tasksOnly) {
-    // 只搜待办时沿用任务语义：每个待办排除其嵌套待办子树，保留自身附属段落与普通子列表。
     const nestedTasks = new Map<number, ListItem[]>();
     const ancestors: ListItem[] = [];
     for (const task of model.tasks) {
@@ -298,7 +284,6 @@ export function searchDocument(model: DocumentModel, query: string, options: Doc
     visitNestedLists(node);
   };
 
-  /** 列表项自身已覆盖其直接正文；递归只深入子列表容器，避免对子段落产生父子重复命中。 */
   const visitNestedLists = (node: SyntaxNode): void => {
     for (let child = node.firstChild; child; child = child.nextSibling) {
       if (child.name === 'ListItem') visitListItem(child);
@@ -322,7 +307,6 @@ export function searchDocument(model: DocumentModel, query: string, options: Doc
       const partition: DocumentPartition = heading.section ? 'archive' : 'todo';
       const archived = partition === 'archive' || topicArchived;
       if (!includeArchived && archived) return;
-      // 活跃区与主题名完全一致的一级标题已由主题名命中覆盖，避免同一位置返回两条重复结果。
       if (partition === 'todo' && heading.level === 1 && topicName && heading.cleanText === topicName) return;
       if (!matchesAll(heading.cleanText, terms)) return;
       results.push({

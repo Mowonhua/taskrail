@@ -25,7 +25,6 @@ impl TopicRepository {
                     })?;
                 let result = op(tx)?;
                 if self.inbox_events.receiver_count() > 0 {
-                    // 强制按新增行的主键范围读取，避免 DISTINCT 扫描整个收件人索引。
                     let mut stmt = tx.prepare(
                         "SELECT DISTINCT recipient FROM topic_inbox NOT INDEXED WHERE id>?1",
                     )?;
@@ -56,7 +55,6 @@ impl TopicAccess<'_> {
             let agent = self.agent_id(tx)?;
             match (status, challenge) {
                 ("active" | "error", None) => {
-                    // 连通性和验证结果独立，恢复连接不能代替验证码确认。
                     tx.execute(
                         "INSERT INTO agent_notifications(agent_id,status,failed,last_seen)
                          VALUES (?1,'pending',?2,unixepoch())

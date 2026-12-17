@@ -141,7 +141,6 @@ struct PendingSession {
 pub(crate) struct PendingSessions(Mutex<HashMap<String, PendingSession>>);
 
 impl PendingSessions {
-    // 只为本次远端认证结果保留摘要，避免将任意 IPC 传入的令牌绑定到另一服务。
     pub(super) fn remember(&self, remote: Remote, signed: &Value) -> Result<()> {
         let SignedIn {
             service_key,
@@ -175,7 +174,6 @@ impl Vault {
         let Some(bytes) = self.load()? else {
             return Ok(Snapshot::default());
         };
-        // 仅保存过连接列表的凭据库默认关闭自动注册。
         let snapshot: Snapshot = if bytes.first() == Some(&b'[') {
             Snapshot {
                 connections: serde_json::from_slice(&bytes).map_err(|_| unavailable())?,
@@ -277,7 +275,6 @@ pub(crate) fn agent_services() -> Result<HashMap<String, String>> {
     if bytes.first() == Some(&b'[') {
         return Ok(HashMap::new());
     }
-    // 仅反序列化服务索引，不向 Agent 暴露用户会话。
     #[derive(Deserialize)]
     struct Index {
         #[serde(default)]

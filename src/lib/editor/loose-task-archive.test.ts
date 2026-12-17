@@ -1,4 +1,3 @@
-/** 文件职责：核验松散任务列表末项完成后的祖先、选区和后台语法模型。 */
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { parseDocument, taskIsArchived } from '../markdown';

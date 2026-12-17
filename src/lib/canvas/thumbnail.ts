@@ -1,18 +1,7 @@
-/**
- * 文件职责：为折叠画布生成轻量内容预览。
- * 定义范围：安全 SVG 绘制与可见控件的图片资源生命周期，不加载白板引擎。
- */
 import type { CanvasAsset, CanvasDocument } from './types';
 
-/** 接口职责：将预览 DOM 与附件资源的释放绑定；控件卸载后不再创建图片 URL。 */
 export interface CanvasThumbnail { element: SVGSVGElement; dispose(): void }
 
-/**
- * 函数职责：按画布内容边界生成文字、图形、线条与图片预览。
- * 输入说明：canvas 为已校验快照；图片读取端口可省略，失败时保留占位图。
- * 输出说明：返回独立 SVG 和幂等释放操作；不产生正文事务。
- * 实现思路：用 SVG 原语呈现内容，图片按引用去重并串行恢复。
- */
 export function createCanvasThumbnail(canvas: CanvasDocument, resolveImage?: (asset: CanvasAsset) => Promise<Blob>): CanvasThumbnail {
   const svg = node('svg', { class: 'fm-canvas-thumbnail', 'aria-hidden': 'true', preserveAspectRatio: 'xMidYMid meet' });
   const elements = canvas.elements.filter(element => !element.isDeleted);
@@ -38,7 +27,6 @@ export function createCanvasThumbnail(canvas: CanvasDocument, resolveImage?: (as
     svg.setAttribute('viewBox', `${left - padding} ${top - padding} ${width + padding * 2} ${height + padding * 2}`);
     for (const element of elements) svg.append(draw(element, imageNodes));
   }
-  // 控件只在可见窗口创建。按引用去重、串行读取，避免多图预览同时分配原始附件副本。
   void (async () => {
     if (!resolveImage) return;
     for (const [id, images] of imageNodes) {
@@ -53,7 +41,7 @@ export function createCanvasThumbnail(canvas: CanvasDocument, resolveImage?: (as
           image.setAttribute('href', url);
           image.closest('[data-element]')?.querySelector('[data-image-placeholder]')?.setAttribute('visibility', 'hidden');
         }
-      } catch { /* 附件不可用时保留几何占位，不阻塞正文阅读或显示错误弹窗。 */ }
+      } catch { }
     }
   })();
   return { element: svg, dispose() {
@@ -65,14 +53,12 @@ export function createCanvasThumbnail(canvas: CanvasDocument, resolveImage?: (as
 }
 
 const ns = 'http://www.w3.org/2000/svg';
-/** SVG 属性来自已校验几何；文字只通过 textContent 写入，不解释为 HTML。 */
 function node<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
   const element = document.createElementNS(ns, tag);
   for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value));
   return element;
 }
 
-/** 保存的填充色可直接用于静态预览；描边和文字沿用主题前景，保证浅深背景下可辨认。 */
 function fillColor(value: unknown): string {
   return typeof value === 'string' && /^(?:#[a-f\d]{3,8}|rgba?\([\d.,%\s]+\))$/i.test(value) ? value : 'none';
 }
@@ -114,7 +100,6 @@ function draw(element: Record<string, unknown>, images: Map<string, SVGImageElem
       group.firstElementChild?.setAttribute('data-image-placeholder', 'true');
       const image = node('image', { width, height, preserveAspectRatio: 'none' });
       const crop = element.crop as Record<string, number> | undefined;
-      // 裁切只改变预览窗口，仍复用原始附件；翻转作用于窗口外层，保留裁切坐标。
       const flipped = node('g'); group.append(flipped);
       if (Array.isArray(element.scale)) flipped.setAttribute('transform', `translate(${element.scale[0] === -1 ? width : 0} ${element.scale[1] === -1 ? height : 0}) scale(${element.scale[0] === -1 ? -1 : 1} ${element.scale[1] === -1 ? -1 : 1})`);
       let imageHost: SVGElement = flipped;

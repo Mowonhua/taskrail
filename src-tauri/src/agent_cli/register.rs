@@ -62,7 +62,6 @@ pub(super) async fn register(name: &str, as_json: bool) -> Result<(), ToolError>
         .to_str()
         .ok_or_else(|| config_error("程序路径必须为有效的 Unicode 文本。"))?;
     let directory = stdio_store()?;
-    // 先确认能创建私有文件，避免在无法保存凭证时创建账户。
     fs::create_dir_all(&directory)
         .and_then(|_| private_temp_file(&directory))
         .map_err(|_| config_error("无法写入 Agent 绑定目录。"))?;

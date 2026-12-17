@@ -1,4 +1,3 @@
-/** 文件职责：验证完成子任务整体摘要的真实预览、可达性和历史行为。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { hiddenContentRanges } from './visibility';

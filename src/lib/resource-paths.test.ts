@@ -1,4 +1,3 @@
-/** 文件职责：验证图片路径相对于 Markdown 文件而不是应用安装目录解析。 */
 import { describe, expect, it } from 'vitest';
 import { resolveDocumentResource } from './resource-paths';
 const convert = (path: string) => `asset:${path}`;

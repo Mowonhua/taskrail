@@ -210,7 +210,6 @@ pub(super) fn referenced_assets(text: &str) -> Vec<CanvasAsset> {
     assets
 }
 
-// 对齐前端 parseCanvasDocument，只接受完整的版本 1 快照，保留撤销需要的文件引用。
 fn canvas_files(source: &str) -> Option<Vec<CanvasAsset>> {
     let canvas = serde_json::from_str::<Value>(source).ok()?;
     if canvas["version"] != 1 || canvas["id"].as_str()?.is_empty() || !canvas["title"].is_string() {

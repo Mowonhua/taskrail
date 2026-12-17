@@ -1,4 +1,3 @@
-/** 文件职责：验证输入法一次提交成对符号后光标落在符号中心，且不干扰普通输入。 */
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorController } from './index';
 
@@ -54,7 +53,6 @@ describe('输入法成对符号光标居中', () => {
     expect(instance.text).toBe('- [ ] 任务');
   });
 
-  /** 单个符号的补齐由 bracket-completion.test.ts 覆盖，这里只确认本扩展不改写非整对提交。 */
   it('非整对提交保持默认光标位置', async () => {
     for (const inserted of ['ab', '（（']) {
       const instance = editor('- [ ] 任务');

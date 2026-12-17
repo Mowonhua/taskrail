@@ -36,7 +36,6 @@ describe('同步三方合并', () => {
     const desktop = content('# 本周\n\n- [ ] 丙\n- [ ] 丁\n\n# 归档\n\n- [x] 甲\n- [x] 乙\n');
     const added = ['戊一', '戊二', '戊三', '戊四', '戊五', '戊六'].map(title => `- [ ] ${title}\n`).join('');
     const phone = content(base.text + added);
-    // 归档移动不是文本冲突：两端新增都保留，新增章节排在新增任务之后。
     const merged = content('# 本周\n\n- [ ] 丙\n' + added + '- [ ] 丁\n\n# 归档\n\n- [x] 甲\n- [x] 乙\n');
     expect(mergeContent(base, desktop, phone)).toEqual(merged);
     expect(mergeContent(base, phone, desktop)).toEqual(merged);
@@ -44,10 +43,8 @@ describe('同步三方合并', () => {
   it('排序移动与并行说明修改合并，搬运覆盖另一端改动时保留冲突', () => {
     const base = content('- [ ] 任务\n\n  说明\n\n- [ ] 其他\n');
     const phone = content(base.text.replace('说明', '新的说明'));
-    // 只把任务移到前面：两端改动的字符区间不重叠，双方改动都保留。
     expect(mergeContent(base, content('- [ ] 其他\n\n- [ ] 任务\n\n  说明\n'), phone))
       .toEqual(content('- [ ] 其他\n\n- [ ] 任务\n\n  新的说明\n'));
-    // 归档把说明搬进新章节：搬运覆盖了另一端改动的字符，无法区分移动与无关增删，仍要求选择。
     expect(mergeContent(base, content('- [ ] 其他\n\n# 归档\n\n- [x] 任务\n\n  说明\n'), phone)).toBeNull();
   });
   it('删除与并行修改落在同一段内容时保留冲突', () => {
@@ -68,7 +65,6 @@ describe('同步三方合并', () => {
     const hunks = diffHunks(base, desktop, phone);
     expect(hunks.map(hunk => [hunk.kind, hunk.local, hunk.remote])).toEqual([['local', '- [ ] 甲改\n', '- [ ] 甲\n'], ['remote', '', '- [ ] 丙\n']]);
     expect(defaultChoices(hunks)).toEqual(['local', 'remote']);
-    // 逐块改用另一端就是逐块放弃对应改动，未改动的一侧取祖先原文。
     expect(assembleMerge(base, hunks, ['remote', 'local'])).toBe(base);
     expect(() => assembleMerge(base, hunks, ['union', 'remote'])).toThrow('SYNC_INVALID');
     expect(mergeContent(content(base), content(desktop), content(phone))).toEqual(content('- [ ] 甲改\n- [ ] 乙\n- [ ] 丙\n'));
@@ -76,7 +72,6 @@ describe('同步三方合并', () => {
   it('两端改动结果相同时差异块直接采纳', () => {
     const base = '# 工作清单\n\n提交发布说明。\n';
     const changed = '# 工作清单\n\n提交发布说明，附上更新日志。\n';
-    // 两端改了同一段内容但结果一致：不需要用户选择，任一端文本都能收敛到同一正文。
     const hunks = diffHunks(base, changed, changed);
     expect(hunks.map(hunk => hunk.kind)).toEqual(['same']);
     expect(defaultChoices(hunks)).toEqual(['local']);

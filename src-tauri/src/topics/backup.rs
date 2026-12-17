@@ -21,7 +21,6 @@ use std::{
 
 const DAY: u64 = 86_400_000;
 const KEEP_AUTOMATIC: usize = 7;
-// 按本机业务表选择数据。认证、同步及其他服务表留在活跃库。
 const TABLES: &[&str] = &[
     "topics",
     "topic_task_ids",
@@ -296,7 +295,6 @@ impl LocalStore {
                 if !copied.contains(&asset.id) {
                     let bytes = match canvas_assets::read(&document, &asset) {
                         Ok(bytes) => bytes,
-                        // 丢失的图片不妨碍创建恢复前的安全副本，现存文件损坏仍须报错。
                         Err(error) if error.code == "FILE_NOT_FOUND" => continue,
                         Err(error) => return Err(TopicError::storage(error.message)),
                     };
@@ -379,7 +377,6 @@ impl LocalStore {
             canvas_assets::put(&document, bytes, &mime)
                 .map_err(|e| TopicError::storage(e.message))?;
         }
-        // 旧快照没有逐主题上传凭证，保留活跃库原有授权。新凭证必须有同一快照的实物图片。
         if conn
             .prepare(
                 "SELECT 1 FROM snapshot.sqlite_schema WHERE type='table' AND name='image_topics'",
@@ -399,7 +396,6 @@ impl LocalStore {
 }
 
 fn restore_topics(conn: &Connection, children: &[&str], snapshot: &[&str]) -> Result<()> {
-    // 旧备份可能包含其他所有者的数据，恢复时也按所有者筛选。
     if conn
         .prepare(
             "SELECT 1 FROM snapshot.topics s JOIN main.topics t USING(id)
@@ -426,7 +422,6 @@ fn restore_topics(conn: &Connection, children: &[&str], snapshot: &[&str]) -> Re
              WHERE topic_id IN (SELECT id FROM main.topics WHERE owner_id='local')"
         ))?;
     }
-    // 保留仍存在的主题行及其当前成员。删除的主题保留版本和标识，避免旧请求再次生效。
     conn.execute_batch(
         "DELETE FROM main.topic_members WHERE topic_id IN (
             SELECT id FROM main.topics WHERE owner_id='local' AND
@@ -442,7 +437,6 @@ fn restore_topics(conn: &Connection, children: &[&str], snapshot: &[&str]) -> Re
              icon=excluded.icon, archived=excluded.archived, text=excluded.text,
              anchors=excluded.anchors, deleted=excluded.deleted;",
     )?;
-    // 备份后移除的待办仍归原主题所有，后续恢复安全副本时不能指向别的主题。
     conn.execute_batch(
         "INSERT INTO main.topic_task_ids(id,topic_id)
          SELECT id,topic_id FROM snapshot.topic_task_ids

@@ -77,7 +77,6 @@ impl Address {
                 return Ok(id.clone());
             }
         }
-        // 未经桌面端选择账户的直连配对不能猜测多个同址账户中的任意一个。
         self.save_direct()
     }
 

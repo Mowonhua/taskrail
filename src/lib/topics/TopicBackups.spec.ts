@@ -111,7 +111,6 @@ describe('SettingsPanel 数据备份入口与交互', () => {
     expect(row.textContent).toContain('自动');
     expect(row.textContent).toContain('1.5 KB');
 
-    // 立即备份后新快照进入列表顶部
     const backupButton = [...root.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '立即备份')!;
     backupButton.click();
     await vi.waitFor(() => expect(root.querySelectorAll('.settings-backup-row').length).toBe(2));
@@ -159,7 +158,6 @@ describe('SettingsPanel 数据备份入口与交互', () => {
     const cancelBtn = [...confirm!.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '取消')!;
     await vi.waitFor(() => expect(document.activeElement).toBe(cancelBtn));
 
-    // 点击取消不触碰数据，并把焦点交回触发恢复按钮
     cancelBtn.click();
     await vi.waitFor(() => expect(document.activeElement).toBe(restoreBtn));
     expect(root.querySelector('.settings-backup-confirm')).toBeNull();
@@ -168,7 +166,6 @@ describe('SettingsPanel 数据备份入口与交互', () => {
     expect(port.restore).not.toHaveBeenCalled();
     expect(freezeAndReload).not.toHaveBeenCalled();
 
-    // 再次打开确认并按 Escape，仅取消确认且不冒泡关闭外层对话框
     restoreBtn.click();
     await tick();
     const confirmAgain = root.querySelector<HTMLElement>('.settings-backup-confirm')!;
@@ -230,7 +227,6 @@ describe('SettingsPanel 数据备份入口与交互', () => {
           btn => btn.classList.contains('primary'),
         )!;
 
-      // 首次确认失败：展示错误、保留确认态、不重载、可重试
       confirmButton().click();
       await vi.waitFor(() => expect(root.querySelector('.toast')?.textContent).toContain('磁盘暂时忙碌'));
       expect(reloaded).toBe(false);
@@ -238,7 +234,6 @@ describe('SettingsPanel 数据备份入口与交互', () => {
       expect(controller.writebackBlocked).toBe(false);
       expect(confirmButton().disabled).toBe(false);
 
-      // 重试成功：触发冻结与重载，beforeunload 不会回写旧配置或正文
       confirmButton().click();
       await vi.waitFor(() => expect(reloaded).toBe(true));
       expect(controller.writebackBlocked).toBe(true);

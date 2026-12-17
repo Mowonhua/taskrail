@@ -1,4 +1,3 @@
-/** 文件职责：验证图片保存顺序、交互合并和失败重试，不挂载画布引擎。 */
 import { describe, expect, it, vi } from 'vitest';
 import { CanvasSaveQueue, type CanvasScene } from './save-queue';
 import type { CanvasAsset, CanvasSession } from './types';

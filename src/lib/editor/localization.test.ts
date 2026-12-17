@@ -1,4 +1,3 @@
-/** 文件职责：验证语言切换只更新编辑器界面，并保留正文、选区与撤销历史。 */
 import { afterEach, expect, it, vi } from 'vitest';
 import { EditorController } from './index';
 import { setLocalePreference } from '../i18n';

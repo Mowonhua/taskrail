@@ -190,7 +190,6 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
         _ = timeout_at(deadline, &mut connection) => return,
         Some(events) = stream_rx.recv() => events,
     };
-    // 只有鉴权成功且已取得独立名额的事件流可以脱离普通连接的超时与限额。
     drop(socket_permit);
     tokio::select! {
         _ = &mut connection => (),

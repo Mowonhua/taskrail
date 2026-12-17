@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证更新说明渲染的结构、降级与安全边界。
- * 定义范围：块级结构、任务列表、链接协议白名单、图片降级、原始 HTML 拦截与实体解码。
- */
 import { describe, expect, it } from 'vitest';
 import { renderReleaseNotes } from './release-notes';
 

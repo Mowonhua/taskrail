@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证隐藏围栏的真实键盘编辑行为。
- * 定义范围：代码边界导航、删除保护、源码与合法文档事务。
- */
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { setCodeLanguage } from './code-language';

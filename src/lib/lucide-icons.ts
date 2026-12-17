@@ -1,7 +1,3 @@
-/**
- * 文件职责：懒加载 Lucide 图标数据，并提供精选分类、中文检索词与 SVG 内容。
- * 定义范围：Iconify 数据解析、别名解析与搜索；不渲染 Svelte 组件。
- */
 import type { Locale } from './i18n';
 
 export interface LucideDataset {
@@ -14,7 +10,6 @@ export interface LucideCategory {
   id: string;
   labels: Record<Locale, string>;
   keywords: Record<Locale, string[]>;
-  /** 分类导航使用的小图标名称，同时必须存在于本地数据中。 */
   icon: string;
   icons: readonly string[];
 }
@@ -24,7 +19,6 @@ export interface LucideSearchResult {
   total: number;
 }
 
-/** 常用图标作为图标页签的默认入口，覆盖项目、任务、阅读、开发和生活场景。 */
 export const recommendedLucideIcons = [
   'briefcase', 'target', 'folder-kanban', 'book-open',
   'code', 'terminal', 'house', 'heart-pulse',
@@ -34,10 +28,6 @@ export const recommendedLucideIcons = [
   'globe', 'flag', 'bookmark', 'sparkles',
 ] as const;
 
-/**
- * 分类只用于浏览入口，不限制搜索范围；完整 Lucide 集合始终可按英文名称或别名检索。
- * 约束条件：所有名称必须存在于当前 @iconify-json/lucide 数据中，由单元测试守护。
- */
 export const lucideCategories: readonly LucideCategory[] = [
   {
     id: 'work',
@@ -141,7 +131,6 @@ export const lucideCategories: readonly LucideCategory[] = [
   },
 ];
 
-/** 精确中文词提高常见检索的命中优先级；分类关键词仍负责返回同组图标。 */
 const chineseAliases: Readonly<Record<string, readonly string[]>> = {
   '工作': ['briefcase', 'briefcase-business'],
   '办公': ['briefcase-business', 'presentation'],
@@ -190,11 +179,6 @@ interface RawLucideData {
 
 let cache: Promise<LucideDataset> | null = null;
 
-/**
- * 函数职责：加载并缓存完整 Lucide 图标数据。
- * 输入说明：无；数据包随构建产物本地分发，只在打开图标页签或渲染已选图标时加载。
- * 输出说明：返回图标、别名和按父级归组的别名索引；失败后清除缓存以便重试。
- */
 export function loadLucideDataset(): Promise<LucideDataset> {
   if (!cache) {
     cache = import('@iconify-json/lucide/icons.json?raw').then(module => {
@@ -212,7 +196,6 @@ export function loadLucideDataset(): Promise<LucideDataset> {
   return cache;
 }
 
-/** 解析别名链并返回可直接嵌入 SVG 的路径内容；未知名称返回 null。 */
 export function lucideIconBody(dataset: LucideDataset, name: string): string | null {
   const seen = new Set<string>();
   let current = name;
@@ -228,12 +211,6 @@ export function lucideCategoryLabel(category: LucideCategory, locale: Locale): s
   return category.labels[locale] ?? category.labels.en;
 }
 
-/**
- * 函数职责：搜索完整 Lucide 集合，包括未列入精选分类的图标。
- * 输入说明：query 可为英文名称、英文别名或已登记的中文词；locale 决定分类关键词语言。
- * 输出说明：按名称/别名精确度优先返回规范图标名，分类命中和中文词命中随后合并去重。
- * 实现思路：直接遍历完整名称表，读取按父级归组的别名；最后叠加分类关键词和中文别名。
- */
 export function searchLucideIcons(dataset: LucideDataset, query: string, locale: Locale, limit = 240): LucideSearchResult {
   const normalized = query.trim().toLowerCase();
   if (!normalized) return { names: [], total: 0 };

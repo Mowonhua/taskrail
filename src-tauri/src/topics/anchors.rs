@@ -124,7 +124,6 @@ impl<'a> Block<'a> {
     }
 }
 
-// 列表前缀只有 ASCII，字节下标与 UTF-16 偏移相同。Tab 的缩进列与源文坐标分开计算。
 #[derive(Clone, Copy, Default)]
 struct Prefix {
     pos: usize,
@@ -270,7 +269,6 @@ fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
             paragraph = None;
             continue;
         }
-        // 段落的续行可以省略父级缩进和引用符，确认段落结束后才能关闭容器。
         if let Some(first) = paragraph {
             let trimmed = content.trim_end();
             if mark.column - base.column >= 4 {

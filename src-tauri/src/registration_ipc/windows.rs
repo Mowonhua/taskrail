@@ -86,7 +86,6 @@ impl Listener {
                 },
             };
 
-            // 旧实例关闭前先创建下一实例，确保监听期间管道名称始终被占用。
             let next = create_pipe(&self.path, &self.sddl, false)?;
             let stream = std::mem::replace(&mut self.next, next);
             if connected {

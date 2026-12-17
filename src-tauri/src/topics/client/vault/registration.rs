@@ -135,7 +135,6 @@ impl Target {
                 remote_rpc(json!(remote), json!(rpc))
                     .await
                     .map_err(|error| {
-                        // 远端响应不直接转发给本地调用方。
                         match error.code.as_str() {
                             "NAME_TAKEN" => ToolError::new(
                                 "NAME_TAKEN",
@@ -220,7 +219,6 @@ async fn handle(app: AppHandle, input: Value) -> ToolResult {
             return Ok(json!(owned));
         }
     };
-    // 注册目标和人类登录会话取自同一份已验证的快照，后续切换不改变本次请求。
     let desktop = app.clone();
     let (service_id, remote) = tokio::task::spawn_blocking(move || {
         let state = desktop.state::<FileState>();

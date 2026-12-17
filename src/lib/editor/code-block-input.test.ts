@@ -1,4 +1,3 @@
-/** 文件职责：通过真实结构按键复现列表正文中新建代码块的路径差异。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { paragraphLayout } from './paragraphs';

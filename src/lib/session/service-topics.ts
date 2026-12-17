@@ -16,7 +16,6 @@ export function disconnected(): TopicError {
   return new TopicError('UNAUTHORIZED', translate('请重新登录。'));
 }
 
-/** 每次登录单独绑定端口。相同账户重登后恢复阅读位置，旧请求不能跨会话生效。 */
 export class ServiceTopics implements TopicPort {
   private closed = false;
 

@@ -1,4 +1,3 @@
-/** 文件职责：通过真实键盘路径验证段落编辑和预览投影共同维护源码分隔。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { paragraphAt, paragraphLayout } from './paragraphs';

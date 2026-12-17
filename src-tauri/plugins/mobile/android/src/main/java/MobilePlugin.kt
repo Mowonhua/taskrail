@@ -18,7 +18,6 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
-/** 扫码解码随 APK 提供；组播锁只在前台同步时持有，离开应用立即释放。 */
 @TauriPlugin(permissions = [
     Permission(strings = [Manifest.permission.CAMERA], alias = "camera"),
     Permission(strings = ["android.permission.ACCESS_LOCAL_NETWORK"], alias = "network")
@@ -48,7 +47,6 @@ class MobilePlugin(private val activity: Activity) : Plugin(activity) {
     @PermissionCallback
     fun networkPermission(invoke: Invoke) { activate(invoke) }
 
-    /** 自动重试只能检查权限，不能在每轮同步中反复弹出权限请求。 */
     @Command
     fun activate(invoke: Invoke) {
         if (needsNetworkPermission() && getPermissionState("network") != PermissionState.GRANTED) {
@@ -79,7 +77,6 @@ class MobilePlugin(private val activity: Activity) : Plugin(activity) {
         else invoke.reject("相机权限已拒绝，可使用手动配对")
     }
 
-    /* 用户取消扫码时不带回内容，前端据此不发起配对。 */
     @ActivityCallback
     fun scanResult(invoke: Invoke, result: ActivityResult) {
         val content = if (result.resultCode == Activity.RESULT_OK) result.data?.getStringExtra(MlKitScannerActivity.RESULT) else null

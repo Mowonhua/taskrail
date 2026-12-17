@@ -1,7 +1,3 @@
-/**
- * 文件职责：向状态装饰提供带缓冲的可见源文窗口。
- * 定义范围：视口位置映射与异步更新，不创建第二份正文。
- */
 import { StateEffect, StateField, Transaction } from '@codemirror/state';
 import { ViewPlugin, type EditorView, type ViewUpdate } from '@codemirror/view';
 
@@ -21,7 +17,6 @@ class PreviewWindow {
   update(update: ViewUpdate): void { if (update.viewportChanged) this.schedule(); }
   private schedule(): void {
     if (this.timer !== undefined) return;
-    // 插件 update 内禁止嵌套事务；缓冲范围让正常滚动无需等待下一轮装饰提交。
     this.timer = setTimeout(() => {
       this.timer = undefined;
       if (this.destroyed) return;

@@ -1,12 +1,6 @@
-/**
- * 文件职责：定义发布版本、更新清单及频道晋升的纯校验规则。
- * 定义范围：版本一致性、SemVer 顺序、跨平台发布资源和频道更新决策。
- */
 import { createHash } from 'node:crypto';
 
-// ==================== 内部版本解析 ====================
 
-/** 将完整 SemVer 拆为排序字段；数值标识符保留字符串，避免超出 Number 精度。 */
 function parseVersion(version) {
   const match = typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(version);
   if (!match) throw new Error(`非法 SemVer：${version}`);
@@ -15,13 +9,7 @@ function parseVersion(version) {
   return { core: match.slice(1, 4), prerelease };
 }
 
-// ==================== 函数定义 ====================
 
-/**
- * 函数职责：校验发布版本与可选 Git 标签完全一致。
- * 输入说明：versions 是各清单和锁文件的版本映射，tag 缺省时仅校验文件一致性。
- * 输出说明：返回版本和预发布标志；非法 SemVer、版本漂移或标签不符时抛错。
- */
 export function validateReleaseVersions(versions, tag) {
   const version = versions.npm;
   const parsed = parseVersion(version);
@@ -32,11 +20,6 @@ export function validateReleaseVersions(versions, tag) {
   return { version, prerelease: parsed.prerelease.length > 0 };
 }
 
-/**
- * 函数职责：按 SemVer 比较发布优先级。
- * 输入说明：两个完整版本，允许构建元数据；数值预发布标识符不得有前导零。
- * 输出说明：返回负数、零或正数；构建元数据不参与排序，非法版本抛错。
- */
 export function compareVersions(left, right) {
   const a = parseVersion(left);
   const b = parseVersion(right);
@@ -59,11 +42,6 @@ export function compareVersions(left, right) {
   return 0;
 }
 
-/**
- * 函数职责：确定一个版本必须发布的产物名称与资源集合。
- * 输出说明：旧版本不含 APK；v0.7.1（含预发布）起必须提供 arm64 APK，非法 SemVer 抛错。names 仅列出参与摘要计算的文件，不包含 SHA256SUMS 本身。
- * 实现思路：保留旧标签重建能力；资源准备与校验必须采用同一兼容边界。
- */
 export function releaseArtifacts(version) {
   parseVersion(version);
   const installerName = `Taskrail_${version}_x64-setup.exe`;
@@ -72,11 +50,6 @@ export function releaseArtifacts(version) {
   return { installerName, signatureName, apkName, names: [installerName, signatureName, 'latest.json', ...(apkName ? [apkName] : [])] };
 }
 
-/**
- * 函数职责：生成 Tauri Windows x64 静态更新清单。
- * 输入说明：使用实际安装包名、签名正文、仓库、版本、说明及 RFC 3339 发布时间。
- * 输出说明：返回可序列化清单；下载地址只指向同仓库同版本 GitHub Release。
- */
 export function createUpdateManifest({ repository, version, installerName, signature, notes, publishedAt }) {
   const artifacts = releaseArtifacts(version);
   if (!/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error('GitHub 仓库名称无效');
@@ -96,11 +69,6 @@ export function createUpdateManifest({ repository, version, installerName, signa
   };
 }
 
-/**
- * 函数职责：验证下载到的发布资源能组成完整且一致的更新包。
- * 输入说明：files 为资源名到 Buffer 的映射，必须包含 Windows 安装包、签名、latest.json 和 SHA256SUMS；v0.7.1（含预发布）起还必须包含同版本 arm64 APK。
- * 输出说明：返回已验证清单；缺失、重名、摘要不符或清单指向其他版本时抛错。
- */
 export function verifyReleaseFiles(files, repository, version) {
   const { installerName, signatureName, names } = releaseArtifacts(version);
   if (files.size !== names.length + 1 || [...names, 'SHA256SUMS'].some((name) => !files.get(name)?.length)) throw new Error('发布资源缺失或包含意外文件');
@@ -122,11 +90,6 @@ export function verifyReleaseFiles(files, repository, version) {
   return manifest;
 }
 
-/**
- * 函数职责：决定已验证的新版本可以更新哪些频道。
- * 输入说明：current 按 stable、preview 保存现有清单，空频道用 null；manifest 必须已经通过资源校验。
- * 输出说明：返回应更新的频道映射；相同或较低版本不修改，预发布不进入 stable。
- */
 export function selectChannelUpdates(current, manifest) {
   const { prerelease } = validateReleaseVersions({ npm: manifest.version });
   const updates = {};

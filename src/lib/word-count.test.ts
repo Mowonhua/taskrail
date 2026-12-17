@@ -1,4 +1,3 @@
-/** 文件职责：验证字数统计对中英文、数字、标点、Markdown 标记与 Emoji 的计数口径。 */
 import { describe, expect, it } from 'vitest';
 import { countWords } from './word-count';
 

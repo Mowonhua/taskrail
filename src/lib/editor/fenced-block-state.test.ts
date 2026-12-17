@@ -1,4 +1,3 @@
-/** 文件职责：验证围栏确认之前的会话草稿身份、坐标映射与历史恢复。 */
 import { expect, it } from 'vitest';
 import { Compartment, EditorState } from '@codemirror/state';
 import { history, isolateHistory, redo, undo } from '@codemirror/commands';

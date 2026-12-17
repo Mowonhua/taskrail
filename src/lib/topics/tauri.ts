@@ -1,7 +1,3 @@
-/**
- * 文件职责：将 TopicPort 适配到 Tauri 原生内核命令。
- * 定义范围：严格按 kernel.md 约定发送命名参数并保留内核错误码；不提供浏览器存储回退。
- */
 import { invoke } from '@tauri-apps/api/core';
 import { normalizeTopicError } from './errors';
 import type {
@@ -32,10 +28,6 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   }
 }
 
-/**
- * 接口职责：通过 Tauri IPC 调用内嵌 Rust 主题仓储。
- * 约束条件：原生命令失败时直接抛出保留错误码的 TopicError，绝不回退到浏览器预览数据。
- */
 export class TauriTopicPort implements TopicPort {
   list(): Promise<TopicSummary[]> {
     return command<TopicSummary[]>('list_topics');

@@ -1,7 +1,3 @@
-/**
- * 文件职责：用独立完整解析校验受限模型映射，证明快路径不改变任务语义。
- * 定义范围：确定性随机差分、Unicode 和嵌套边界、安全回退及真实状态字段集成。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { EditorState, type ChangeSpec } from '@codemirror/state';
 import { markdown } from '@codemirror/lang-markdown';
@@ -132,7 +128,6 @@ describe('编辑器状态字段的受限分支', () => {
   });
 });
 
-// 编辑周围存在行内结构时仍逐次对照全解析；保守拒绝的端点不强行进入快路径。
 describe('混合行内语法周边的安全映射', () => {
   it('强调、链接、引用定义、HTML和硬换行周边的普通文字保持完整模型一致', () => {
     const documents = [

@@ -1,7 +1,3 @@
-/**
- * 文件职责：统一导航定位的视口居中滚动，并为滚动提供可中断的动画。
- * 定义范围：居中目标测量、缓动滚动、用户操作取消；不修改正文、选区或折叠状态。
- */
 import { EditorView } from '@codemirror/view';
 
 const MIN_DURATION = 200;
@@ -15,12 +11,6 @@ function easeInOutCubic(progress: number): number {
   return progress < 0.5 ? 4 * progress ** 3 : 1 - (-2 * progress + 2) ** 3 / 2;
 }
 
-/**
- * 函数职责：把滚动容器缓动到目标偏移。
- * 输入说明：top/left 使用 scrollTop/scrollLeft 坐标，超界值按容器可滚动范围收敛。
- * 输出说明：新的定位请求替换尚未完成的动画；减少动态时直接落位。
- * 实现思路：动画时长随距离增长并设上限；滚轮、触摸、按下或按键视为用户接管，立即停止动画。
- */
 export function animateScrollTo(scroller: HTMLElement, top: number, left: number): void {
   const win = scroller.ownerDocument.defaultView;
   running.get(scroller)?.stop();
@@ -77,7 +67,6 @@ export const revealViewport = EditorView.scrollHandler.of((view, range, options)
       const bounds = scroller.getBoundingClientRect();
       const height = coords.bottom - coords.top;
       const scaleY = view.scaleY || 1, scaleX = view.scaleX || 1;
-      // 目标高于视口时与默认滚动一致：贴住视口下缘，而不是让上下都溢出。
       const deltaY = height <= viewportHeight
         ? coords.top - (bounds.top + (viewportHeight - height) / 2)
         : coords.bottom - bounds.bottom + options.yMargin;

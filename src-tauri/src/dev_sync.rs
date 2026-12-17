@@ -43,7 +43,6 @@ pub fn sync_tools() -> io::Result<()> {
         .open(stage.join("sync.lock"))?;
     lock.lock()?;
 
-    // 正在运行的旧映像要等对应进程退出后才能删除。
     let mut isolate = false;
     for entry in fs::read_dir(&stage)? {
         let path = entry?.path();
@@ -63,7 +62,6 @@ pub fn sync_tools() -> io::Result<()> {
         return Ok(());
     }
 
-    // 旧版 Cargo 产物可能和 deps 中的 EXE 共享文件，进程退出前不能复用该目录。
     let mut cargo = Command::new(env!("CARGO"));
     cargo
         .current_dir(manifest)
@@ -91,7 +89,6 @@ pub fn sync_tools() -> io::Result<()> {
     }
     for name in outdated {
         let file = format!("{name}.exe");
-        // 复制以断开 Cargo 与 deps 中间产物的硬链接，避免下一次链接仍被旧进程阻塞。
         let pending = stage.join(&file);
         fs::copy(built.join(&file), &pending)?;
         taskrail_lib::cli_tools::replace(&pending, &debug.join(&file))?;

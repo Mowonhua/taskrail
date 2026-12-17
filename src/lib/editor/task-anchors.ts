@@ -1,17 +1,8 @@
-/**
- * 文件职责：以 CodeMirror 事务字段维护不污染 Markdown 原文的稳定待办 UUID 锚点。
- * 定义范围：锚点契约、UUID 生成、坐标跟踪、显式移动身份注入及撤销历史反演。
- */
 import { Facet, MapMode, StateEffect, StateField, type ChangeDesc, type EditorState, type Extension } from '@codemirror/state';
 import { invertedEffects } from '@codemirror/commands';
 import type { DocumentModel } from '../markdown';
 import { documentField } from './state';
 
-/**
- * 结构职责：标识文档中一条待办的持久化身份与当前 UTF-16 坐标范围。
- * 字段说明：from/to 对应 Lezer ListItem [from, to)，marker 为左方括号 `[` 偏移，
- * parentId 为最近待办祖先 ID（允许跨越中间普通列表项），无待办祖先时为 null。
- */
 export interface TaskAnchor {
   id: string;
   from: number;
@@ -20,7 +11,6 @@ export interface TaskAnchor {
   parentId: string | null;
 }
 
-/** 事务 effect 承载的轻量待办身份映射，仅依赖左方括号坐标定位，不依赖正文或标题。 */
 export interface TaskAnchorIdentity {
   id: string;
   marker: number;
@@ -40,11 +30,6 @@ function randomUuid(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/**
- * 函数职责：按文档变更映射任务左方括号坐标。
- * 约束条件：仅当 `[` 与 `]` 均未被删除或替换且标记宽度保持为 3 时保留身份；
- * 允许方括号内状态字符替换（如勾选/取消），拒绝删粘、整行覆盖和整页替换复用旧身份。
- */
 export function mapTaskMarker(changes: ChangeDesc, marker: number): number | null {
   if (!Number.isInteger(marker) || marker < 0) return null;
   if (changes.empty) return marker;
@@ -55,7 +40,6 @@ export function mapTaskMarker(changes: ChangeDesc, marker: number): number | nul
   return right === left + 3 ? left : null;
 }
 
-/** 将结构移动前的锚点列表按显式坐标映射转换为新文档上的身份列表。 */
 export function mapTaskAnchors(anchors: readonly TaskAnchorIdentity[], mapMarker: (marker: number) => number | null): TaskAnchorIdentity[] {
   const mapped: TaskAnchorIdentity[] = [];
   for (const anchor of anchors) {
@@ -71,17 +55,12 @@ function mapIdentities(identities: readonly TaskAnchorIdentity[], changes: Chang
   return changes.empty ? identities : mapTaskAnchors(identities, marker => mapTaskMarker(changes, marker));
 }
 
-/** 显式设置事务完成后的待办身份映射；拖拽移动、归档整理、撤销历史和带锚点重载共享此通道。 */
 export const setTaskAnchors = StateEffect.define<readonly TaskAnchorIdentity[]>({ map: mapIdentities });
 
 const initialTaskAnchorsFacet = Facet.define<readonly TaskAnchor[] | undefined, readonly TaskAnchor[] | undefined>({
   combine: values => values[0],
 });
 
-/**
- * 函数职责：为给定文档模型按正文顺序生成全新的 UUID v4 待办锚点集合。
- * 实现思路：利用 Lezer ListItem 先序遍历与严格区间嵌套性质，单栈计算最近待办祖先。
- */
 export function createTaskAnchors(model: DocumentModel): TaskAnchor[] {
   if (!model.tasks.length) return [];
   const anchors: TaskAnchor[] = [];
@@ -101,7 +80,6 @@ export function createTaskAnchors(model: DocumentModel): TaskAnchor[] {
   return anchors;
 }
 
-/** 按初始持久化锚点严格匹配坐标（from 与 marker），无效、重复或缺失项生成新 UUID。 */
 function reconcileInitialAnchors(model: DocumentModel, seed?: readonly TaskAnchor[]): readonly TaskAnchor[] {
   if (!model.tasks.length) return emptyAnchors;
   if (!seed?.length) return createTaskAnchors(model);
@@ -132,10 +110,6 @@ function reconcileInitialAnchors(model: DocumentModel, seed?: readonly TaskAncho
   return anchors;
 }
 
-/**
- * 普通文本编辑快路径：利用新旧列表按 marker 严格升序及 mapPos 单调性做双指针归并，
- * 无哈希表分配且复原未变动锚点对象引用，不在长文无关编辑上二次解析全文。
- */
 function updateFromChanges(previous: readonly TaskAnchor[], changes: ChangeDesc, model: DocumentModel): readonly TaskAnchor[] {
   const next: TaskAnchor[] = [];
   const stack: TaskAnchor[] = [];
@@ -176,7 +150,6 @@ function updateFromChanges(previous: readonly TaskAnchor[], changes: ChangeDesc,
   return changed ? next : previous;
 }
 
-/** 显式身份更新路径：优先采用 effect 传入的坐标身份，未覆盖条目仅在方括号未被替换时回退到既有映射。 */
 function updateWithExplicit(
   previous: readonly TaskAnchor[],
   changes: ChangeDesc | null,
@@ -249,12 +222,10 @@ export const taskAnchorHistory: Extension = invertedEffects.of(transaction => {
   return [setTaskAnchors.of(before)];
 });
 
-/** 挂载待办锚点字段、历史反演及可选持久化初始身份。 */
 export function taskAnchorsExtension(taskAnchors?: readonly TaskAnchor[]): Extension {
   return taskAnchors ? [initialTaskAnchorsFacet.of(taskAnchors), taskAnchorsField, taskAnchorHistory] : [taskAnchorsField, taskAnchorHistory];
 }
 
-/** 读取与当前 EditorState 同步的只读待办锚点快照，按正文顺序排列。 */
 export function getTaskAnchors(state: EditorState): readonly TaskAnchor[] {
   return state.field(taskAnchorsField);
 }

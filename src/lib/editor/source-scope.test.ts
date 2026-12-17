@@ -79,7 +79,6 @@ describe('来源视图源码范围', () => {
     const view = new EditorView({ state: source(), parent }); views.push(view); view.focus();
     view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(view.state.selection.main.to).toBe(text.indexOf('# 归档'));
-    // 鼠标拖动可跨越被隐藏的区间，剪贴板仍只能输出可见片段。
     view.dispatch({ selection: EditorSelection.single(0, text.length) });
     const copied: Record<string, string> = {};
     const copy = new Event('copy', { bubbles: true, cancelable: true });

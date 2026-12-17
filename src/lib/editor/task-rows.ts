@@ -93,14 +93,12 @@ export function lockedGroups(state: EditorState): readonly TaskAnchor[] {
   return getTaskAnchors(state).filter(anchor => lockedTask(options.rows.get(anchor.id)));
 }
 
-// 撤销和重做只保留自己的 userEvent，需额外保留手动移动语义，区别于归档整理。
 const manualMove = StateEffect.define<null>();
 function isManualMove(transaction: Transaction): boolean {
   return transaction.isUserEvent('move') || transaction.effects.some(effect => effect.is(manualMove));
 }
 export const taskMoveHistory = invertedEffects.of(transaction => isManualMove(transaction) ? [manualMove.of(null)] : []);
 
-// 只允许完整的同级待办互换。普通列表项、标题和段落都会截断可排序范围。
 export function allowsTaskMove(state: EditorState, start: number, end: number, groups = lockedGroups(state)): boolean {
   const model = state.field(documentField);
   for (const group of groups) {
@@ -130,7 +128,6 @@ export function interceptTaskToggle(state: EditorState, from: number): boolean {
   return lockedGroups(state).some(group => task.from < group.to && task.to > group.from);
 }
 
-// 归档整理可能整片替换相邻任务，按最终身份、缩进和组内原文校验，不能只比较事务触及的区间。
 export function changesLockedTasks(transaction: Transaction): boolean {
   if (transaction.annotation(Transaction.remote) ||
       !transaction.docChanged && !transaction.effects.some(effect => effect.is(setTaskAnchors))) return false;

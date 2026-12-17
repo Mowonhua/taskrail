@@ -11,7 +11,6 @@ pub(super) fn identity(
 ) -> Result<(TlsAcceptor, String)> {
     let names: Vec<_> = addresses.iter().map(ToString::to_string).collect();
     let hosts = names.join(",");
-    // 私钥只存活跃库，同一组地址重新开启时沿用已配对的证书。
     let (cert, key) = repo.write(|tx| {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS topic_service_tls (

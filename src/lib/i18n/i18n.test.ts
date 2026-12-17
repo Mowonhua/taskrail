@@ -1,4 +1,3 @@
-/** 文件职责：验证语言回退、响应式通知及插值隔离。 */
 import { afterEach, describe, expect, it } from 'vitest';
 import { get } from 'svelte/store';
 import { createTranslator, locale, resolveLocale, setLocalePreference, t, translate } from './index';

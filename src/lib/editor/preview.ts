@@ -1,7 +1,3 @@
-/**
- * 文件职责：把同一 Markdown 状态投影为可编辑的就地预览。
- * 定义范围：语法装饰、任务控件、公式与表格的惰性 DOM 渲染。
- */
 import { get } from 'svelte/store';
 import { translate, locale } from '../i18n';
 import { StateEffect, StateField, Transaction, type EditorState, type Range } from '@codemirror/state';
@@ -23,7 +19,6 @@ import { getTaskAnchors, type TaskAnchor } from './task-anchors';
 import { lockedTask, openCommentsField, taskRowsField, type TaskRowOptions } from './task-rows';
 import { TaskActivityWidget, TaskCommentsWidget } from './task-widgets';
 
-/** 共享行内排版只依赖源文和资源端口；无 placeCaret 时生成可嵌入整行按钮的只读内容。 */
 interface InlineContext {
   model: DocumentModel;
   resources: Pick<EditorOptions, 'resolveResource' | 'openLink'>;
@@ -34,7 +29,6 @@ function inlineContext(view: EditorView): InlineContext {
   return { model: view.state.field(documentField), resources: view.state.facet(resourcesFacet), placeCaret: from => view.state.facet(actionsFacet).placeCaret(from) };
 }
 
-/** 所有展开控件使用同一描边箭头；展开方向由 aria-expanded 对应的通用样式控制。 */
 function disclosureChevron(): SVGSVGElement {
   const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   arrow.setAttribute('class', 'fm-disclosure-chevron');
@@ -46,7 +40,6 @@ function disclosureChevron(): SVGSVGElement {
   return arrow;
 }
 
-/** 新增入口的描边加号与列表控件共用图标语言；颜色跟随按钮的 currentColor。 */
 function plusGlyph(): SVGSVGElement {
   const plus = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   plus.setAttribute('class', 'fm-heading-add-icon');
@@ -58,7 +51,6 @@ function plusGlyph(): SVGSVGElement {
   return plus;
 }
 
-/** 创建共享摘要行；事件读取 DOM 中的当前坐标，重用按钮不会保留旧任务位置。 */
 function disclosureRow(view: EditorView, className: string, action: 'toggleFold' | 'toggleCompletedGroup'): HTMLButtonElement {
   const element = document.createElement('button');
   element.type = 'button'; element.className = `fm-disclosure-row ${className}`;
@@ -68,13 +60,11 @@ function disclosureRow(view: EditorView, className: string, action: 'toggleFold'
   element.addEventListener('click', () => {
     const from = Number(element.dataset.disclosureFrom);
     view.state.facet(actionsFacet)[action](from);
-    // 正文展开后摘要行会消失，焦点回到仍可操作的首行箭头，支持接着用键盘收起。
     if (action === 'toggleFold' && !element.isConnected) view.dom.querySelector<HTMLButtonElement>(`.fm-fold-button[data-fold="${from}"]`)?.focus();
   });
   return element;
 }
 
-/** 更新摘要的文字、层级与可访问状态，不替换按钮，保留连续键盘操作的焦点。 */
 function updateDisclosureRow(element: HTMLElement, from: number, depth: number, label: string, expanded: boolean, ariaLabel = label): void {
   element.dataset.disclosureFrom = String(from);
   element.style.setProperty('--fm-disclosure-indent', `calc(var(--editor-font-size, 16px) * ${depth * 2})`);
@@ -121,8 +111,6 @@ class ItemWidget extends WidgetType {
     if (this.item.task) {
       marker.setAttribute('role', 'checkbox');
       this.updateCheckbox(marker);
-      // 可见完成标记由 CSS 主题变量绘制；名称和状态由 ARIA 提供，不依赖具体字形。
-      // 指针单击由拖动状态机在松开时判定；键盘产生 detail=0 的 click 独立激活。
       marker.addEventListener('click', event => {
         event.preventDefault();
         if (!marker.hasAttribute('aria-readonly') && (event.detail === 0 || view.state.facet(resourcesFacet).nativeSelection))
@@ -140,7 +128,6 @@ class ItemWidget extends WidgetType {
     wrapper.append(fold, marker);
     return wrapper;
   }
-  /** 仅身份和范围一致时复用标记 DOM；正文收起不会让左侧箭头失去键盘焦点。 */
   updateDOM(wrapper: HTMLElement): boolean {
     if (wrapper.dataset.itemFrom !== String(this.item.from) || wrapper.dataset.itemTo !== String(this.item.to)) return false;
     const marker = wrapper.querySelector<HTMLButtonElement>('[data-list-marker]')!;
@@ -176,7 +163,6 @@ class NoteWidget extends WidgetType {
   ignoreEvent(): boolean { return true; }
 }
 
-/** 任务正文收起后在首行末尾展示展开入口，标题仍留在原位置并保持可编辑。 */
 class FoldedContentWidget extends WidgetType {
   private readonly uiLocale = get(locale);
   constructor(readonly item: ListItem) { super(); }
@@ -198,7 +184,6 @@ class FoldedContentWidget extends WidgetType {
   ignoreEvent(): boolean { return true; }
 }
 
-/** 完成摘要负责整组展开；展开后仍保留同一收起入口，与任务正文收起共享视觉和焦点规则。 */
 class CompletedGroupWidget extends WidgetType {
   private readonly uiLocale = get(locale);
   constructor(readonly parent: ListItem, readonly count: number, readonly expanded: boolean) { super(); }
@@ -206,7 +191,6 @@ class CompletedGroupWidget extends WidgetType {
   toDOM(view: EditorView): HTMLElement {
     const element = disclosureRow(view, 'fm-completed-summary', 'toggleCompletedGroup'); this.updateDOM(element); return element;
   }
-  /** 复用原按钮保留键盘焦点；展开后的 Space / Enter 仍可在同一控件上继续收起。 */
   updateDOM(element: HTMLElement): boolean {
     updateDisclosureRow(element, this.parent.from, this.parent.depth + 1, translate('已完成 {count} 项', { count: this.count }), this.expanded);
     return true;
@@ -214,7 +198,6 @@ class CompletedGroupWidget extends WidgetType {
   ignoreEvent(): boolean { return true; }
 }
 
-/** 已闭合但没有正文行的围栏显示空框；用户首次激活时才插入可编辑空行，读取预览不改写文件。 */
 class EmptyCodeWidget extends WidgetType {
   private readonly uiLocale = get(locale);
   constructor(readonly from: number, readonly kind: 'code' | 'math' = 'code') { super(); }
@@ -229,7 +212,6 @@ class EmptyCodeWidget extends WidgetType {
       event.preventDefault();
       activateFencedBlock(view, this.from);
     };
-    // 右键只打开正文菜单，不能执行创建块正文的左键激活动作。
     element.addEventListener('mousedown', event => { if (event.button === 0) activate(event); });
     element.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') activate(event);
@@ -251,12 +233,6 @@ class BlockGapWidget extends WidgetType {
   }
 }
 
-/**
- * 标题后的新增任务入口：控件是挂在标题文字末尾的零尺寸内联元素，
- * 按钮绝对定位在其右侧，悬停标题或键盘聚焦时淡入，显示与隐藏都不改变标题行布局。
- * 点击在 anchor（标题块之后的行边界）插入任务；headingFrom 同时作为
- * 控件与标题行悬停联动的配对标识，语言变化需要重建文案。
- */
 class HeadingAddWidget extends WidgetType {
   private readonly uiLocale = get(locale);
   constructor(readonly headingFrom: number, readonly anchor: number) { super(); }
@@ -278,10 +254,6 @@ class HeadingAddWidget extends WidgetType {
   ignoreEvent(): boolean { return true; }
 }
 
-/**
- * 标题新增入口和任务展开入口共用悬停逻辑：进入所属行或按钮时显示对应入口，
- * 移入其他内容即收起。开合只切换 DOM 类名，不派发事务，也不改变任何布局尺寸。
- */
 const headingAddHovered = new WeakMap<EditorView, HTMLElement | null>();
 export const headingAddHover = EditorView.domEventHandlers({
   pointerover(event, view) {
@@ -308,7 +280,6 @@ function setOpenHeadingAdd(view: EditorView, zone: HTMLElement | null): void {
   headingAddHovered.set(view, next);
 }
 
-/** 块控件沿用所属列表的布局；坐标和事件仍由原控件负责，缩进不写回源文。 */
 class IndentedWidget extends WidgetType {
   private readonly uiLocale = get(locale);
   constructor(readonly widget: WidgetType, readonly margin: string) { super(); }
@@ -336,8 +307,6 @@ class MathWidget extends WidgetType {
     if (!block) return rendered;
     const frame = document.createElement('div');
     frame.className = 'fm-math-frame';
-    // 用不可见的正文副本保留编辑态行高和自动折行；公式排版不参与文档高度计算。
-    // 高公式在同一视口内滚动，不能在离开编辑态时推动后续段落。
     const source = view.state.sliceDoc(block.bodyFrom, block.bodyTo).split('\n');
     source.forEach((text, index) => {
       const line = document.createElement('div');
@@ -370,7 +339,6 @@ class MathWidget extends WidgetType {
       element.textContent = `${this.block ? '$$' : '$'}${this.expression}${this.valid ? (this.block ? '$$' : '$') : ''}`;
       element.title = error instanceof Error ? error.message : translate('公式无法排版');
     }
-    // 公式是替换型控件，点击必须显式放置光标；落点已可见，不能顺带滚动。
     if (context.placeCaret) element.addEventListener('mousedown', event => {
       event.preventDefault();
       if (!element.closest('[data-task-locked]')) context.placeCaret!(this.from + (this.block ? 2 : 1));
@@ -394,10 +362,8 @@ interface InlineLabel { node: SyntaxNode; source: string; sourceFrom: number; fr
 const referenceCache = new WeakMap<DocumentModel, ReadonlyMap<string, LinkTarget>>();
 const entityCache = new Map<string, string>();
 
-/** 标签只做大小写与空白归一，不能反转义后匹配，否则不同引用标签会错误合并。 */
 function normalizeLabel(label: string): string { return label.trim().replace(/[ \t\r\n]+/g, ' ').toUpperCase().toLowerCase(); }
 
-/** 只把已匹配的单个字符引用交给 DOM 解码，源文不能作为 HTML 标签进入 DOM。 */
 function decodeLinkText(value: string): string {
   return value.replace(/\\([\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e])/g, '$1').replace(/&(?:#[xX][\da-fA-F]+|#\d+|[a-zA-Z][a-zA-Z\d]*);/g, entity => {
     const cached = entityCache.get(entity);
@@ -411,7 +377,6 @@ function decodeLinkText(value: string): string {
 
 function linkDestination(raw: string): string { return decodeLinkText(raw.startsWith('<') && raw.endsWith('>') ? raw.slice(1, -1) : raw); }
 
-/** 引用定义来自同一棵完整语法树；同名定义保留第一次出现者，并按文档快照缓存。 */
 function linkReferences(model: DocumentModel): ReadonlyMap<string, LinkTarget> {
   const cached = referenceCache.get(model);
   if (cached) return cached;
@@ -430,12 +395,6 @@ function linkReferences(model: DocumentModel): ReadonlyMap<string, LinkTarget> {
   return references;
 }
 
-/**
- * 函数职责：统一解析正文和表格中的行内、引用式及自动链接。
- * 输入说明：节点和模型必须属于同一源文快照；不存在引用定义时返回 null 以保留原文。
- * 输出说明：控件共享资源解析与安全协议校验，源码始终不修改。
- * 实现思路：优先采用语法 URL 节点，引用式回查标签，自动邮件和 www 补足协议。
- */
 function linkWidget(node: SyntaxNode, model: DocumentModel, locked = false): LinkWidget | null {
   const text = (from: number, to: number): string => model.text.slice(from, to);
   if (node.name === 'Autolink' || node.name === 'URL') {
@@ -487,7 +446,6 @@ class LinkWidget extends WidgetType {
     link.className = 'fm-link';
     if (this.inline) link.append(inlineContent(this.inline.node, this.inline.source, this.inline.sourceFrom, context, Math.max(from!, this.inline.from), Math.min(to!, this.inline.to)));
     else link.textContent = this.label || this.url;
-    // 聚合任务的整行按钮负责定位，内部链接不生成第二个可交互目标。
     if (!context.placeCaret) { if (this.title) link.title = this.title; return link; }
     if (url) link.setAttribute('href', url);
     link.title = this.locked ? this.title || this.url
@@ -502,12 +460,6 @@ class LinkWidget extends WidgetType {
   ignoreEvent(): boolean { return true; }
 }
 
-/**
- * 函数职责：按共享语法节点渲染表格单元格及链接文字中的行内组合语法。
- * 输入说明：source 为源文切片，sourceFrom 把节点绝对坐标映射到该原文。
- * 输出说明：只创建安全 DOM；链接与公式复用正文预览的资源和错误处理契约。
- * 实现思路：保留子节点之间的文字，省略语法标记，并递归渲染语义子节点。
- */
 function inlineContent(node: SyntaxNode, source: string, sourceFrom: number, context: InlineContext, from = node.from, to = node.to): DocumentFragment {
   const fragment = document.createDocumentFragment();
   const text = (start: number, end: number): string => source.slice(start - sourceFrom, end - sourceFrom);
@@ -524,7 +476,6 @@ function inlineContent(node: SyntaxNode, source: string, sourceFrom: number, con
       element.append(inlineContent(child, source, sourceFrom, context, Math.max(from, child.from), Math.min(to, child.to)));
       fragment.append(element);
     } else if (child.name === 'InlineMath' || child.name === 'InlineMathUnclosed') {
-      // 首行摘要截断公式时保留可见原文，不能把后续任务正文一并排入标题。
       if (child.to > to) { fragment.append(document.createTextNode(raw)); position = to; continue; }
       const valid = child.name === 'InlineMath';
       fragment.append(new MathWidget(raw.slice(1, valid ? -1 : undefined), false, child.from, valid).render(context));
@@ -540,10 +491,6 @@ function inlineContent(node: SyntaxNode, source: string, sourceFrom: number, con
   return fragment;
 }
 
-/**
- * 按任务所属文档的语法快照排版首行，保留全文引用定义及资源解析上下文。
- * item 必须来自 model；只生成展示 DOM，不挂载编辑器或改变原文及任务定位坐标。
- */
 export function renderTaskTitle(model: DocumentModel, item: ListItem, resources: InlineContext['resources'] = {}): DocumentFragment {
   let node: SyntaxNode | null = model.tree.resolveInner(item.contentFrom, 1);
   while (node && node.name !== 'Task' && node.name !== 'Paragraph') node = node.parent;
@@ -570,7 +517,6 @@ class TableWidget extends WidgetType {
       const row = document.createElement('tr');
       const cells: (SyntaxNode | null)[] = [];
       let pending: SyntaxNode | null = null;
-      // 空单元格没有 TableCell 节点，必须以语法分隔符补齐列，不能让后列左移。
       for (let child = rowNode.firstChild; child; child = child.nextSibling) {
         if (child.name === 'TableCell') pending = child;
         if (child.name === 'TableDelimiter' && child.from !== rowNode.from) { cells.push(pending); pending = null; }
@@ -613,15 +559,8 @@ interface PreviewStructure {
   hidden: { from: number; to: number; widget: WidgetType | undefined; block: boolean }[];
   decorations: DecorationSet;
 }
-/** 选区变化复用结构；语言属于控件身份，切换后必须重建装饰及对应 DOM 文案。 */
 const structureCache = new WeakMap<DocumentModel, PreviewStructure>();
 
-/**
- * 函数职责：构造与当前源文一致的预览装饰。
- * 输入说明：折叠和完成过滤区间先合并，之后才加入行内装饰；composing 表示本次更新来自组合输入。
- * 输出说明：替换范围不重叠；昂贵公式 DOM 仅由 CodeMirror 在可见时创建。
- * 实现思路：基于共享语法树访问节点，活动结构保留标记，其余内容按语义排版。
- */
 function buildPreview(state: EditorState, composing = false): DecorationSet {
   const mode = state.facet(modeFacet);
   if (mode === 'source') return Decoration.set(hiddenContentRanges(state).map(range => Decoration.replace({ block: true, inclusiveEnd: false }).range(range.from, range.to)), true);
@@ -645,19 +584,14 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
         : range.itemFrom !== null && range.count ? new NoteWidget(translate('已完成 {count} 项', { count: range.count })) : undefined;
       merged.push({ from: range.from, to: range.to, widget, block: range.kind !== 'fold' });
     }
-    // 过滤范围右端是下一条可见行的起点；块替换不能吞掉该行的缩进、标题等行装饰。
     for (const [index, range] of merged.entries()) {
-      // 折叠正文用行内替换把入口接在父行末尾；保留下一可见行前的换行，避免两条任务并行。
-      // 装饰过滤仍采用完整隐藏范围，与键盘保护保持一致；文末没有后续行时全部吞掉。
       const to = !range.block && range.to < state.doc.length ? range.to - 1 : range.to;
-      // 完成组或其紧邻的隐藏归档覆盖文末时不再补空行；其它分区过滤保留可编辑出口。
       const previous = merged[index - 1];
       const completedTail = range.widget instanceof CompletedGroupWidget
         || previous?.widget instanceof CompletedGroupWidget && previous.to === range.from;
       ranges.push(Decoration.replace({ widget: range.widget, block: range.block, inclusiveEnd: completedTail && to === state.doc.length }).range(range.from, to));
     }
   }
-  // 隐藏区间已排序且不重叠，二分定位避免大清单装饰与已完成项形成平方级扫描。
   const overlappingRange = (from: number, to: number): typeof merged[number] | undefined => {
     let low = 0; let high = merged.length;
     while (low < high) { const middle = (low + high) >>> 1; if (merged[middle].to <= from) low = middle + 1; else high = middle; }
@@ -687,14 +621,12 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       if (item.from > window.to) break;
       const anchor = item.task ? anchors?.[taskIndex++] : undefined;
       const meta = anchor && rows?.rows.get(anchor.id);
-      // 父项可能在视口外，仍需把受托范围传给可见子项。
       const lockedRoot = anchor && lockedTask(meta);
       if (lockedRoot) lockedUntil = Math.max(lockedUntil, anchor.to);
       const marker = model.text.slice(item.markerFrom, item.markerTo);
       let label = '•';
       if (/^\d/.test(marker)) { const number = orderedCounters.get(item.listFrom) ?? Number.parseInt(marker); orderedCounters.set(item.listFrom, number + 1); label = `${number}.`; }
       if (item.firstLineTo < window.from || overlapsHidden(item.from, item.firstLineTo)) continue;
-      // 标记连同其后的空白一起替换；文本列由标记列宽度决定，不随源码空格数变化。
       const locked = !!anchor && item.from < lockedUntil;
       const canAccept = meta?.state === 'delivered' && meta.canAccept && !!rows?.onAccept;
       const sortable = lockedRoot && mode === 'todo' && !state.readOnly && !state.facet(resourcesFacet).nativeSelection;
@@ -752,7 +684,6 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       layout.set(line.from, { margin: `calc(var(--editor-font-size, 16px) * ${depth * 2})`, prefixTo: line.from + Math.min(whitespace, heading ? item.markerFrom - line.from : continuation) });
     }
   }
-  // 空正文及空续行尚不一定进入 ListItem.to；沿共享段落归属布局，输入首字不会再触发横移。
   const paragraphs = paragraphLayout(state);
   const editableBlocks = new Map(fencedBlocks(state).map(block => [block.nodeFrom, block]));
   const canvases = new Map(scanCanvasBlocks(model.text, model.tree).map(block => [state.doc.lineAt(block.from).from, block]));
@@ -761,7 +692,6 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
     if (paragraph.kind === 'empty' && paragraph.to >= window.from && !overlapsHidden(paragraph.from, paragraph.to + 1)) {
       ranges.push(Decoration.line({ attributes: { 'data-empty-paragraph-from': String(paragraph.from) } }).range(paragraph.from));
     }
-    // 段首缩进只标记不属于列表项的顶层正文段落；任务正文、列表、标题、引用、公式、代码和表格保持各自的结构排版。
     if (paragraph.kind === 'text' && !paragraph.item && paragraph.to >= window.from) lineStyle(paragraph.from, 'fm-paragraph');
     if (!paragraph.item || paragraph.kind === 'literal' || paragraph.to < window.from) continue;
     const first = state.doc.lineAt(Math.max(paragraph.from, window.from)).number;
@@ -779,12 +709,9 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
   const replacedBlocks: { from: number; to: number }[] = [];
   const blockReplacement = (node: SyntaxNode, widget: WidgetType, includeLineBreak = false): void => {
     const line = state.doc.lineAt(node.from);
-    // 吃掉缩进空白所在的整行，避免在块控件前残留一个有行高的文本片段。
-    // 同行存在列表标记时保留该片段，任务控件仍必须可操作。
     const from = /^[ \t]*$/.test(model.text.slice(line.from, node.from)) ? line.from : node.from;
     if (overlapsHidden(from, node.to)) return;
     const margin = layout.get(line.from)?.margin ?? '';
-    // 公式整体替换需包含闭围栏后的换行，否则块控件与段落分隔之间会残留空文本行。
     const separator = includeLineBreak ? paragraphs.separators.find(separator => separator.from === node.to) : undefined;
     const to = includeLineBreak && state.doc.lineAt(node.to).to === node.to ? Math.min((separator?.blankTo ?? node.to) + 1, state.doc.length) : node.to;
     ranges.push(Decoration.replace({ widget: new IndentedWidget(widget, margin), block: true, inclusiveEnd: false, canvas: widget instanceof CanvasWidget }).range(from, to));
@@ -796,30 +723,20 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
     const line = state.doc.lineAt(node.from);
     if (line.number === 1 || spacedLines.has(line.from)) return;
     const previous = state.doc.line(line.number - 1);
-    // 容器首行与其内容是同一块；列表标题、引用首段不能各加一次间距。
     for (let parent = node.parent; parent; parent = parent.parent) {
       if (/^(ListItem|Blockquote)$/.test(parent.name) && state.doc.lineAt(parent.from).from === line.from) return;
-      // 同一引用内只有容器标记的行在预览中也是空行，不能再次补间距。
       if (parent.name === 'Blockquote' && parent.from <= previous.to && /^[ \t]*(?:>[ \t]*)+$/.test(previous.text)) return;
     }
-    // 显式段落分隔由空行投影统一处理，不叠加额外块间距；被过滤的前块也不产生留白。
     if (!previous.text.trim() || overlapsHidden(previous.from, line.from) || overlapsHidden(line.from, line.from + 1)) return;
     spacedLines.add(line.from);
     ranges.push(Decoration.widget({ widget: new BlockGapWidget(), block: true, side: -1 }).range(line.from));
   };
-  /**
-   * 待办视图为每个可见章节标题预留新增入口；列表或引用内的标题不属于章节，锚点行被隐藏时也不预留。
-   * 标题行携带 data-heading-line 与控件配对，供悬停联动查找；控件内联在标题首行文字末尾，
-   * 零尺寸不参与行盒高度，插入锚点仍是标题块之后的行起点。
-   */
   const addHeadingWidget = (node: SyntaxNode, contained: boolean): void => {
-    // 开关关闭时不登记锚点，也不给标题行挂悬停配对属性。
     if (mode !== 'todo' || contained || !state.facet(headingAddFacet)) return;
     const headingLine = state.doc.lineAt(node.from);
     const anchor = Math.min(state.doc.length, state.doc.lineAt(node.to).to + 1);
     if (overlapsHidden(anchor, anchor + 1)) return;
     ranges.push(Decoration.line({ attributes: { 'data-heading-line': String(headingLine.from) } }).range(headingLine.from));
-    // setext 标题的 node.to 在下划线行，控件需回退到文字行行尾。
     ranges.push(Decoration.widget({ widget: new HeadingAddWidget(headingLine.from, anchor), side: 1 }).range(Math.min(headingLine.to, node.to)));
   };
   const visit = (node: SyntaxNode, contained: boolean): void => {
@@ -833,8 +750,6 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
     const source = model.text.slice(node.from, node.to);
     const editing = active(node.from, node.to);
     if (name === 'HorizontalRule') {
-      // 分隔线仍占原文的一行；离开编辑范围后隐藏标记，点击或源码模式可继续修改原始 Markdown。
-      // 使用行装饰保留列表缩进、光标命中及选择几何，不引入第二份块内容。
       if (!editing && !overlapsHidden(node.from, node.to)) {
         lineStyle(node.from, 'fm-horizontal-rule');
         ranges.push(Decoration.line({ attributes: { role: 'separator' } }).range(state.doc.lineAt(node.from).from));
@@ -876,7 +791,6 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
         const widget = linkWidget(node, model, lockedAt(node.from));
         if (widget) { ranges.push(Decoration.replace({ widget }).range(node.from, node.to)); return; }
       }
-      // 链接内部 URL 属于同一个编辑结构，不能在其源码露出时再单独替换目标字符串。
       if (name !== 'URL') return;
     }
     if (name === 'MathBlock') {
@@ -917,12 +831,9 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
     if (name === 'QuoteMark' && !active(state.doc.lineAt(node.from).from, state.doc.lineAt(node.from).to)) hide(node.from, Math.min(node.to + 1, state.doc.length));
     if (name === 'FencedCode' || name === 'CodeBlock') {
       const canvas = name === 'FencedCode' ? canvases.get(state.doc.lineAt(node.from).from) : undefined;
-      // 卡片整体替换必须连闭围栏后的分隔空行一起吃掉，否则块控件与下一段之间会残留一行空白，
-      // 且该空行不在原子范围内，光标可以停进去改写围栏。
       if (canvas?.document) { blockReplacement(node, new CanvasWidget(canvas.document, canvas.from), true); return; }
       let firstLine = state.doc.lineAt(node.from).number;
       let lastLine = state.doc.lineAt(node.to).number;
-      // 代码正文直接使用原编辑器行；进入编辑也不展开围栏，完整源码模式在入口统一跳过预览。
       const sharedBlock = editableBlocks.get(node.from);
       if (name === 'FencedCode' && sharedBlock && pendingFencedBlock(state, sharedBlock)) return;
       const emptyClosed = !!sharedBlock?.closed && !sharedBlock.hasBody;
@@ -957,7 +868,6 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
     for (let child = node.firstChild; child && child.from <= window.to; child = child.nextSibling) if (child.to >= window.from) visit(child, contained || node.name === 'ListItem' || node.name === 'Blockquote');
   };
   visit(model.tree.topNode, false);
-  // 段落模型是源码分隔的唯一来源；投影只隐藏分隔空行，不再从视口或光标推断空段落。
   for (const separator of paragraphs.separators) {
     if (separator.from > window.to) break;
     if (separator.to < window.from || overlapsHidden(separator.from, separator.to)
@@ -967,7 +877,6 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
   for (const [from, entry] of layout) {
     if (overlapsHidden(from, from + 1) || replacedBlocks.some(block => from >= block.from && from < block.to)) continue;
     ranges.push(Decoration.line({ attributes: { style: `margin-left: ${entry.margin}` } }).range(from));
-    // 围栏已整行隐藏；重复覆盖会破坏替换装饰的边界。
     if (!lines.has(`${from}:fm-code-fence`)) hide(from, entry.prefixTo);
   }
   return cached.decorations.update({ add: ranges, sort: true });
@@ -993,7 +902,6 @@ export const previewField = StateField.define<DecorationSet>({
     ? buildPreview(transaction.state, transaction.isUserEvent('input.type.compose')) : value,
   provide: field => [EditorView.decorations.from(field), EditorView.atomicRanges.of(view => {
     const atoms: Range<Decoration>[] = [];
-    // 导航和删除将两个源码换行视为同一边界；绘制仍保留一个换行。
     const cursor = view.state.field(field).iter();
     while (cursor.value) {
       if (cursor.value.spec.paragraphSeparator) atoms.push(Decoration.replace({}).range(cursor.from, cursor.to + 1));

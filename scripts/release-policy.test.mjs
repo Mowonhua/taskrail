@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证发布版本、资源完整性与更新频道的失败边界。
- * 定义范围：采用真实字节摘要的发布规则测试，避免损坏包和旧版本进入更新频道。
- */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compareVersions, createUpdateManifest, selectChannelUpdates, validateReleaseVersions, verifyReleaseFiles } from './release-policy.mjs';

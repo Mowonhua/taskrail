@@ -27,7 +27,6 @@ if (!gradle.includes('// TASKRAIL_DEBUG_SIGNING')) {
 }
 const manifestPath = 'src-tauri/gen/android/app/src/main/AndroidManifest.xml';
 let manifest = await readFile(manifestPath, 'utf8');
-// 设备凭证不能随系统备份复制到另一台手机。
 manifest = manifest.replace(/android:allowBackup="[^"]*"/, 'android:allowBackup="false"');
 if (!manifest.includes('android:allowBackup=')) manifest = manifest.replace('<application', '<application android:allowBackup="false"');
 if (!manifest.includes('android:windowSoftInputMode=')) manifest = manifest.replace('<activity', '<activity android:windowSoftInputMode="adjustResize"');

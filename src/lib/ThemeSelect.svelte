@@ -1,5 +1,4 @@
 <script lang="ts">
-  /** 页内单选菜单；导航只改变活动项，确认后才写回绑定值，选项 value 必须唯一。 */
   import { tick, type Snippet } from "svelte";
   import { observeAnchoredPopover, positionAnchoredPopover } from './anchored-popover';
 
@@ -20,7 +19,6 @@
     onselect?: (value: string) => void;
     renderOption?: Snippet<[Option]>;
     disabled?: boolean;
-    /** 为紧凑设置列表使用左右排列；只改变布局，不改变选项、焦点及确认契约。 */
     inline?: boolean;
   }
 
@@ -58,7 +56,6 @@
     if (activeIndex < 0 && !searchLabel) return;
     open = true;
     await tick();
-    // 等待 hidden 更新后再进入顶层；异步间隙关闭或卸载时不能重新打开。
     if (!open || !popup?.isConnected) return;
     if (typeof popup.showPopover === "function" && !popup.matches(":popover-open")) popup.showPopover();
     searchInput?.focus();
@@ -70,7 +67,6 @@
     const container = list ?? popup;
     const option = container?.children[activeIndex] as HTMLElement | undefined;
     if (!option) return;
-    // 只滚动选项面板，避免 scrollIntoView 连带移动设置页或外层弹窗。
     if (option.offsetTop < container.scrollTop) container.scrollTop = option.offsetTop;
     const bottom = option.offsetTop + option.offsetHeight;
     if (bottom > container.scrollTop + container.clientHeight) container.scrollTop = bottom - container.clientHeight;

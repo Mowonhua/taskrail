@@ -1,4 +1,3 @@
-/** 文件职责：验证自动保存的顺序、主题锚点持久化、元数据串行更新、外部冲突及恢复保留契约。 */
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FilePort, FileSnapshot, RecoveryDraft } from '../contracts';
@@ -334,7 +333,6 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
     f.setSnapshot('- [ ] 第一', [anchorA]);
     await vi.waitFor(() => expect(f.topics.create).toHaveBeenCalledOnce());
 
-    // 建档等待期间继续输入，完成后必须在同一条保存链上续存到 revision 2。
     const anchorA2: TaskAnchor = { ...anchorA, to: 10 };
     f.setSnapshot('- [ ] 第一条笔', [anchorA2]);
     releaseCreate();
@@ -382,7 +380,6 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
     const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 8, parentId: null };
     const f = await createTopicFixture({ persisted: true, text: '- [ ] 初始', anchors: [anchorA], name: '旧名' });
 
-    // 本地存在未落盘编辑，期间改名和换图标。
     const anchorA2: TaskAnchor = { ...anchorA, to: 10 };
     f.setSnapshot('- [ ] 初始编辑', [anchorA2]);
     expect(f.saver.hasLocalChanges).toBe(true);
@@ -391,7 +388,6 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
     expect(updated.revision).toBe(2);
     expect(updated.name).toBe('新主题名');
     expect(updated.icon).toBe('emoji:📌');
-    // 未保存的正文编辑仍然标记 dirty，不会因为元数据推进 revision 而被误清或报冲突。
     expect(f.saver.hasLocalChanges).toBe(true);
 
     expect(await f.saver.flush()).toBe(true);
@@ -439,7 +435,6 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
     const anchorA: TaskAnchor = { id: crypto.randomUUID(), from: 0, marker: 2, to: 8, parentId: null };
     const f = await createTopicFixture({ persisted: true, text: '- [ ] 基线', anchors: [anchorA] });
 
-    // 另一端先写入 revision 2。
     const anchorRemote: TaskAnchor = { id: anchorA.id, from: 0, marker: 2, to: 10, parentId: null };
     await f.topics.save({
       id: f.id,
@@ -462,14 +457,12 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
       anchors: [anchorLocal],
     });
 
-    // 选用外部版本：恢复草稿仍被保护，编辑器同步切换到外部正文与锚点。
     await f.saver.acceptExternal(lastStatus.external);
     expect(f.getSnapshot().text).toBe('- [ ] 外部修改');
     expect(f.getSnapshot().anchors).toEqual([anchorRemote]);
     expect(f.saver.hasProtectedRecovery).toBe(true);
     expect(f.drafts.get(f.recoveryPath)?.text).toBe('- [ ] 本地草稿');
 
-    // 再触发一次冲突并选择保留本地版本。
     await f.topics.save({
       id: f.id,
       expectedRevision: 2,
@@ -514,7 +507,6 @@ describe('主题持久化与待办锚点保存协调（真实 IndexedDB）', () 
     vi.spyOn(f.topics, 'save')
       .mockImplementationOnce(async input => {
         seenOps.push(input.operationId);
-        // 模拟写入已落库但返回前发生传输中断。
         await realSave(input);
         throw new TopicError('TOPIC_IO', '连接中断');
       })

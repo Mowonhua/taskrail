@@ -1,5 +1,4 @@
 <script lang="ts">
-  /** 文件职责：组织扁平主题导航、唯一编辑视图、全文检索、聚合待办、迁移导入导出与保存反馈。 */
   import { defaultPreferences } from './lib/config-defaults';
   import { dismissOnOutsidePress } from './lib/dialog';
   import { onMount, tick, untrack } from 'svelte';
@@ -138,7 +137,6 @@
   let config = $state<AppConfig>({ projects: [], activeProjectId: null, activeTopicId: null, preferences: { ...defaultPreferences }, projectViews: {} });
   let ready = $state(false);
   let configReady = $state(false);
-  /** 启动主题解析完成前保持 false，避免首帧闪现空白布局。 */
   let booted = $state(false);
   let configError = $state('');
   let updater: UpdateCoordinator | undefined;
@@ -151,7 +149,6 @@
       default: return '';
     }
   });
-  /** 底部栏下载提示只追加已下载/总大小；服务器未给总大小时仅显示已下载部分。 */
   const updateDownloadSize = $derived(updateStatus.kind === 'downloading' && updateStatus.downloadedBytes !== undefined
     ? ` ${formatBytes(updateStatus.downloadedBytes)}${updateStatus.totalBytes ? ` / ${formatBytes(updateStatus.totalBytes)}` : ''}`
     : '');
@@ -162,22 +159,14 @@
   let version = $state(0);
   let screen = $state<'project' | 'all' | 'assignments'>('project');
   let sidebar = $state(true);
-  // 大纲目录是侧栏的另一种内容形态；展开意愿持久化在偏好中，视图切换不改变它。
   let sidebarView = $state<'nav' | 'outline'>('nav');
   let activeHeadingFrom = $state<number | null>(null);
   let reducedMotion = $state(false);
-  // 卡片仅改变当前窗口布局，不写入配置；原侧栏状态和编辑器实例保留供退出恢复。
   let cardMode = $state(false);
   let cardTransitioning = $state(false);
   let appShell: HTMLDivElement;
   const cardWindow = desktop ? createCardWindowController() : undefined;
 
-  /**
-   * 函数职责：切换卡片布局，并在桌面环境同步窗口几何与置顶状态。
-   * 输入说明：同一按钮触发；切换未完成时忽略重复请求，鼠标触发后解除按钮焦点。
-   * 输出说明：原生操作成功后更新布局，失败保留当前入口并展示错误。
-   * 实现思路：先淡出布局，再由窗口控制器切换几何，成功后淡入新布局；减少动态效果时跳过动画。
-   */
   async function toggleCardMode(event: MouseEvent): Promise<void> {
     if (cardTransitioning) return;
     cardTransitioning = true;
@@ -189,7 +178,6 @@
         transition = appShell.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 100, easing: 'ease-out', fill: 'forwards' });
         await transition.finished;
       }
-      // 淡出保持到原生几何与新布局均已就绪，避免缩放期间旧侧栏和正文反复重排闪烁。
       if (cardMode) await cardWindow?.exit({ animate });
       else await cardWindow?.enter({ animate });
       cardMode = !cardMode;
@@ -201,15 +189,12 @@
         transition = appShell.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out', fill: 'forwards' });
         await transition.finished;
       }
-      // 鼠标进入卡片后底栏自动收起；键盘操作保留焦点，便于再次退出。
       if (event.detail > 0) button.blur();
     } catch (error) {
       notify($t("卡片模式切换失败：{error}", { error: errorMessage(error) }));
     } finally {
-      // 失败或动画取消也必须解除透明状态，确保重试入口不会留在不可见的窗口中。
       transition?.cancel();
       cardTransitioning = false;
-      // 原生调用期间 disabled 可能移走焦点；重新启用后恢复键盘退出入口。
       if (event.detail === 0) {
         await tick();
         button.focus({ preventScroll: true });
@@ -227,12 +212,9 @@
   let includeArchived = $state(false);
   let results = $state<SearchResult[]>([]);
   let resultLimit = $state(100);
-  // 每条聚合结果保留生成它的语法快照，异步刷新时标题与引用定义不会跨版本混用。
   type AggregateResult = TaskResult & {
     model: DocumentModel; item: ListItem; path: string; taskId: string; locked: boolean;
-    /** 任务上方二级至六级标题链（外层在前）；一级标题不入链，链为空时任务直属主题分组。 */
     sectionChain: { from: number; text: string }[];
-    /** 任务祖先层数及各级祖先子树终点（外层在前），驱动全部待办的层级缩进与父子连线。 */
     depth: number; ancestorTos: number[];
   };
   let aggregateResults = $state.raw<AggregateResult[]>([]);
@@ -248,13 +230,10 @@
   let toast = $state<{ message: string; undoable: boolean } | null>(null);
   let fatal = $state('');
   let menuOpen = $state(false);
-  /** 右键目标独立于当前编辑会话，避免改名、删除或归档错误的主题。 */
   let topicMenu = $state<{ topic: TopicSummary; x: number; y: number } | null>(null);
-  /** 面包屑切换列表锚定触发按钮；大纲侧栏没有主题列表，切换主题从这里进入。 */
   let crumbMenu = $state<{ x: number; y: number } | null>(null);
   let removeTarget = $state<TopicSummary | null>(null);
   let renameTarget = $state<TopicSummary | null>(null);
-  /** 图标对话框的目标独立于当前主题，从右键菜单编辑其他主题时不切换正文。 */
   let iconTarget = $state<TopicSummary | null>(null);
   let topicActionBusy = $state(false);
   let dialog = $state<'import' | 'rename' | 'settings' | 'help' | 'conflict' | 'recovery' | 'remove' | 'archived-topics' | 'updates' | 'icon' | 'profile' | 'share' | 'migrate' | 'assignment-settings' | 'inbox' | 'force-end' | null>(null);
@@ -306,16 +285,13 @@
   const mode = $derived.by(() => { void version; return active?.ui.mode ?? 'todo'; });
   const previewMode = $derived.by(() => { void version; return mode === 'source' ? active?.ui.sourceView ?? 'todo' : mode; });
   const saveStatus = $derived.by(() => { void version; return active?.status; });
-  // 按正文与锚点基线比较，避免撤销回原文或仅恢复数据清理失败时误报未保存。
   const hasUnsavedChanges = $derived.by(() => { void version; return active?.saver.hasLocalChanges ?? false; });
   const pageText = $derived.by(() => {
     void version;
     if (!active) return '';
     const state = active.state;
     const model = getDocumentModel(state);
-    // 画布快照是引擎数据，界面只渲染卡片；源码与预览都按同一口径不计入写作字数。
     const canvases = scanCanvasBlocks(model.text, model.tree).map(block => ({ from: block.from, to: block.to }));
-    // 源码沿用编辑器冻结的分区边界，避免编辑复选框后统计提前跳到另一页；折叠不影响字数。
     const hidden = mode === 'source' ? complementRanges(sourceVisibleRanges(state), model.text.length) : getHiddenRanges(model, previewMode);
     return textOutsideRanges(model.text, [...hidden, ...canvases]);
   });
@@ -933,7 +909,6 @@
     }
     if (disposed) return;
     vaultLoaded = true;
-    // 首帧本机编辑器已可用。每个服务独立恢复，任何用户输入或切换都优先于远端续读。
     for (const connection of connections) {
       void refreshService(connection).then(async () => {
         if (disposed || !resumeId || generation !== openGeneration || !resumeAllowed()) return;
@@ -968,7 +943,6 @@
     if (active?.topic.id === summary.id) { active.topic = summary; version += 1; }
   }
 
-  /** 对未打开主题的读写操作按主题 ID 串行排队，避免与打开、聚合勾选或并发改名冲突。 */
   function runWithTopicLock<T>(topicId: string, operation: () => Promise<T>): Promise<T> {
     const previous = topicLocks.get(topicId) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(operation);
@@ -978,11 +952,6 @@
     return next;
   }
 
-  /**
-   * 函数职责：从正文中剔除指定范围，得到计入字数的文字。
-   * 输入说明：ranges 为需排除的左闭右开原文坐标，允许乱序、重叠或越界。
-   * 输出说明：按原文顺序拼接剩余片段，不补分隔符；标点与空白由字数口径忽略。
-   */
   function textOutsideRanges(text: string, ranges: readonly { from: number; to: number }[]): string {
     let result = '';
     let position = 0;
@@ -994,7 +963,6 @@
     return result + text.slice(position);
   }
 
-  /** 函数职责：求可见范围的补集，供源码视图与预览共用“排除隐藏正文”的统计口径。 */
   function complementRanges(ranges: readonly { from: number; to: number }[], length: number): { from: number; to: number }[] {
     const hidden: { from: number; to: number }[] = [];
     let position = 0;
@@ -1014,7 +982,6 @@
     const archived = model.tasks.filter(item => taskIsArchived(model, item)).length;
     return { todo: model.tasks.length - archived, archive: archived };
   });
-  // 大纲只在存在当前文档的主题界面生效；全部待办没有可列的章节。
   const outlineVisible = $derived(sidebarView === 'outline' && screen === 'project' && !!active);
   const outlineItems = $derived.by(() => {
     void version;
@@ -1030,7 +997,6 @@
     return () => enter?.cancel();
   });
 
-  // 语言只改变界面文案；复用配置队列持久化，不重建编辑器或修改正文。
   $effect(() => {
     if (!configReady) return;
     setLocalePreference(config.preferences.locale ?? 'zh-CN');
@@ -1041,8 +1007,7 @@
     if (!configReady || backupController?.writebackBlocked) return;
     const p = config.preferences;
     applyTheme(document.documentElement, selectedTheme, p.theme, systemDark);
-    // 回写启动首帧缓存，供 main.ts 下次同步取色；写入失败只让下次首帧回退默认主题。
-    try { localStorage.setItem(bootThemeKey, JSON.stringify({ definition: selectedTheme, mode: p.theme })); } catch { /* 存储不可用时忽略。 */ }
+    try { localStorage.setItem(bootThemeKey, JSON.stringify({ definition: selectedTheme, mode: p.theme })); } catch { }
     document.documentElement.style.setProperty('--document-font', p.fontFamily);
     document.documentElement.style.setProperty('--document-size', `${p.fontSize}px`);
     document.documentElement.style.setProperty('--document-width', `${p.contentWidth}px`);
@@ -1053,11 +1018,9 @@
   $effect(() => {
     if (!configReady) return;
     document.documentElement.dataset.canvasPreview = config.preferences.canvasPreview ?? 'compact';
-    // 卡片高度改变后重新测量块布局，不替换编辑器状态或写入正文历史。
     void tick().then(() => editor?.view.requestMeasure());
     if (ready) scheduleConfig();
   });
-  // editor 是普通变量不参与追踪；编辑器创建时经 EditorOptions 取初值，此处只响应偏好变化。
   $effect(() => {
     if (!configReady) return;
     const enabled = config.preferences.headingAdd ?? false;
@@ -1065,7 +1028,6 @@
     if (ready) scheduleConfig();
   });
 
-  // 编辑器滚动是高亮的唯一驱动；rAF 节流避免每个滚动事件都遍历标题。
   $effect(() => {
     if (!active) return;
     const view = editor?.view;
@@ -1078,7 +1040,6 @@
     view.scrollDOM.addEventListener('scroll', schedule, { passive: true });
     return () => { view.scrollDOM.removeEventListener('scroll', schedule); if (frame) cancelAnimationFrame(frame); };
   });
-  // 模式切换、正文编辑和进入大纲都会移动章节位置；滚动事件不覆盖这些来源，需主动重算。
   $effect(() => {
     void version;
     void mode;
@@ -1086,7 +1047,6 @@
     const frame = requestAnimationFrame(() => { activeHeadingFrom = computeActiveHeading(); });
     return () => cancelAnimationFrame(frame);
   });
-  // 高亮跟随正文滚动移动时，大纲列表同步滚动保持当前条目可见。
   $effect(() => {
     if (!outlineVisible || activeHeadingFrom === null) return;
     void activeHeadingFrom;
@@ -1114,7 +1074,6 @@
     topicDropTarget = null;
   }
 
-  /** 根据目标行中线显示插入位置；外部拖入、自身目标与跨置顶分组不参与排序。 */
   function previewTopicDrop(event: DragEvent, id: string): void {
     if (!draggedTopicId || draggedTopicId === id) { topicDropTarget = null; return; }
     if (pinnedTopicIds.has(draggedTopicId) !== pinnedTopicIds.has(id)) { topicDropTarget = null; return; }
@@ -1124,7 +1083,6 @@
     topicDropTarget = { id, after: event.clientY >= bounds.top + bounds.height / 2 };
   }
 
-  /** 在同置顶分组内拖动重排主题并持久化个人排序偏好，不影响共享主题元数据。 */
   function dropTopic(event: DragEvent, id: string): void {
     previewTopicDrop(event, id);
     const sourceId = draggedTopicId;
@@ -1142,9 +1100,6 @@
     toast = { message, undoable };
   }
 
-  /**
-   * 函数职责：安装更新前保存全部已打开主题与配置，并禁止继续输入。
-   */
   async function prepareUpdateInstall(): Promise<boolean> {
     if (backupBusy || backupController?.writebackBlocked) return false;
     updateInstalling = true;
@@ -1158,7 +1113,6 @@
     return saved.every(Boolean) && configured;
   }
 
-  /** 更新偏好与普通配置走同一持久化队列；禁用自动下载不会打断已经开始的校验。 */
   async function checkUpdates(): Promise<void> {
     if (!updater) return;
     await updater.check();
@@ -1171,7 +1125,6 @@
     updater?.setAutoDownload(autoDownload); scheduleConfig();
   }
 
-  /** 校验完整成功后才更新主题列表；重复 ID 必须先移除，避免无提示覆盖用户的配色。 */
   async function importTheme(event: Event): Promise<void> {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -1188,7 +1141,6 @@
     finally { input.value = ''; themeImportBusy = false; }
   }
 
-  /** 移除只作用于应用保存的主题副本，并回退到内置主题；原始 JSON 文件不变。 */
   function removeTheme(): void {
     config.customThemes = (config.customThemes ?? []).filter(theme => theme.id !== selectedTheme.id);
     config.preferences.themeId = 'paper';
@@ -1243,12 +1195,11 @@
       live?.stop();
       rows?.destroy();
       editor?.destroy(); editor = undefined; active = null;
-      try { localStorage.removeItem(bootThemeKey); } catch { /* 存储不可用时忽略。 */ }
+      try { localStorage.removeItem(bootThemeKey); } catch { }
       window.location.reload();
     },
   }) : undefined;
 
-  /** 配置保存独立排队，保证较旧的界面快照不能覆盖新配置。 */
   function scheduleConfig(): void {
     if (backupController?.writebackBlocked) return;
     clearTimeout(configTimer);
@@ -1263,9 +1214,6 @@
     catch (error) { configError = $t("配置保存失败：{error}", { error: errorMessage(error) }); notify(configError); return false; }
   }
 
-  /**
-   * 函数职责：把普通模式的窗口几何写入配置，供下次启动恢复。
-   */
   async function captureWindowPlacement(): Promise<void> {
     if (!desktop) return;
     try {
@@ -1278,14 +1226,13 @@
       }
       const [position, size] = await Promise.all([appWindow.outerPosition(), appWindow.innerSize()]);
       config.window = { x: position.x, y: position.y, width: size.width, height: size.height, maximized: false };
-    } catch { /* 读取失败时 config.window 保持原值。 */ }
+    } catch { }
   }
 
   function captureUI(): void {
     if (!active || !editor || switching) return;
     active.state = editor.state;
     active.ui = editor.getUIState();
-    // 未输入任何内容的空白草稿不写入持久化阅读位置，避免丢弃后残留垃圾键。
     if (active.saver.isPersisted || active.saver.hasLocalChanges) {
       config.projectViews[active.topic.id] = active.topic.id.startsWith('r_')
         ? remoteView(active.ui, getDocumentModel(active.state), getTaskAnchors(active.state), active.topic.revision, false)
@@ -1293,7 +1240,6 @@
     }
   }
 
-  /** 若当前停留在尚未输入任何内容的内存空白草稿，切走时直接丢弃且不建档。 */
   function discardUntouchedDraft(): void {
     if (!active || active.saver.isPersisted || active.saver.hasLocalChanges) return;
     active.saver.dispose();
@@ -1335,7 +1281,6 @@
     if (switching || !active || !editor || !editable(active.topic.id)) return;
     active.state = editor.state;
     active.ui = editor.getUIState();
-    // 空白草稿收到首个非空输入时立即登记会话并建档，防止快速切走或关闭前遗失。
     if (!active.saver.isPersisted && active.saver.hasLocalChanges) {
       sessions.set(active.topic.id, active);
       if (!topicSummaries.some(item => item.id === active!.topic.id)) {
@@ -1345,12 +1290,10 @@
     }
     active.saver.changed();
     version += 1;
-    // 完成事务同时改变排列与自动折叠，界面状态须随正文保存，重新打开才能保留收起结果。
     scheduleConfig();
     if (searchOpen || screen === 'all') scheduleIndex();
   }
 
-  /** 画布占用唯一正文会话；关闭时先完成附件与正文保存，再恢复编辑焦点。 */
   function openCanvas(session: CanvasSession): void {
     if (canvasSession) return;
     menuOpen = false; searchOpen = false; topicMenu = null; crumbMenu = null;
@@ -1366,12 +1309,10 @@
   }
   $effect(() => { canvasPanel?.setLocked(updateInstalling || canvasClosing || backupBusy); });
 
-  /** 摘要展开只保存阅读配置；独立安排写入，不能依赖上一次正文保存尚未结束的定时器。 */
   function editorUIChanged(): void {
     if (switching || !active || !editor) return;
     captureUI(); scheduleConfig();
   }
-  // 编辑器折叠键包含条目全文。远端阅读偏好只落任务 ID 或当前版本的条目位置。
   function remoteView(ui: ProjectView, model: DocumentModel, anchors: readonly TaskAnchor[], revision: number, restore: boolean): ProjectView {
     if (!ui.folded.length && !ui.expandedCompletedGroups?.length) return ui;
     const ids = new Map(anchors.map(anchor => [anchor.from, anchor.id]));
@@ -1394,7 +1335,6 @@
     return remoteView(ui, parseDocument(doc.text), doc.anchors, doc.revision, true);
   }
 
-  /** 归档分区内的非任务备注在预览中隐藏，定位到该类内容时切到归档源码视图以保证原文可见。 */
   function resolveLocationUI(session: TopicSession, targetMode?: ViewMode, position?: number): ProjectView {
     if (!targetMode) return session.ui;
     if (targetMode === 'archive' && position !== undefined) {
@@ -1406,9 +1346,6 @@
     return { ...session.ui, mode: targetMode };
   }
 
-  /**
-   * 函数职责：直接进入空白可写草稿（无弹窗），仅在首个输入后才自动创建“未命名主题”。
-   */
   async function openBlankDraft(): Promise<void> {
     if (compact) sidebar = false;
     if (topicActionBusy && active) return;
@@ -1521,9 +1458,6 @@
     });
   }
 
-  /**
-   * 函数职责：打开已持久化主题并恢复待办锚点与阅读位置；快速切换时较早读取失效。
-   */
   async function openTopic(topic: TopicSummary, position?: number, targetMode?: ViewMode, options?: { allowArchived?: boolean; resume?: boolean }): Promise<void> {
     if (compact) sidebar = false;
     if ((topic.archived && !options?.allowArchived) || topicActionBusy) return;
@@ -1550,7 +1484,6 @@
       if (generation !== openGeneration) { switching = false; return; }
       discardUntouchedDraft();
       switching = true; active = session;
-      // 通过含归档搜索定位已归档主题时，不覆盖下次启动恢复的默认活跃主题。
       if (!session.topic.archived) {
         config.activeTopicId = session.topic.id;
       }
@@ -1578,9 +1511,6 @@
     }
   }
 
-  /**
-   * 函数职责：为主题文档构建可复用的编辑会话，覆盖持久化待办锚点、恢复草稿与保存协调器。
-   */
   async function buildSession(doc: TopicDocument, generation: number, resume = false): Promise<TopicSession | null> {
     const resourcePath = topicResourcePath(topicsDir, doc.id);
     let draft: RecoveryDraft | null = null;
@@ -1620,7 +1550,6 @@
     return current;
   }
 
-  /** 统一序列化主题元数据修改（改名、图标、归档/恢复），已打开主题经过 SaveCoordinator 防止冲突或掉正文。 */
   async function updateTopicMetadata(
     topicId: string,
     patch: { name: string; icon?: string | null; archived: boolean },
@@ -1651,7 +1580,6 @@
     if (!active || !editor) return;
     editor.setMode(next, writable && !active.saver.hasProtectedRecovery); captureUI(); version += 1; scheduleConfig();
   }
-  /** 切换当前分区的源码与预览；定位恢复由编辑器负责，应用只同步持久化界面状态。 */
   function toggleSource(): void {
     if (!active || !editor) return;
     editor.toggleSource(writable && !active.saver.hasProtectedRecovery);
@@ -1709,9 +1637,6 @@
     return Math.max(result.sectionChain.length - 1, 0) + result.depth;
   }
 
-  /**
-   * 函数职责：在“全部待办”视图中直接勾选任务并持久化回主题库，复用唯一编辑真相与待办稳定身份。
-   */
   async function lockedTasks(id: string, anchors: readonly TaskAnchor[]): Promise<Set<string>> {
     const locked = new Set<string>();
     if (!native || !anchors.length || !editable(id)) return locked;
@@ -1834,7 +1759,6 @@
   }
 
   function scheduleIndex(): void { clearTimeout(searchTimer); searchTimer = setTimeout(() => { void updateIndex(); }, 350); }
-  /** 查询缓存只持有不可编辑语法投影；正文变化才重建，保存反馈不触发重复解析。 */
   function modelForTopic(topicId: string, text: string): DocumentModel {
     const session = sessions.get(topicId);
     if (session) return getDocumentModel(session.state);
@@ -1865,7 +1789,6 @@
     return $t("段落");
   }
 
-  /** 切换主题是否参与全部待办聚合；仅保存为本机个人偏好，不影响全文搜索与主题元数据。 */
   function toggleTopicAggregation(topic: TopicSummary): void {
     const next = new Set(config.excludedProjectIds ?? []);
     const excluded = next.has(topic.id);
@@ -1881,7 +1804,6 @@
     }
   }
 
-  /** 切换主题的本机置顶偏好，不影响主题库 revision 与他人视图。 */
   function toggleTopicPin(topic: TopicSummary): void {
     config.pinnedTopicIds = togglePinnedTopic(config.pinnedTopicIds, topic.id);
     topicMenu = null;
@@ -1954,7 +1876,7 @@
             });
           }
         }
-      } catch { /* 读取单篇失败不阻塞其余主题检索。 */ }
+      } catch { }
       await new Promise(resolve => setTimeout(resolve, 0));
     }
     if (generation === indexGeneration) {
@@ -2065,7 +1987,6 @@
     }
   }
 
-  /** 对话框将键盘焦点限制在当前操作内，关闭时恢复触发控件。 */
   function modalFocus(node: HTMLElement) {
     const previous = document.activeElement as HTMLElement | null;
     const focusable = () => [...node.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not([type="hidden"]):not([type="file"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]')]
@@ -2100,7 +2021,6 @@
     }
   }
 
-  /** 图标对话框只修改目标主题的元数据，不要求先切换到该主题。 */
   function openIconPicker(topic: TopicSummary): void {
     iconTarget = topic;
     openDialog('icon');
@@ -2121,9 +2041,6 @@
     }
   }
 
-  /**
-   * 函数职责：归档或永久删除指定主题，统一维护保存屏障、恢复清理与会话生命周期。
-   */
   async function retireTopic(topic: TopicSummary, archive: boolean): Promise<void> {
     if (!owner(topic.id) || topicActionBusy || !topicSummaries.some(item => item.id === topic.id)) return;
     topicMenu = null; topicActionBusy = true;
@@ -2197,7 +2114,6 @@
     try {
       const updated = await updateTopicMetadata(topic.id, { name: topic.name, icon: topic.icon ?? null, archived: false });
       scheduleIndex();
-      // 若当前停留在空白草稿，恢复主题后保持列表可见并允许随时点开。
       if (!active || (!active.saver.isPersisted && !active.saver.hasLocalChanges)) {
         topicActionBusy = false;
         dialog = null;
@@ -2220,14 +2136,12 @@
     void tick().then(() => document.querySelector<HTMLElement>('[data-project-menu] button')?.focus());
   }
 
-  /** 切换列表锚定面包屑主题名下方；键盘焦点进入列表便于方向键选择。 */
   function showCrumbMenu(event: MouseEvent): void {
     const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
     crumbMenu = { x: Math.min(bounds.left, window.innerWidth - 230), y: bounds.bottom + 6 };
     void tick().then(() => document.querySelector<HTMLElement>('[data-crumb-menu] button')?.focus());
   }
 
-  /** 菜单关闭时回到原主题行；右键操作不改变当前文档。 */
   function closeTopicMenu(): void {
     const id = topicMenu?.topic.id;
     topicMenu = null;
@@ -2301,7 +2215,6 @@
     const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); URL.revokeObjectURL(url);
   }
 
-  /** 启动读取配置后仅探测一次未导入旧版来源是否缺失；不阻塞启动、不持久化缺失状态，异常时不误判缺失。 */
   async function probeMissingLegacySources(): Promise<void> {
     const missing = new Set<string>();
     await Promise.all(unimportedLegacySources.map(async source => {
@@ -2385,9 +2298,6 @@
     input.value = '';
   }
 
-  /**
-   * 函数职责：执行旧版配置与外部文件（Markdown / ZIP）的批量导入，旧文件只读不写、画布附件托管到共享 .assets。
-   */
   async function runBatchImport(): Promise<void> {
     if (importBusy || selectedImportCount === 0) return;
     importBusy = true;
@@ -2506,7 +2416,6 @@
     if (recovery.topic.id !== active.topic.id) { notify($t("请先切换到草稿所属主题再恢复。")); return; }
     editor.setText(recovery.text, false, recovery.anchors);
     active.state = editor.state;
-    // 恢复操作来自已展示双方全文的对话框，表示采用草稿作为当前编辑内容。
     active.saver.changed(); dialog = null; recovery = null; version += 1;
     editor.normalizeArchive();
   }
@@ -2546,14 +2455,12 @@
     void tick().then(() => document.getElementById('project-filter')?.focus());
   }
 
-  /** 切换侧栏视图并同步持久化偏好；主题搜索等导航入口切回导航时走同一出口。 */
   function setSidebarView(next: 'nav' | 'outline'): void {
     if (sidebarView === next) return;
     sidebarView = next;
     if (config.preferences.sidebarView !== next) { config.preferences.sidebarView = next; scheduleConfig(); }
   }
 
-  /** 手势只在手机注册，状态通过回调即时读取，避免每次抽屉开关重新挂载监听。 */
   $effect(() => {
     if (!mobile) return;
     return registerDrawerGestures({
@@ -2563,7 +2470,6 @@
     });
   });
 
-  /** 收起侧栏同时写入持久化展开意愿；大纲模式内手动收起在退出大纲后仍然生效。 */
   function closeSidebar(): void {
     sidebar = false;
     if (config.preferences.sidebarOpen !== false) { config.preferences.sidebarOpen = false; scheduleConfig(); }
@@ -2574,10 +2480,6 @@
     if (!config.preferences.sidebarOpen) { config.preferences.sidebarOpen = true; scheduleConfig(); }
   }
 
-  /**
-   * 底栏大纲按钮只切换侧栏的导航/大纲视图，不负责展开收起。
-   * 从收起状态进入大纲是临时展开，不改写持久化意愿；切回导航时恢复进入前的展开状态。
-   */
   function toggleOutlineView(): void {
     if (outlineVisible) {
       setSidebarView('nav');
@@ -2594,7 +2496,6 @@
     requestAnimationFrame(() => { if (outlineVisible) activeHeadingFrom = computeActiveHeading(); });
   }
 
-  /** 视口顶部以上最后一个标题即当前章节；候选不在当前大纲列表中时不产生高亮。 */
   function computeActiveHeading(): number | null {
     if (!editor || !active || screen !== 'project') return null;
     const view = editor.view;
@@ -2694,7 +2595,6 @@
         if (loaded) {
           config = { ...loaded, preferences: { ...defaultPreferences, ...loaded.preferences }, projectViews: loaded.projectViews ?? {} };
         } else {
-          // 首次启动无历史配置：立即按系统语言初始化；不向 localStorage 写入欢迎 Markdown 文件。
           config.preferences.locale = 'system';
           setLocalePreference('system');
         }
@@ -2865,7 +2765,6 @@
 
   {#if compact && sidebar}<button class="drawer-scrim" aria-label={$t("关闭主题导航")} onclick={() => sidebar = false}></button>{/if}
   {#if sidebar && !cardMode}
-    <!-- 固定侧栏内容宽度，由外层裁切随网格收放，避免动画期间文字和按钮反复换行。 -->
     <div class="sidebar-slot">
     <aside class="sidebar" aria-label={outlineVisible ? $t("大纲目录") : $t("主题导航")} inert={!sidebar || cardMode} transition:fly={{ x: -16, duration: reducedMotion || cardTransitioning ? 0 : 180, easing: cubicOut }}>
       <div class="brand" data-tauri-drag-region={desktop ? true : undefined}><img src={appIcon} width="32" height="32" alt="" draggable={false} /><span>Taskrail</span><button class="icon-button sidebar-close" onclick={closeSidebar} aria-label={$t("收起主题导航")}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 4-6 6 6 6"/></svg></button></div>

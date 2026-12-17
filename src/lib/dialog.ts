@@ -23,7 +23,6 @@ function handlePointerDown(event: PointerEvent): void {
   if (!active || event.button !== 0) return;
   const { node, dismiss } = active;
   if (node instanceof HTMLDialogElement && event.target === node) {
-    // 原生遮罩和弹窗内边距的事件目标都是 dialog，需用坐标区分。
     const { left, right, top, bottom } = node.getBoundingClientRect();
     if (event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom) return;
   } else if (event.composedPath().includes(node)) {

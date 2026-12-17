@@ -1,4 +1,3 @@
-/** 真实触屏事件与 DOM 文本输入覆盖底部留白及隐藏归档，不使用直接替换编辑器正文的方式模拟输入。 */
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 const launchOptions = process.env.TASKRAIL_CHROMIUM

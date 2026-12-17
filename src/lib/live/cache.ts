@@ -39,7 +39,6 @@ export class TopicCache {
     this.name = 'taskrail-offline:' + scope;
   }
 
-  // 同源窗口用 Web Locks 保护读、联网校验、写回整个周期。无 Web Locks 的环境仍串行同一账户的请求。
   async run<T>(id: string | null, work: () => Promise<T>): Promise<T> {
     if (globalThis.navigator?.locks) {
       if (id === null) return await navigator.locks.request(this.name, work);

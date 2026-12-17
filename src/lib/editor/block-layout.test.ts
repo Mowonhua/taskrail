@@ -1,4 +1,3 @@
-/** 文件职责：验证列表内块的布局投影、完整行替换和源码切换契约。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { previewField } from './preview';

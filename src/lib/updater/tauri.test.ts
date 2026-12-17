@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证桌面更新适配器保持原生累计进度和平台安装语义。
- * 定义范围：检查结果、进度转发、安装后重启及候选释放。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TauriUpdatePort } from './tauri';
 

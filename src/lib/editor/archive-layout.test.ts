@@ -1,4 +1,3 @@
-/** 文件职责：验证归档移动与真实编辑器历史、光标和折叠的协作。 */
 import { afterEach, expect, it, vi } from 'vitest';
 import { EditorController } from './index';
 import { archiveSections, getHiddenRanges, searchTasks } from '../markdown';

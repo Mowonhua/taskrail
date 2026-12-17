@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证跨平台纯文本剪贴板端口的环境边界和错误契约。
- * 定义范围：原始文本保留、平台路由与拒绝访问行为。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clipboard } from './clipboard';
 

@@ -1,20 +1,11 @@
 <script lang="ts">
   import ProjectIcon from './ProjectIcon.svelte';
   import Toast from './Toast.svelte';
-  /**
-   * 文件职责：呈现更新进度与用户操作入口。
-   * 定义范围：更新状态展示、事件契约与更新说明渲染；网络、安装与保存由应用协调。
-   */
   import { t } from './i18n';
   import type { Action } from 'svelte/action';
   import type { UpdateStatus } from './updater/contracts';
   import { renderReleaseNotes } from './updater/release-notes';
   import { formatBytes } from './updater/format-bytes';
-  /**
-   * 结构职责：绑定应用持有的更新状态与持久化偏好。
-   * 字段说明：操作回调由更新协调器提供，偏好修改由应用保存；onOpenLink 走应用统一外链通道。
-   * 约束条件：浏览器预览不调用原生更新，安装期间禁止重复操作。
-   */
   interface Props {
     supported: boolean; mobile?: boolean; currentVersion: string; status: UpdateStatus;
     autoCheck: boolean; autoDownload: boolean;

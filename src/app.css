@@ -1,4 +1,3 @@
-/* 文件职责：定义主题语义变量、应用布局及可访问的交互状态。 */
 /* 默认中文字体没有独立斜体字形，允许合成倾斜以呈现 Markdown 强调；
    部分可选字体（如 LXGW WenKai Mono GB、黑体、楷体、仿宋）没有粗体字形，必须允许合成字重，否则 Markdown 加粗完全不生效。
    字体自带对应字重时浏览器仍优先使用原生字形，不会触发合成。 */
@@ -24,7 +23,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;border:0;background:none;transition:background .12s,color .12s}
 button:disabled{opacity:.4;cursor:default}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-/* 文本类控件复用已有边框表示焦点；复选框、滑块及无边框按钮保留独立焦点环。 */
 input:not([type=checkbox]):not([type=radio]):not([type=range]):focus-visible,select:focus-visible,textarea:focus-visible{outline:none;border-color:var(--accent)}
 button:hover:not(:disabled){background:var(--hover)}
 input,select,textarea{background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:10px 12px;min-width:0}
@@ -35,17 +33,12 @@ h1{font-size:30px;line-height:1.55;font-weight:550;letter-spacing:-.6px}
 h2{font-size:21px;line-height:1.5;font-weight:550}
 p{line-height:1.85}
 button svg{flex-shrink:0}
-/* 品牌区与工具栏共用高度，确保折叠按钮在桌面及窄屏布局中始终同轴。 */
-/* 窗口变窄只减少内容可用宽度；保持控件字号与留白稳定，避免跨断点时整片界面跳动。 */
 .app-shell{--topbar-height:54px;display:grid;grid-template-columns:232px minmax(0,1fr);height:100dvh;overflow:hidden;opacity:0;transition:grid-template-columns .18s cubic-bezier(.215,.61,.355,1)}
-/* 启动解析完成前整体透明，booted 置位后一次性淡入，掩盖加载期间各处内容跳变；结束后常驻不影响后续布局动画。 */
 .app-shell.booted{opacity:1;transition:opacity .18s ease-out,grid-template-columns .18s cubic-bezier(.215,.61,.355,1)}
-/* 桌面端由窗口显隐与系统入场动画接管展示时机，跳过网页首帧透明度淡入，避免打开瞬间从全透明渐变为半透明。 */
 .app-shell.desktop-window.booted:not(.card-transitioning){transition:grid-template-columns .18s cubic-bezier(.215,.61,.355,1)}
 .app-shell.sidebar-hidden{grid-template-columns:0px minmax(0,1fr)}
 .app-shell.card-transitioning{transition:none}
 .sidebar-slot{grid-area:1 / 1;min-width:0;overflow:hidden}
-/* 遮罩覆盖整窗；桌面保留标题栏高度作为弹窗定位偏移，避免面板压住标题栏内容。 */
 body:has(.desktop-window) .modal-backdrop{padding-top:78px}
 body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .sidebar{width:232px;height:100%;background:var(--sidebar);border-right:1px solid var(--divider-color,var(--line));display:flex;flex-direction:column;padding:0 16px 12px;min-height:0}
@@ -77,7 +70,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .project-drop-before::before,.project-drop-after::after{content:"";position:absolute;left:0;right:0;height:2px;background:var(--accent);pointer-events:none}
 .project-drop-before::before{top:0}
 .project-drop-after::after{bottom:0}
-/* 图标位与导航图标同权；无自定义图标时用通用文档标识占位，混合有无图标的项目仍保持文字对齐。 */
 .project-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 18px;width:18px;height:18px;line-height:1;color:var(--muted)}
 .project-icon svg{display:block}
 .project-icon-glyph{display:block;font-size:16px;line-height:1}
@@ -88,12 +80,9 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .project-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .topic-pin-mark{flex-shrink:0;color:var(--muted);opacity:.75}
 .nav-active .topic-pin-mark{color:inherit;opacity:.9}
-/* 大纲条目沿用侧栏导航的视觉参数；缩进按标题级别递增，禁用条目表示当前投影不可见。 */
 .outline-list{overflow:auto;min-height:0;display:flex;flex-direction:column;gap:2px;padding-bottom:4px}
-/* 分区切换时列表整体重新入场；减少动态效果时由全局媒体查询禁用。 */
 @media(prefers-reduced-motion:no-preference){.outline-list{animation:outline-in .16s cubic-bezier(.215,.61,.355,1)}}
 @keyframes outline-in{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:none}}
-/* 滚动容器按自身视口分配弹性空间，overflow:hidden 又把条目的自动最小尺寸清零；不显式禁止收缩，标题一多条目就会被整体压扁而不是溢出滚动。 */
 .outline-item{display:block;flex-shrink:0;width:100%;min-width:0;text-align:left;padding:8px 9px;padding-left:calc(9px + 13px*var(--depth,0));border-radius:var(--nav-radius,5px);font-size:13px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .outline-active{background-color:var(--nav-active-background,var(--accent-soft))!important;color:var(--accent);font-weight:550;box-shadow:var(--nav-active-shadow,none)}
 .outline-empty{margin:0;padding:9px;font-size:12px;color:var(--muted)}
@@ -108,7 +97,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .breadcrumb{display:flex;align-items:center;gap:10px;min-width:0;font-size:12px;white-space:nowrap}
 .crumb-label,.crumb-divider{color:var(--muted)}
 .breadcrumb strong{font-weight:500;text-overflow:ellipsis;overflow:hidden}
-/* 项目名可点打开切换列表；保持原 strong 的排版，占位不随名称长短推移工具栏。 */
 .crumb-project{display:flex;align-items:center;gap:4px;min-width:0;max-width:100%;font-weight:500;padding:6px 5px;border-radius:var(--control-radius,5px)}
 .crumb-project span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .crumb-project svg{flex-shrink:0;color:var(--muted)}
@@ -138,7 +126,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .statusbar-actions{display:flex;align-items:center;gap:2px}
 .statusbar .card-button{display:inline-flex;align-items:center;justify-content:center;width:28px;height:26px;padding:0;border:0;background:none;box-shadow:none;color:inherit}
 .statusbar .card-button:hover:not(:disabled){background:none}
-/* 底部热区始终可命中；浮出栏覆盖文档，不改变编辑器尺寸和滚动位置。 */
 .card-mode .statusbar-dock{position:absolute;bottom:0;left:0;right:0;height:12px;z-index:20}
 .card-mode .statusbar{position:absolute;bottom:0;left:0;right:0;transform:translateY(100%);transition:transform .16s ease;background:var(--canvas)}
 .card-mode .statusbar>button{display:block}
@@ -165,9 +152,7 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .dropdown button:focus-visible{outline-offset:-2px}
 .dropdown hr{border:0;border-top:1px solid var(--line);margin:5px}
 .dropdown kbd{font-size:10px;color:var(--muted)}
-/* 更多菜单按顶栏以下的剩余高度滚动：条目再多也不越过窗口底边，触屏可在菜单内部拖动查看。 */
 [data-more-menu][role="menu"]{max-height:calc(100% - 66px);overflow-y:auto;overscroll-behavior:contain}
-/* 正文菜单沿用主题浮层参数，仅补充鼠标锚定的定位与菜单交互规则。 */
 .fm-context-menu.dropdown{position:fixed;inset:auto;margin:0;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;color:var(--ink)}
 .fm-context-menu::backdrop{background:transparent;pointer-events:none}
 .fm-context-menu button[aria-disabled=true]{opacity:.4;cursor:default}
@@ -208,7 +193,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .search-title{min-width:0;overflow-wrap:anywhere;font-weight:500}
 .search-excerpt{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .search-result small,.search-meta{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
-/* 滚动条槽位常驻，待办数量增减时两侧留白与正文宽度不随滚动条出现而收窄。 */
 .workspace-list {
   flex: 1;
   min-height: 0;
@@ -237,7 +221,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .aggregate { font-family: var(--document-font); }
 .aggregate-group { margin-bottom: 32px; }
 .aggregate-section-heading{position:relative;display:flex;align-items:center;margin:26px 0 7px;padding-left:calc(28px*var(--depth,0));color:var(--muted);font-size:var(--document-size);font-weight:500;line-height:1.6;letter-spacing:.04em}
-/* 连线与复选框统一使用 1px 边框，避免缩放时背景色块与边框的像素取整产生粗细差异。 */
 .aggregate-section-heading::after{content:'';position:absolute;left:calc(28px*var(--depth,0) + 7px);top:100%;width:0;height:7px;border-left:1px solid var(--line);pointer-events:none}
 .aggregate-section-heading span{min-width:0;overflow-wrap:anywhere}
 .aggregate-group h2 + .aggregate-section-heading{margin-top:18px}
@@ -245,7 +228,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .aggregate-task{position:relative;--box-x:8px;--branch-y:22px;display:flex;align-items:flex-start;text-align:left;width:100%;padding:13px 8px;padding-left:calc(var(--box-x) + 28px*var(--depth,0));gap:13px;font-size:var(--document-size);border-radius:4px;transition:background .12s}
 .aggregate-task:hover{background:var(--hover)}
 .aggregate-section-task{--box-x:28px}
-/* 连线锚定首行复选框中心并逐级右移 28px；分支干线逐行延续使多行任务及分页末项在正确位置收尾，末行不悬垂。 */
 .aggregate-section-task::after,.aggregate-nested::after{content:'';position:absolute;left:calc(var(--box-x) + 28px*var(--depth,0) - 21px);top:var(--branch-y);width:21px;height:0;border-top:1px solid var(--line);pointer-events:none}
 .task-guide{position:absolute;top:0;bottom:0;width:0;border-left:1px solid var(--line);pointer-events:none;left:calc(var(--box-x) - 21px + 28px*var(--level))}
 .task-guide-end{bottom:auto;height:calc(var(--branch-y) + 1px)}
@@ -272,10 +254,8 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .error-banner,.conflict-banner{padding:11px 25px;font-size:12px;line-height:1.7;background:var(--accent-soft);color:var(--accent)}
 .error-banner{color:var(--danger)}
 .error-banner button,.conflict-banner button{margin-left:16px;text-decoration:underline;font-size:12px}
-/* 遮罩覆盖整个窗口并拦截面板外点击，弹窗因此与背景形成明暗层次。 */
 .modal-backdrop{position:fixed;inset:0;background:var(--backdrop);z-index:50;display:flex;align-items:center;justify-content:center;padding:24px}
 .modal{background:var(--surface);border:1px solid var(--floating-border,var(--line));border-radius:var(--floating-radius-top-left,var(--floating-radius,9px)) var(--floating-radius-top-right,var(--floating-radius,9px)) var(--floating-radius-bottom-right,var(--floating-radius,9px)) var(--floating-radius-bottom-left,var(--floating-radius,9px));box-shadow:var(--floating-shadow,none);width:min(470px,100%);max-height:90dvh;overflow:auto;padding:35px;position:relative}
-/* 轨道在上下圆角内侧留白，滑块只在直边范围移动；3px 为滑块透明描边。 */
 .modal::-webkit-scrollbar-track{margin-top:max(0px,calc(var(--floating-radius-top-right,var(--floating-radius,9px)) - 3px));margin-bottom:max(0px,calc(var(--floating-radius-bottom-right,var(--floating-radius,9px)) - 3px))}
 .modal.wide{width:min(850px,100%)}
 .modal.inbox-modal {
@@ -309,7 +289,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .mode-choice input { width: 100%; }
 .modal .check-label input{width:auto}
 .modal .tr-collab-check input, .assignment-settings input[type=checkbox] { accent-color: var(--accent); }
-/* 设置列表只组织密度与层级；表面、边框和交互状态继续消费通用主题参数。 */
 .settings-modal{width:min(620px,100%);padding:30px 32px 20px}
 .modal.preferences-modal {
   width: min(820px, 100%);
@@ -522,7 +501,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
   .settings-row,.settings-modal .theme-select-inline{grid-template-columns:minmax(0,1fr) minmax(0,180px);gap:12px}
   .settings-transparency-row{grid-template-columns:minmax(0,1fr) auto}
   .settings-switch-status{max-width:72px;white-space:normal;text-align:right}
-  /* 窄窗口将说明锚定整行，避免长标签把浮层推到滚动容器之外。 */
   .settings-transparency-row{position:relative}
   .settings-transparency-row .settings-help{position:static}
   .settings-help-popup{left:0;right:auto;top:calc(100% + 6px);width:min(260px,100%)}
@@ -550,7 +528,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .theme-select-popup button.theme-select-option[data-active=true]{background:var(--selection);color:var(--selection-ink)}
 .theme-select-check{flex-shrink:0;width:1em;text-align:center}
 /* 字体选择弹层在共享下拉契约上改为固定搜索框加独立滚动选项区；只定义布局与交互，视觉继续消费语义变量。 */
-/* 作者样式的 display:flex 会压过 UA 的 [hidden] 规则；关闭态必须显式恢复隐藏。 */
 .font-select-popup[hidden]{display:none}
 .font-select-popup{display:flex;flex-direction:column;overflow:hidden}
 .font-select-popup .font-select-search{flex-shrink:0;display:block;width:100%;margin:0 0 4px;padding:8px 10px;font-size:12px}
@@ -567,12 +544,9 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .settings-font-manual[open]>summary>svg{transform:rotate(90deg)}
 .settings-font-manual>summary>span:first-child{flex-shrink:0;white-space:nowrap}
 .settings-font-current{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:Consolas,monospace;font-size:10px}
-/* 展开后编辑框就在下方，当前值预览不再占位，避免挤压标题。 */
 .settings-font-manual[open]>summary .settings-font-current{display:none}
 .settings-font-editor{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:2px 0 4px}
 .settings-font-manual .settings-font-input{width:100%;font-family:Consolas,monospace;font-size:12px}
-/* 状态行把恢复按钮固定在行尾；徽章单行排列，溢出部分被裁剪但不整枚隐藏——
-   悬停滚轮可横向滚动查看（见组件的 wheel 处理），滚动条本身不绘制。 */
 .settings-font-status{display:flex;align-items:center;gap:6px;min-width:0}
 .settings-font-chips{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 .settings-font-chips::-webkit-scrollbar{display:none}
@@ -588,7 +562,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .file-buttons button:focus-visible,.modal-actions button:not(.primary):focus-visible{outline:none;border-color:var(--accent)}
 .file-path{font-family:Consolas,monospace;font-size:11px!important;background:var(--sidebar);border-radius:4px;padding:10px;word-break:break-all}
 .modal-actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:24px}
-/* 图标选择器提供分类浏览和完整搜索；网格自身滚动，避免分类和结果较多时撑高弹窗。 */
 .project-icon-picker{display:flex;flex-direction:column;min-width:0}
 .icon-picker-current{display:flex;align-items:center;gap:12px;margin:4px 0 16px;min-width:0}
 .project-icon-large{flex-basis:40px;width:40px;height:40px;border:1px solid var(--field-border,var(--line));border-radius:var(--control-radius,7px);background:var(--field-background,var(--surface));color:var(--muted)}
@@ -651,7 +624,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 
 :root{--editor-font:var(--document-font);--editor-font-size:var(--document-size);--editor-width:var(--document-width);--text:var(--ink);--surface-alt:var(--code);--border:var(--line)}
 
-/* 派生效果随主题颜色变化；双色主题禁用混色和渐变过程，保证界面只使用声明的两种实色。 */
 :root{--shadow-color:color-mix(in srgb,var(--ink) 10%,transparent);--backdrop:color-mix(in srgb,var(--ink) 25%,transparent);--checkbox-border:var(--muted)}
 /* 全部原生滚动容器共用主题参数，包括编辑器、侧栏、搜索、弹窗和横向内容。
    标准属性用于不支持 WebKit 伪元素的浏览器；Chromium 中必须恢复 auto，
@@ -661,7 +633,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
   *{scrollbar-width:auto;scrollbar-color:auto}
   ::-webkit-scrollbar{width:12px;height:12px}
   ::-webkit-scrollbar-track{background:var(--scrollbar-track,transparent);border-radius:var(--scrollbar-radius,6px);box-shadow:var(--scrollbar-track-shadow,none)}
-  /* 透明边缘保留 12px 拖动命中宽度，中间 6px 绘为滑块。 */
   ::-webkit-scrollbar-thumb{min-width:32px;min-height:32px;border:3px solid transparent;border-radius:var(--scrollbar-radius,6px);background:var(--scrollbar-thumb,var(--muted));background-clip:padding-box;box-shadow:var(--scrollbar-thumb-shadow,none)}
   ::-webkit-scrollbar-thumb:hover{background-color:var(--scrollbar-thumb-hover,var(--ink))}
   ::-webkit-scrollbar-thumb:active{background-color:var(--scrollbar-thumb-active,var(--accent))}
@@ -670,12 +641,10 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
   :root[data-corners=square]::-webkit-scrollbar-thumb,:root[data-corners=square] *::-webkit-scrollbar-thumb,
   :root[data-corners=square]::-webkit-scrollbar-track,:root[data-corners=square] *::-webkit-scrollbar-track{border-radius:0}
 }
-/* 高对比度模式交由系统绘制，以保留用户指定的可见性和操作反馈。 */
 @media (forced-colors:active){
   *{scrollbar-width:auto;scrollbar-color:auto}
   ::-webkit-scrollbar,::-webkit-scrollbar-track,::-webkit-scrollbar-thumb,::-webkit-scrollbar-button,::-webkit-scrollbar-corner{all:revert}
 }
-/* 反光仅绘制在表面背景层，位于文字下方；缺省颜色全部透明，不生成遮挡输入的覆盖元素。 */
 :root{
   --surface-image:radial-gradient(ellipse 80% 65% at 50% 0%,var(--surface-reflection,transparent),transparent 70%),linear-gradient(135deg,var(--surface-sheen-start,transparent) 0%,var(--surface-sheen-middle,transparent) 40%,var(--surface-sheen-end,transparent) 100%);
   --control-image:linear-gradient(135deg,var(--control-sheen-start,transparent),var(--control-sheen-end,transparent));
@@ -685,24 +654,20 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .sidebar{box-shadow:var(--sidebar-shadow,none)}
 :is(.modal,.dropdown,.search-panel,.toast){border-color:var(--floating-border-top,var(--floating-border,var(--line))) var(--floating-border-right,var(--floating-border,var(--line))) var(--floating-border-bottom,var(--floating-border,var(--line))) var(--floating-border-left,var(--floating-border,var(--line)))}
 .card-mode .statusbar{border-top-color:var(--floating-border-top,var(--floating-border,var(--divider-color,var(--line))))}
-/* 不支持背景模糊时保留原有实色表面，避免透明浮层降低文字可读性。 */
 @supports (backdrop-filter:blur(1px)){
   .settings-help-popup{background:var(--menu-background,var(--floating-background,var(--surface)));backdrop-filter:blur(var(--floating-blur,0px)) var(--surface-filter)}
   .sidebar{background:var(--sidebar-background,var(--sidebar));backdrop-filter:blur(var(--sidebar-blur,0px)) var(--surface-filter)}
   :is(.modal,.dropdown,.search-panel,.toast){background:var(--floating-background,var(--surface));backdrop-filter:blur(var(--floating-blur,0px)) var(--surface-filter)}
   :is(.modal,.dropdown,.search-panel){background-color:var(--menu-background,var(--floating-background,var(--surface)))}
-  /* 卡片底栏覆盖正文，沿用浮层材质；未定义扩展的主题仍使用正文实色底。 */
   .card-mode .statusbar{background:var(--floating-background,var(--canvas));backdrop-filter:blur(var(--floating-blur,0px)) var(--surface-filter);background-image:var(--surface-image)}
   .modal-backdrop{background:var(--backdrop-background,var(--backdrop))}
   input:not([type=checkbox]):not([type=radio]):not([type=range]):not(.project-filter),select,textarea{background:var(--field-background,var(--surface))}
   :is(.sidebar,.modal,.dropdown,.search-panel,.toast){background-image:var(--surface-image)}
 }
-/* 控件只消费通用视觉变量；缺省值保留原外观，编辑器内联控件不参与表单效果。 */
 :is(.sidebar .icon-button,.topbar .icon-button,.search-button,.primary,.file-buttons button,.modal-actions button,.modal-close){border-radius:var(--control-radius,5px);box-shadow:var(--control-shadow,none)}
 :is(.sidebar .icon-button,.topbar .icon-button,.search-button,.file-buttons button,.modal-actions button:not(.primary),.modal-close){background:var(--control-background,transparent)}
 :is(.sidebar .icon-button,.topbar .icon-button,.search-button,.file-buttons button,.modal-actions button:not(.primary),.modal-close):hover:not(:disabled){background-color:var(--control-hover-background,var(--hover));box-shadow:var(--control-hover-shadow,var(--control-shadow,none))}
 :is(.sidebar .icon-button,.topbar .icon-button,.search-button,.primary,.file-buttons button,.modal-actions button,.modal-close):active:not(:disabled){box-shadow:var(--control-pressed-shadow,var(--control-shadow,none))}
-/* 表面微动效只影响独立按钮，不移动正文、浮层或原生窗口控制；减少动态效果时不位移。 */
 :is(.sidebar .icon-button,.topbar .icon-button,.search-button,.file-buttons button,.modal-actions button:not(.primary),.modal-close,.nav-active,.tabs .tab-active){background-image:var(--control-image)}
 @supports (backdrop-filter:blur(1px)){
   :is(.sidebar .icon-button,.topbar .icon-button,.search-button,.file-buttons button,.modal-actions button:not(.primary),.modal-close){backdrop-filter:blur(var(--control-blur,0px))}
@@ -713,10 +678,8 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
   :is(.sidebar .icon-button,.topbar .icon-button,.search-button,.file-buttons button,.modal-actions button:not(.primary),.modal-close):active:not(:disabled){transform:none}
 }
 :is(.modal input:where(:not([type=checkbox],[type=radio],[type=range],[type=file])),.modal select,.modal textarea,.search-row input){border-color:var(--field-border,var(--line));border-radius:var(--field-radius,5px);box-shadow:var(--field-shadow,none)}
-/* 常态边框可由主题隐藏，键盘焦点仍须使用强调色；此规则与表单规则保持同级或更高优先级。 */
 :is(.modal input,.modal select,.modal textarea,.search-row input,.project-filter,.file-buttons button,.modal-actions button):focus-visible{border-color:var(--accent)}
 
-/* 双色遮罩只拦截背景交互，不绘制底色；实色会遮没页面，半透明色会引入混色。 */
 :root[data-monochrome=true]{--shadow-color:transparent;--backdrop:transparent}
 :root[data-monochrome=true] *, :root[data-monochrome=true] *::before, :root[data-monochrome=true] *::after{transition:none!important;animation:none!important;box-shadow:none!important;filter:none!important}
 :root[data-monochrome=true] button:disabled{opacity:1;text-decoration:line-through;border-style:dashed}
@@ -734,11 +697,8 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 :root[data-monochrome=true] input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--ink);border:1px solid var(--canvas);border-radius:50%}
 :root[data-monochrome=true] input::placeholder,:root[data-monochrome=true] textarea::placeholder{color:var(--muted);opacity:1}
 
-/* 边角由主题包独立声明；覆盖浮层和伪元素，避免编辑器局部样式留下圆角。 */
 :root[data-corners=square] *, :root[data-corners=square] *::before, :root[data-corners=square] *::after{border-radius:0!important}
-/* 直角主题无需避让圆角，弹窗滚动条轨道保持完整。 */
 :root[data-corners=square] .modal::-webkit-scrollbar-track{margin-top:0;margin-bottom:0}
-/* 原生控件不保证遵循 border-radius；直角主题使用与配色无关的显式控件外观。 */
 :root[data-corners=square] input[type=checkbox]{appearance:none;width:15px;height:15px;padding:0;border:1px solid var(--ink);display:inline-grid;place-content:center;flex-shrink:0}
 :root[data-corners=square] input[type=checkbox]:checked{background:var(--ink);color:var(--canvas)}
 :root[data-corners=square] input[type=checkbox]:checked::after{content:"✓";font-size:12px;line-height:1}
@@ -747,11 +707,9 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 :root[data-corners=square] input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--ink);border:1px solid var(--canvas);border-radius:0}
 
 .project-context-menu{position:fixed;right:auto;z-index:40;max-width:calc(100vw - 16px)}
-/* 面包屑切换列表锚定触发按钮，超出滚动；当前项目以强调色标识。 */
 .crumb-menu{position:fixed;right:auto;z-index:40;max-width:calc(100vw - 16px);max-height:min(420px,60vh);overflow:auto;overscroll-behavior:contain}
 
 /* 移动布局只改变导航与输入控件，不覆盖主题的视觉参数。软键盘高度来自 visualViewport。 */
-/* 手机保留触摸滚动，隐藏占位滚动条；根标记同时覆盖挂在编辑区域外的抽屉和弹窗。 */
 :root.mobile-platform *{scrollbar-width:none;scrollbar-gutter:auto}
 :root.mobile-platform *::-webkit-scrollbar{display:none;width:0;height:0}
 .mobile-app{height:var(--mobile-height,100dvh);grid-template-columns:0 minmax(0,1fr);padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);--topbar-height:52px}
@@ -859,7 +817,6 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .sync-qr-open:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
 .sync-qr{display:block;width:320px;max-width:100%;height:auto;aspect-ratio:1;border-radius:var(--control-radius,5px)}
 .sync-qr-frame>span{display:block;margin-top:12px;color:var(--muted);font-size:11px}
-/* 放大层压暗面板并模糊底图，二维码本身做成白卡：屏幕反光和深色背景是解码失败的主要来源。 */
 .sync-qr-zoom{position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:min(6vmin,56px);border:0;background:rgba(0,0,0,.84);backdrop-filter:blur(6px);cursor:zoom-out;animation:sync-qr-fade .18s ease-out}
 .sync-qr-zoom img{width:auto;height:auto;max-width:min(88vw,86dvh,880px);max-height:min(88vw,86dvh,880px);padding:16px;border-radius:calc(var(--floating-radius,9px) + 4px);background:#fff;box-shadow:0 28px 80px rgba(0,0,0,.55);pointer-events:none}
 @keyframes sync-qr-fade{from{opacity:0}to{opacity:1}}

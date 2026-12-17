@@ -1,4 +1,3 @@
-/** 文件职责：验证围栏草稿在回车时创建块，以及块后的可继续输入行。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { fencedBlocks } from './fenced-blocks';

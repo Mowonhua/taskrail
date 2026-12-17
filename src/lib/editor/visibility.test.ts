@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证不可见正文的键盘可达性与删除保护。
- * 定义范围：真实 CodeMirror 导航、删除、显式选择、复制粘贴及源码模式行为。
- */
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { hiddenContentRanges } from './visibility';
@@ -88,10 +84,8 @@ describe('隐藏正文的导航与删除', () => {
     const instance = editor(source);
     const archiveFrom = source.indexOf('# 归档');
     instance.view.dispatch({ selection: { anchor: boundary(source) } });
-    // 边界收敛到归档前最后一个可见行末尾，输入落在可见正文而不是隐藏章节。
     expect(instance.state.selection.main.head).toBe(archiveFrom - 1);
     instance.view.dispatch(instance.state.replaceSelection('新'));
-    // 布局整理可能在活动正文与归档之间补足空行，但输入必须留在可见侧且归档原样保留。
     expect(instance.text.indexOf('新')).toBeLessThan(instance.text.indexOf('# 归档'));
     expect(instance.text.slice(instance.text.indexOf('# 归档'))).toBe('# 归档\n\n- [x] 完成项');
     expect(instance.view.contentDOM.textContent).toContain('新');

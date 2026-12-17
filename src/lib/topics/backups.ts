@@ -1,7 +1,3 @@
-/**
- * 文件职责：封装本机主题快照的 Tauri 命令调用、写入屏障与恢复后回写阻断。
- * 定义范围：仅面向原生环境的备份列表、手动备份、恢复及时间格式化；不修改 TopicPort，不回退到浏览器存储。
- */
 import { invoke } from '@tauri-apps/api/core';
 import { translate } from '../i18n';
 import { normalizeTopicError, TopicError } from './errors';
@@ -71,11 +67,6 @@ export class TauriTopicBackupPort implements TopicBackupPort {
   }
 }
 
-/**
- * 协调原生备份与恢复的串行屏障：
- * flushing 阶段锁住界面并等待画布、全部会话与配置落盘；
- * running/restored 阶段阻断任何新配置与正文回写，恢复成功后永久保持阻断直至页面重载。
- */
 export function createTopicBackupController(host: TopicBackupHost): TopicBackupController {
   let phase: 'idle' | 'flushing' | 'running' | 'restored' = 'idle';
   const currentPhase = (): 'idle' | 'flushing' | 'running' | 'restored' => phase;

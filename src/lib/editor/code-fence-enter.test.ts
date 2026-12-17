@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证代码围栏 Enter 命令在真实编辑器中的输入和撤销契约。
- * 定义范围：围栏补全、光标位置与默认输入的接管边界。
- */
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { afterEach, describe, expect, it } from 'vitest';
 import { codeFenceEnter, taskKeymap } from './commands';

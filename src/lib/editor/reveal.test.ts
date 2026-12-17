@@ -1,4 +1,3 @@
-/** 文件职责：验证导航滚动的居中目标计算、缓动、减少动态与用户接管。 */
 import { expect, it } from 'vitest';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
@@ -52,7 +51,6 @@ it('导航滚动把目标放到视口中心', () => {
   scroll.scrollTop = 100;
   const handled = navigationHandler()(fakeView(fake, { left: 10, right: 100, top: 300, bottom: 320 }), EditorSelection.cursor(0), { y: 'center', x: 'nearest', xMargin: 0, yMargin: 0 });
   expect(handled).toBe(true);
-  // 当前 100 + 目标行顶部 300 − 行在视口中居中时的顶部偏移 90
   expect(scroll.scrollTop).toBe(310);
 });
 

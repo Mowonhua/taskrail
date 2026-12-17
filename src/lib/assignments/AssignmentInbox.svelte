@@ -2,7 +2,6 @@
   import { SvelteSet } from 'svelte/reactivity';
   import type { AssignmentSession } from './types';
 
-  // 跳转会先关闭面板，重开时仍需共享待确认的已读项和进行中的请求。
   class InboxReads {
     pending = new SvelteSet<number>();
     pendingPages = 1;
@@ -41,7 +40,6 @@
   const unread = $derived(entries.filter(item => !reads.pending.has(item.id)));
   let error = $state('');
   let loaded = $state(false);
-  // 重开时覆盖之前处理过的页，才能在前面的未读项补齐后一起确认。
   let pages = $state(untrack(() => reads.pendingPages));
   let latestId = $state<number>();
   let more = $state(false);
@@ -89,7 +87,6 @@
       latestId = more ? undefined : lastId;
       if (!more) return;
 
-      // 满页时只取末尾一条。查不到确认边界时仍可翻页和逐条处理。
       try {
         const [latest] = await rpc<InboxEntry[]>('inbox', { after: lastId, limit: 1, newestFirst: true });
         if (cancelled) return;

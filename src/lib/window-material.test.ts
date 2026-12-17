@@ -1,4 +1,3 @@
-/** 文件职责：验证原生窗口请求串行、过期结果隔离和错误回退。 */
 import { describe, expect, it, vi } from 'vitest';
 import { WindowMaterialController } from './window-material';
 

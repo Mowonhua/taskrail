@@ -1,12 +1,6 @@
-//! 文件职责：约束从 Markdown 跳转到系统外部程序的链接。
-//! 定义范围：外部 URL 与本地文档打开范围校验，不读取或渲染文档正文。
 use crate::storage::{self, FileError};
 use std::path::Path;
 
-/// 函数职责：验证可交给系统默认程序的外部链接。
-/// 输入说明：链接来自 Markdown，必须视为不可信文本。
-/// 输出说明：仅返回合法的 HTTP、HTTPS 或非空 mailto 地址；其他协议返回 LINK_BLOCKED。
-/// 实现思路：使用 URL 解析器验证协议和目标，避免前缀判断放行本地文件或脚本协议。
 pub fn validated_url(input: &str) -> Result<String, FileError> {
     let parsed =
         url::Url::parse(input).map_err(|_| FileError::new("LINK_BLOCKED", "链接地址无效。"))?;
@@ -24,10 +18,6 @@ pub fn validated_url(input: &str) -> Result<String, FileError> {
     Ok(parsed.into())
 }
 
-/// 函数职责：验证可交由系统默认应用打开的本地文档或目录。
-/// 输入说明：路径由应用相对资源解析得到，但仍须在原生边界校验存在性与目标类型。
-/// 输出说明：仅返回规范化的现存目录或允许扩展名的普通文件；脚本、可执行文件与其他目标返回 LINK_BLOCKED。
-/// 实现思路：复用文件层规范路径，检查真实目标的元数据和扩展名，并拒绝 Windows 备用数据流路径。
 pub fn validated_local_document(path: &Path) -> Result<String, FileError> {
     #[cfg(windows)]
     if path.components().any(|component| matches!(component, std::path::Component::Normal(name) if name.to_string_lossy().contains(':'))) {

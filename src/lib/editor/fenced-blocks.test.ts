@@ -1,4 +1,3 @@
-/** 文件职责：验证代码与公式共享边界及空闭块激活，不依赖浏览器布局。 */
 import { expect, it } from 'vitest';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';

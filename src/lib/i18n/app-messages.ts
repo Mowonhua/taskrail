@@ -1,7 +1,3 @@
-/**
- * 文件职责：承载应用主界面的英文文案。
- * 定义范围：以简体中文原文为键的翻译字典；插值参数由调用方传入，不翻译用户内容。
- */
 export const appMessages: Readonly<Record<string, string>> = {
   "画布": "Canvas",
   "画布预览": "Canvas preview",

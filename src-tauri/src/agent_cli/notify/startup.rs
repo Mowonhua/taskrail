@@ -117,7 +117,6 @@ pub(super) async fn ensure(root: &Path) -> Result<(), ToolError> {
 
 async fn ensure_running(root: &Path, exe: &Path, prefer_desktop: bool) -> Result<(), ToolError> {
     if cfg!(windows) && prefer_desktop && !running(root) {
-        // Bot 宿主可能在命令返回后回收整棵进程树，优先让桌面进程启动后台。
         let request =
             crate::registration_ipc::request(serde_json::json!({"action":"ensure_notifications"}));
         if let Ok(Ok(response)) = tokio::time::timeout(Duration::from_secs(10), request).await {

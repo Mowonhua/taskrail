@@ -1,4 +1,3 @@
-/** 文件职责：验证画布快照的保留边界和 Markdown 附件提取。 */
 import { describe, expect, it } from 'vitest';
 import { canvasAssetsFromText, createCanvasDocument, parseCanvasDocument, serializeCanvasDocument } from './model';
 import type { CanvasAsset } from './types';

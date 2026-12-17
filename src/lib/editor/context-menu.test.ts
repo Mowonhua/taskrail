@@ -1,4 +1,3 @@
-/** 文件职责：验证正文菜单的选区、事务边界和异步剪贴板意图。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorSelection, StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
@@ -12,7 +11,6 @@ function setup(text = 'alpha beta', mode: 'todo' | 'archive' | 'source' = 'todo'
   const host = document.body.appendChild(document.createElement('div'));
   const status = vi.fn();
   const editor = new EditorController(host, { text, mode, onChange: () => {}, clipboard, onStatus: status });
-  // 端口独立注入，异步验收不访问用户的系统剪贴板。
   instances.push(editor);
   const open = (position = 0) => {
     vi.spyOn(editor.view, 'posAtCoords').mockReturnValue(position);

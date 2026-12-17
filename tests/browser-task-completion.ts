@@ -1,4 +1,3 @@
-/** 文件职责：提供真实控件完成、排序、折叠、归档和恢复的浏览器验收入口。 */
 import { EditorController } from '../src/lib/editor';
 import { foldsField } from '../src/lib/editor/state';
 import { applyTheme, builtInThemes } from '../src/lib/themes';

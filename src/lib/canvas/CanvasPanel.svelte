@@ -1,6 +1,5 @@
 <script lang="ts">
   import Toast from '../Toast.svelte';
-  /** 文件职责：承载全页画布及保存屏障，沿用应用主题，不管理图形和磁盘格式。 */
   import { onMount, tick } from 'svelte';
   import { t, locale } from '../i18n';
   import WindowControls from '../WindowControls.svelte';
@@ -8,7 +7,6 @@
   import type { CanvasEngine } from './engine-port';
   import type { CanvasSaveStatus } from './save-queue';
 
-  /** 结构职责：提供文档会话、附件与宿主保存入口；关闭前须成功提交队列和文档保存。 */
   interface Props {
     session: CanvasSession;
     documentPath: string;
@@ -34,9 +32,7 @@
   let locked = $state(false);
   let destroyed = false;
 
-  /** 函数职责：为应用退出与系统返回提供同一保存屏障；失败保留完整编辑现场。 */
   export async function flush(): Promise<boolean> { return !engine || await engine.flush(); }
-  /** 宿主退出或安装更新时，在保存屏障前锁住所有画布输入；失败可原地解锁继续编辑。 */
   export function setLocked(value: boolean): void { locked = value; }
   export async function close(): Promise<void> {
     if (busy) return;
@@ -71,7 +67,6 @@
   }
   async function insertImages(files: File[]): Promise<void> {
     if (!engine || session.readOnly || busy || locked) return;
-    // 一次用户选择中的所有任务先登记；引擎内部串行读取，关闭屏障才能等待整批输入。
     try { await Promise.all(files.map(file => engine!.addImage(file))); }
     catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
   }
@@ -97,7 +92,6 @@
     if (event.key === 'Escape' && !(event.target instanceof HTMLInputElement) && engine?.canCloseWithEscape()) {
       event.preventDefault(); event.stopPropagation(); void close();
     }
-    // 白板为独占页面；Tab 只能在当前页面的控件内移动，不能进入遮住的正文。
     if (event.key === 'Tab') {
       const nodes = [...panel.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),[tabindex="0"]')].filter(node => node.getClientRects().length);
       const first = nodes[0], last = nodes.at(-1);
@@ -114,7 +108,6 @@
   });
 </script>
 
-<!-- 引擎自行处理 Esc 的工具取消；捕获阶段只在无工具或选区时执行收起。 -->
 <div class="canvas-page" class:canvas-desktop={desktop} role="dialog" aria-modal="true" aria-label={$t('画布')} tabindex="-1" bind:this={panel} onkeydowncapture={keydown} onpastecapture={pasteImages} ondropcapture={dropImages} inert={busy || locked}>
   <input class="canvas-bundle-input" type="file" accept="image/png,image/jpeg,image/webp" multiple bind:this={imageInput} onchange={event => { const input = event.currentTarget; void insertImages([...input.files ?? []]); input.value = ''; }}/>
   <header class="canvas-header" data-tauri-drag-region={desktop ? true : undefined}>

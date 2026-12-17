@@ -1,4 +1,3 @@
-/** 验证新增任务遵循当前光标的结构位置，同时保留正文、子项和撤销边界。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 

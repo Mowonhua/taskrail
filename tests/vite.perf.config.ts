@@ -1,4 +1,3 @@
-/** 文件职责：构建不受开发热更新干扰的浏览器性能验收页面。 */
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 

@@ -1,11 +1,6 @@
-/**
- * 文件职责：为发布测试构造带真实 SHA-256 摘要的内存资源包。
- * 定义范围：仅用于测试的 Windows 安装包、Android APK 字节、签名占位和更新清单。
- */
 import { createHash } from 'node:crypto';
 import { compareVersions, createUpdateManifest } from './release-policy.mjs';
 
-/** 生成指定版本的完整资源集合；安装包和签名为测试字节，不可作为实际安装产物。 */
 export function releaseFixture(version = '0.1.0-alpha.1') {
   const repository = 'Mowonhua/taskrail';
   const installerName = `Taskrail_${version}_x64-setup.exe`;

@@ -1,4 +1,3 @@
-/** 文件职责：验证段落输入、分隔空行投影及编辑导航。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 Range.prototype.getClientRects = () => [] as unknown as DOMRectList;

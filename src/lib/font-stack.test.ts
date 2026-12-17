@@ -1,4 +1,3 @@
-/** 文件职责：验证字体栈解析与组合的往返一致、非法输入容错及字体可用性探测。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { composeFontStack, DEFAULT_FONT_STACK, parseFontStack, probeFontInstalled, quoteFontFamily, resetProbeCache } from './font-stack';
 

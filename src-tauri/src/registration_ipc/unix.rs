@@ -34,7 +34,6 @@ impl Listener {
         }
         check_directory(parent, user)?;
 
-        // 进程异常退出后 socket 可能残留。持有锁期间才能回收，锁文件本身保留。
         let mut lock_path = path.as_os_str().to_os_string();
         lock_path.push(".lock");
         let lock = OpenOptions::new()

@@ -1,9 +1,3 @@
-//! 文件职责：承载桌面更新包的版本检查、断点续传下载、签名校验与安装交接。
-//! 定义范围：原生更新会话、缓存文件、HTTP 范围请求和平台安装。
-//!
-//! 版本检查与安装复用 tauri-plugin-updater；下载由其公开的更新候选取得 HTTPS
-//! 地址与签名，在本模块内完成可续传的传输和独立校验，避免插件一次性读取整个响应。
-
 use std::{
     fs,
     io::Write,
@@ -22,19 +16,13 @@ use serde::{Deserialize, Serialize};
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-/// 单次网络操作的重试次数；每次重试都新建请求，只用于吸收连接被中断的抖动。
 const ATTEMPTS: usize = 3;
-/// 重试前的线性退避基数；过短会让同一故障连续失败，过长会拖慢用户主动重试。
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(600);
-/// 建立连接的上限；下载本身不设总时限，避免大安装包在慢速网络上被整体截断。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-/// 单次读取的最长等待；超时后断开并从已写入字节续传。
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const NETWORK_MESSAGE: &str = "网络中断，请检查网络后重试。";
 
-/// 结构职责：向前端发送累计下载字节数。
-/// 字段说明：total_bytes 在服务器未提供有效总长度时缺省。
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProgress {
@@ -43,7 +31,6 @@ pub struct UpdateProgress {
     total_bytes: Option<u64>,
 }
 
-/// 结构职责：描述从更新源取得的候选版本。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
@@ -52,8 +39,6 @@ pub struct UpdateInfo {
     body: Option<String>,
 }
 
-/// 结构职责：保存一次检查得到的更新候选及其缓存路径。
-/// 约束条件：只在单次应用运行内有效；缓存文件可在重启后按版本和资源标识继续使用。
 struct Session {
     generation: u64,
     update: Update,
@@ -68,14 +53,11 @@ struct Inner {
     session: Option<Session>,
 }
 
-/// 结构职责：持有桌面更新会话；所有命令共享同一序号以拒绝迟到的旧操作。
 #[derive(Default)]
 pub struct DesktopUpdateState {
     inner: Mutex<Inner>,
 }
 
-/// 结构职责：记录部分下载与远端资源的对应关系。
-/// 约束条件：地址、签名或 ETag 任一变化都必须丢弃旧字节；缺少 ETag 时不能续传。
 #[derive(Serialize, Deserialize)]
 struct PartialMeta {
     url: String,
@@ -128,9 +110,6 @@ fn state_error() -> String {
     "更新状态不可用。".into()
 }
 
-/// 函数职责：检查更新源并保存可安装的候选。
-/// 输入说明：更新地址和签名公钥来自应用配置，不接受前端传入。
-/// 输出说明：无更新返回 None；检查失败保留可重试的原始原因。
 #[tauri::command]
 pub async fn desktop_update_check(
     app: AppHandle,
@@ -188,10 +167,6 @@ pub async fn desktop_update_check(
     Ok(Some(info))
 }
 
-/// 函数职责：下载当前候选并校验签名。
-/// 输入说明：必须先成功检查并保存候选。
-/// 输出说明：通过 Channel 发送累计进度；缓存文件保留到关闭或安装。
-/// 实现思路：优先复用已校验文件；否则从部分文件续传，签名通过后才标记可安装。
 #[tauri::command]
 pub async fn desktop_update_download(
     app: AppHandle,
@@ -217,9 +192,7 @@ pub async fn desktop_update_download(
             send_progress(&on_event, size, Some(size));
             return Ok(());
         }
-        // 缓存被外部清理时回退到重新下载，不把缺失文件当成不可恢复的安装错误。
     }
-    // 完整文件可能残留续传记录；先按签名识别，避免向已完成的文件发起越界范围请求。
     if let Some(size) = verified_cache(&app, &update, &partial, &meta)? {
         mark_verified(&state, token)?;
         send_progress(&on_event, size, Some(size));
@@ -259,10 +232,6 @@ pub async fn desktop_update_download(
     Ok(())
 }
 
-/// 函数职责：把已验证的安装包交给平台安装器。
-/// 输入说明：必须已有通过签名校验的完整文件。
-/// 输出说明：Windows 安装器接管后进程退出；其他平台返回后由前端重启。
-/// 实现思路：安装前重新校验缓存文件，避免下载完成后文件被替换。
 #[tauri::command]
 pub async fn desktop_update_install(
     app: AppHandle,
@@ -296,9 +265,6 @@ pub async fn desktop_update_install(
         .map_err(|error| format!("无法安装更新：{error}"))
 }
 
-/// 函数职责：释放候选并删除未交给安装器的缓存文件。
-/// 输入说明：可重复调用，不影响已经启动的系统安装器。
-/// 输出说明：后续旧命令因序号不符被拒绝。
 #[tauri::command]
 pub fn desktop_update_close(state: State<'_, DesktopUpdateState>) -> Result<(), String> {
     let session = {
@@ -323,8 +289,6 @@ fn mark_verified(state: &State<'_, DesktopUpdateState>, token: u64) -> Result<()
     Ok(())
 }
 
-/// 读取已有缓存并校验；通过签名即视为完整安装包，不依赖续传记录判断长度。
-/// 校验失败时保留带记录的部分文件供续传；没有记录的残留字节无法安全定位，直接清理。
 fn verified_cache(
     app: &AppHandle,
     update: &Update,
@@ -370,10 +334,6 @@ async fn download_with_retry(
     Err(last.unwrap_or_else(|| DownloadError::retryable(NETWORK_MESSAGE)))
 }
 
-/// 函数职责：执行一轮范围请求并把响应追加到部分文件。
-/// 输入说明：部分文件、元数据必须属于当前候选；每轮都会重新读取文件长度。
-/// 输出说明：服务端忽略范围请求或资源变化时从头重写，传输中断由外层重试。
-/// 实现思路：仅在存在 ETag 时携带 Range 和 If-Range，并校验 206 的起始偏移与总长度。
 async fn download_once(
     url: &reqwest::Url,
     signature: &str,
@@ -587,7 +547,6 @@ fn updates_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-/// 只保留当前候选的缓存；旧版本的部分文件和元数据不能无限占用磁盘。
 fn cleanup_stale(directory: &Path, partial: &Path, meta: &Path) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
@@ -655,8 +614,6 @@ fn file_size(path: &Path) -> Result<u64, String> {
         .map_err(|error| format!("无法读取更新安装包：{error}"))
 }
 
-/// 校验安装包签名，并确保签名中的版本与候选版本一致。
-/// 更新清单本身不签名，只有把签名版本与清单版本绑定才能阻止降级替换。
 fn verify_signature(app: &AppHandle, data: &[u8], update: &Update) -> Result<(), String> {
     let (pubkey, require_signed_version) = updater_key(app)?;
     let public_key = PublicKey::decode(&decode_base64(&pubkey)?)
@@ -761,7 +718,6 @@ mod tests {
                         let request =
                             String::from_utf8_lossy(&buffer[..count]).to_ascii_lowercase();
                         if round == 0 {
-                            // 第一轮声明完整长度但只写一半就断开，模拟传输中断。
                             write!(
                                 stream,
                                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\n\r\n",

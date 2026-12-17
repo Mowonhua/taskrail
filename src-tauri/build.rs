@@ -10,7 +10,6 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn revision() -> String {
-    // 工作树的 HEAD 和共享分支引用可能不在同一个 Git 目录。
     let branch = git(&["symbolic-ref", "-q", "HEAD"]);
     for name in ["HEAD", "logs/HEAD", "packed-refs"]
         .into_iter()

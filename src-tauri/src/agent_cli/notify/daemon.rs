@@ -105,7 +105,6 @@ pub(super) async fn run(root: PathBuf) -> Result<(), ToolError> {
     loop {
         #[cfg(windows)]
         if let Some((exe, version)) = &installed {
-            // 升级由安装端接续已登记的通知服务，卸载则只释放单例锁。
             if fs::metadata(exe).and_then(|m| m.modified()).ok().as_ref() != Some(version) {
                 return Ok(());
             }
@@ -174,7 +173,6 @@ impl Subscription {
         }
     }
 
-    // SSE 只触发补拉，事件正文和游标均以当前身份的收件箱为准。
     async fn changed(&mut self) -> bool {
         let Some(stream) = &mut self.stream else {
             sleep(Duration::from_secs(1)).await;

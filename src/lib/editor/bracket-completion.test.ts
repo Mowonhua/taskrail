@@ -1,4 +1,3 @@
-/** 文件职责：验证成对符号补齐的两条路径——桌面键盘补齐半角与全角符号，手机输入单个符号同样补齐并把光标放到中间。 */
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorController } from './index';
 
@@ -57,7 +56,6 @@ function afterComposition(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 120));
 }
 
-/** 断言文档末尾补出整对符号，且光标停在开符号之后。 */
 function expectCentered(instance: EditorController, pair: string): void {
   expect(instance.text).toBe(`- [ ] 任务${pair}`);
   expect(instance.state.selection.main.head).toBe('- [ ] 任务'.length + 1);

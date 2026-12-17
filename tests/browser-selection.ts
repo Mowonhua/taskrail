@@ -1,4 +1,3 @@
-/** 文件职责：在真实布局中验证选区不覆盖行间留白，且多行代码高亮不越过代码框。 */
 import { EditorController } from '../src/lib/editor';
 import { RectangleMarker } from '@codemirror/view';
 

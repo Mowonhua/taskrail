@@ -4,22 +4,12 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { errorMessage } from './errors';
 
-  /**
-   * 文件职责：为应用顶部工具栏提供原生窗口控制按钮。
-   * 定义范围：窗口状态订阅、最小化、最大化切换和关闭请求；不承担保存决策。
-   */
-  /**
-   * 结构职责：将原生窗口操作失败交给应用的统一提示入口。
-   * 字段说明：onerror 接收可直接展示的当前语言错误消息。
-   * 约束条件：仅在 Tauri 桌面环境挂载组件。
-   */
   interface Props { onerror: (message: string) => void }
   let { onerror }: Props = $props();
   const window = getCurrentWindow();
   let maximized = $state(false);
   let focused = $state(true);
 
-  /** 关闭只发送请求，让应用现有的 onCloseRequested 完成保存并决定是否销毁窗口。 */
   async function operate(action: 'minimize' | 'toggleMaximize' | 'close'): Promise<void> {
     try { await window[action](); }
     catch (error) { onerror($t('窗口操作失败：{message}', { message: errorMessage(error) })); }
@@ -36,7 +26,6 @@
         if (!disposed && current === revision) maximized = value;
       } catch (error) { if (!disposed) onerror($t('读取窗口状态失败：{message}', { message: errorMessage(error) })); }
     };
-    // 监听器注册跨越异步边界；若组件已卸载，立即释放迟到的订阅。
     const retain = (unlisten: () => void) => { if (disposed) unlisten(); else listeners.push(unlisten); };
     void (async () => {
       try {

@@ -55,11 +55,8 @@
     native?: boolean;
     desktop?: boolean;
     canScan?: boolean;
-    /** 上层托管的多条远端连接（仅驻内存）。 */
     connections?: ServiceConnection[];
-    /** 当前选中的连接标识，'local' 表示本机内嵌服务。 */
     activeConnectionId?: string;
-    /** 上层可选传入的本机资料；省略时在原生环境自动查询。 */
     localProfile?: Profile | null;
     onRefresh?: (connection: ServiceConnection) => Promise<void>;
     page?: 'account' | 'services';

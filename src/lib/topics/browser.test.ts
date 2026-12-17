@@ -318,7 +318,6 @@ describe('BrowserTopicPort', () => {
     });
     expect(third.revision).toBe(3);
 
-    // 即使主题已推进到 revision 3，重放 OP_1 仍幂等返回 revision 2 结果，绝不回滚最新正文。
     const replayed = await port.save(firstInput);
     expect(replayed).toEqual(a);
     expect((await port.read(TOPIC_1)).revision).toBe(3);

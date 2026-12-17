@@ -1,5 +1,3 @@
-# 文件职责：将通过验证的版本标签发布为签名安装包，并提升静态更新频道。
-# 定义范围：Windows x64 NSIS、Android arm64 APK 构建、GitHub Release 与 updates 分支写入。
 name: Release
 
 on:
@@ -9,7 +7,6 @@ on:
 permissions:
   contents: read
 
-# 所有版本共用发布锁；已经开始的版本不能被新标签取消到一半。
 concurrency:
   group: taskrail-release
   cancel-in-progress: false
@@ -27,20 +24,20 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: '17'
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: stable
           targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
           workspaces: src-tauri -> target
           shared-key: android-arm64
@@ -73,11 +70,10 @@ jobs:
       - name: Remove temporary signing files
         if: always()
         run: |
-          # 只清理当前 runner 临时目录内的两个固定文件，不操作签名来源。
           foreach ($taskName in @('taskrail-android.jks', 'taskrail-android.password')) {
             Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $taskName) -Force -ErrorAction SilentlyContinue
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: taskrail-android-arm64
           path: dist-android/*.apk
@@ -95,15 +91,15 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
           workspaces: src-tauri -> target
           shared-key: windows
@@ -125,8 +121,7 @@ jobs:
         env:
           TASKRAIL_RUNNER: ${{ runner.environment }}
         run: ./scripts/check-windows-cli.ps1
-      # APK 必须在整理资源前下载，两个平台共同通过摘要校验后才能公开版本。
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: taskrail-android-arm64
           path: dist-android
@@ -135,7 +130,7 @@ jobs:
         env:
           RELEASE_DIR: ${{ runner.temp }}/taskrail-release
         run: node scripts/release.mjs prepare
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: taskrail-${{ steps.version.outputs.version }}-release
           path: ${{ runner.temp }}/taskrail-release/*

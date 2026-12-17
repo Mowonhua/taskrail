@@ -1,4 +1,3 @@
-/** 文件职责：验证主题资源路径、置顶排序、旧版含画布附件迁入、ZIP 往返与聚合勾选锚点保真。 */
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultPreferences } from '../config-defaults';
@@ -39,15 +38,12 @@ describe('主题排序、置顶与旧配置来源采集', () => {
     expect(sortTopics([a, b, c], pinned, undefined).map(item => item.id)).toEqual([c.id, a.id, b.id]);
 
     const visible = sortTopics([a, b, c], pinned, undefined);
-    // 跨组拖动（未置顶拖到置顶）不生效。
     expect(reorderTopics(visible, pinned, undefined, a.id, c.id, false)).toBeNull();
 
-    // 同组内拖动（未置顶的乙拖到甲之前）。
     const reordered = reorderTopics(visible, pinned, undefined, b.id, a.id, false);
     expect(reordered).not.toBeNull();
     expect(sortTopics([a, b, c], reordered!.pinnedTopicIds, reordered!.topicOrder).map(item => item.id)).toEqual([c.id, b.id, a.id]);
 
-    // 取消置顶后按既有顺序回到未置顶列表。
     const unpinned = togglePinnedTopic(reordered!.pinnedTopicIds, c.id);
     expect(unpinned).toBeUndefined();
     expect(sortTopics([a, b, c], unpinned, reordered!.topicOrder).map(item => item.id)).toEqual([b.id, a.id, c.id]);
@@ -202,13 +198,11 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
       icon: 'emoji:📝',
     });
 
-    // 原文件绝不被回写；画布附件已托管到 topics/.assets/ 且内容一致。
     expect(writeSpy).not.toHaveBeenCalled();
     expect(imported.anchors).toHaveLength(1);
     const destPath = topicResourcePath('topics', imported.id);
     expect(await canvasAssets.read(destPath, asset)).toEqual(png);
 
-    // 导出完整 ZIP 再重新导入为新主题，验证正文、附件与新待办锚点均有效。
     const zipBytes = await exportTopicZip({ text: imported.text, topicId: imported.id, topicsDir: 'topics', canvasAssets });
     const roundtripped = await importZipTopic({ topics, canvasAssets, topicsDir: 'topics', bytes: zipBytes, name: '导入副本' });
     expect(roundtripped.id).not.toBe(imported.id);
@@ -263,16 +257,13 @@ describe('旧文件含画布迁入、ZIP 往返与聚合勾选（真实 IndexedD
     const [parentAnchor, childAnchor, siblingAnchor] = getTaskAnchors(baseState);
     expect(childAnchor.parentId).toBe(parentAnchor.id);
 
-    // 勾选含未完成子项的父待办时拒绝直接勾选。
     expect(() => toggleTaskInState(baseState, parentAnchor.from, false)).toThrow('TASK_GROUP_REQUIRED');
 
-    // 单独勾选独立待办：移入归档且保留原 UUID。
     const afterSibling = toggleTaskInState(baseState, siblingAnchor.from, false);
     expect(afterSibling.text).toContain('# 归档');
     expect(afterSibling.text).toContain('- [x] 独立任务');
     expect(afterSibling.anchors.map(anchor => anchor.id)).toEqual([parentAnchor.id, childAnchor.id, siblingAnchor.id]);
 
-    // 完成整组父待办：父子整体归档且两者 UUID 均保持不变。
     const afterGroup = toggleTaskInState(afterSibling.state, parentAnchor.from, true);
     expect(afterGroup.anchors.map(anchor => anchor.id)).toEqual([parentAnchor.id, childAnchor.id, siblingAnchor.id]);
     expect(afterGroup.anchors[1].parentId).toBe(parentAnchor.id);

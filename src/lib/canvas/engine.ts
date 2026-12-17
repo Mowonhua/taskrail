@@ -1,7 +1,3 @@
-/**
- * 文件职责：把 Excalidraw 的渲染、历史和图片缓存封装为应用画布引擎。
- * 定义范围：延迟挂载、场景提交、局部阅读状态、主题更新及 PNG 导出。
- */
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Excalidraw, MainMenu, FONT_FAMILY, CaptureUpdateAction, convertToExcalidrawElements, exportToBlob, getSceneVersion } from '@excalidraw/excalidraw';
@@ -14,7 +10,6 @@ import { translate } from '../i18n';
 import { MAX_CANVAS_IMAGE_BYTES, validateCanvasImage } from './assets';
 import type { CanvasImageMime } from './types';
 
-/** 阅读位置仅存内存，不随正文同步；有界缓存避免长期打开不同画布导致增长。 */
 const positions = new Map<string, Pick<AppState, 'scrollX' | 'scrollY' | 'zoom'>>();
 
 function imageDataURL(bytes: Uint8Array, mime: string): string {
@@ -23,19 +18,12 @@ function imageDataURL(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${btoa(binary)}`;
 }
 
-/**
- * 函数职责：只在画布展开时挂载完整渲染引擎，并从附件恢复图片。
- * 输入说明：host 独占引擎 DOM；附件必须属于当前文档所在目录。
- * 输出说明：返回保存及卸载接口；图片恢复失败时不挂载空白可编辑场景。
- * 实现思路：先读取附件，再创建局部 React 根；场景版本变化交给串行保存队列。
- */
 export async function mountCanvasEngine(options: CanvasEngineOptions): Promise<CanvasEngine> {
   // 字体全部由 Vite 同源提供，离线应用不能依赖 Excalidraw 默认 CDN。
   (window as Window & { EXCALIDRAW_ASSET_PATH?: string }).EXCALIDRAW_ASSET_PATH = new URL('canvas-assets/', document.baseURI).href;
   const initialFiles: BinaryFiles = {};
   const needed = new Set(options.session.document.elements.filter(element => element.type === 'image' && !element.isDeleted).map(element => String(element.fileId)));
   const loaded = new Map<string, string>();
-  // 只恢复当前图形实际使用的图片；串行读取避免打开时同时持有全部原始二进制副本。
   for (const id of needed) {
     const asset = options.session.document.files[id];
     let dataURL = loaded.get(asset.id);
@@ -80,7 +68,6 @@ export async function mountCanvasEngine(options: CanvasEngineOptions): Promise<C
     aiEnabled: false,
     validateEmbeddable: false,
     onLinkOpen: (_element, event) => { event.preventDefault(); },
-    // 原生保存、导入和分享必须经过宿主附件与文档协调器，不能启动独立文件会话。
     UIOptions: { canvasActions: { changeViewBackgroundColor: false, loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, toggleTheme: false }, tools: { image: false } },
     onChange: (elements, _state, files) => {
       const next = getSceneVersion(elements);
@@ -121,7 +108,6 @@ export async function mountCanvasEngine(options: CanvasEngineOptions): Promise<C
           y: options.host.clientHeight / state.zoom.value / 2 - state.scrollY - height * scale / 2, width: width * scale, height: height * scale,
           fileId: asset.id as BinaryFileData['id'], status: 'saved' }]);
         api.updateScene({ elements: [...api.getSceneElements(), ...shape], captureUpdate: CaptureUpdateAction.IMMEDIATELY });
-        // 加载中的图片属于退出屏障之前已接受的输入，即使页面锁定也必须提交。
         scene();
       });
       importTail = task;
@@ -143,7 +129,6 @@ export async function mountCanvasEngine(options: CanvasEngineOptions): Promise<C
     },
     async exportPNG() {
       if (!api) throw new Error(translate('画布尚未加载完成。'));
-      // 导出比例有上限，避免巨大坐标场景申请超大位图；正文和附件保持原始精度。
       return exportToBlob({ elements: api.getSceneElements(), files: api.getFiles(), mimeType: 'image/png', maxWidthOrHeight: 4096,
         appState: { ...api.getAppState(), exportBackground: true, viewBackgroundColor: '#ffffff', exportWithDarkMode: false, exportEmbedScene: false } });
     },

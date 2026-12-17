@@ -313,7 +313,6 @@ impl Work<'_> {
             items.reverse();
         }
         if changes && more {
-            // 未读完的变更仍可能在上次同步后的第 3 天过期，不能提前延长同步有效期。
             self.tx.execute(
                 "UPDATE discussion_sync SET through=?1 WHERE task=?2 AND agent=?3",
                 params![cursor.after, q.task, self.actor],

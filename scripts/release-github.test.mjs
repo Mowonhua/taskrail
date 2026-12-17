@@ -1,7 +1,3 @@
-/**
- * 文件职责：验证 GitHub 发布顺序、资源失败隔离和可恢复的频道晋升。
- * 定义范围：通过内存 HTTP 边界模拟实际请求，不访问或修改 GitHub。
- */
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

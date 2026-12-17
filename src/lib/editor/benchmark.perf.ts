@@ -1,7 +1,3 @@
-/**
- * 文件职责：测量固定混合大文档的编辑器事务成本。
- * 定义范围：5,000 任务初始化、选区与输入的同步边界；不把 jsdom 耗时当作屏幕反馈。
- */
 import { it } from 'vitest';
 import { EditorController } from './index';
 

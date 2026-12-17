@@ -1,12 +1,7 @@
-//! 文件职责：校验恢复草稿并隔离不可用的原始恢复数据。
-//! 定义范围：恢复 DTO、路径归属校验、损坏备份和活动草稿的读写清理。
 use crate::storage::{self, FileError};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// 结构职责：记录单一文档尚未写回主文件的原始文本。
-/// 字段说明：path 标识所属文件；baseRevision 只用于磁盘冲突判断；savedAt 是毫秒时间戳。
-/// 约束条件：文本允许为空；路径与基线不为空；时间戳必须为 JavaScript 可精确表示的非负整数。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryDraft {
@@ -14,15 +9,10 @@ pub struct RecoveryDraft {
     pub text: String,
     pub base_revision: String,
     pub saved_at: u64,
-    // 草稿保留编辑器的身份快照，正文尚未完成时不执行主题提交校验。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchors: Option<Vec<crate::topics::TaskAnchor>>,
 }
 
-/// 函数职责：验证恢复数据的类型、字段边界和所属文档。
-/// 输入说明：value 来自磁盘或前端；requested_path 来自当前项目关联。
-/// 输出说明：仅返回符合契约且路径归属一致的草稿，错误不改变磁盘。
-/// 实现思路：先通过 DTO 反序列化，再检查字段边界及统一的路径身份。
 pub fn validate(
     value: serde_json::Value,
     requested_path: &str,
@@ -48,8 +38,6 @@ pub fn validate(
     Ok(draft)
 }
 
-/// 备份刷新完成之前绝不移除活动数据；复验原始字节避免把备份期间新写入的内容一并删除。
-/// 如果无法完成隔离，原文件和已经生成的备份都保留，调用方不能继续覆盖活动路径。
 fn quarantine_invalid(path: &Path, bytes: &[u8], reason: &str) -> FileError {
     let backup = match storage::backup_corrupt_bytes(path, bytes) {
         Ok(backup) => backup,
@@ -93,10 +81,6 @@ fn quarantine_invalid(path: &Path, bytes: &[u8], reason: &str) -> FileError {
     )
 }
 
-/// 函数职责：读取草稿，隔离损坏字节并向调用方明确报告。
-/// 输入说明：recovery_path 是应用私有活动草稿路径；requested_path 是关联的 Markdown 路径。
-/// 输出说明：仅原来缺失返回 None；损坏备份成功返回 RECOVERY_INVALID 并给出备份位置。
-/// 实现思路：读取完整字节后校验，失败先持久保存唯一备份，确认活动文件未变化后再移出活动路径。
 pub fn load(
     recovery_path: &Path,
     requested_path: &str,
@@ -118,10 +102,6 @@ pub fn load(
     }
 }
 
-/// 函数职责：写入通过校验的新草稿，并保护任何尚未隔离的损坏活动数据。
-/// 输入说明：草稿路径必须与 DTO 路径对应，且调用方将同文档请求串行化。
-/// 输出说明：遇到已有损坏草稿时先隔离并报错，下一次调用才写入新草稿；备份永不覆盖。
-/// 实现思路：复用加载校验，再使用文件层的原子 JSON 保存。
 pub fn save(recovery_path: &Path, draft: &RecoveryDraft) -> Result<(), FileError> {
     let value = serde_json::to_value(draft)
         .map_err(|error| FileError::new("RECOVERY_INVALID", error.to_string()))?;
@@ -130,10 +110,6 @@ pub fn save(recovery_path: &Path, draft: &RecoveryDraft) -> Result<(), FileError
     storage::save_json(recovery_path, &value)
 }
 
-/// 函数职责：只清除有效的活动草稿，不删除已隔离的损坏备份。
-/// 输入说明：请求文档身份必须与活动草稿一致，缺失允许重复清除。
-/// 输出说明：损坏时先隔离并明确报错；备份失败则保留原活动数据。
-/// 实现思路：复用加载校验后移除活动文件，所有备份文件保持独立生命周期。
 pub fn clear(recovery_path: &Path, requested_path: &str) -> Result<(), FileError> {
     if load(recovery_path, requested_path)?.is_none() {
         return Ok(());
@@ -318,7 +294,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("draft.json");
         fs::write(&path, b"only surviving corrupt bytes").unwrap();
-        // 只禁止本测试新建临时目录中的文件创建，不继承到现有草稿；退出作用域恢复此测试添加的拒绝项。
         assert!(directory_acl(directory.path(), "/deny", "*S-1-1-0:(WD)"));
         let restore = RestoreTemporaryAcl(directory.path());
         let result = load(&path, &draft().path);

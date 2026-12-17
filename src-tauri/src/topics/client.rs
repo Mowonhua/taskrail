@@ -58,7 +58,6 @@ fn invalid_certificate() -> TopicError {
     TopicError::invalid("服务证书无效。")
 }
 
-// 仅把证书作为根仍可能信任它签发的其他证书。握手时先精确匹配，再验证名称、有效期与签名。
 #[derive(Debug)]
 struct Pinned {
     leaf: CertificateDer<'static>,

@@ -1,4 +1,3 @@
-/** 文件职责：验证正文段首缩进的投影范围与列表文字的列对齐。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 

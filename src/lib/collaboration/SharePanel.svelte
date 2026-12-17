@@ -26,14 +26,10 @@
   export interface Props {
     topicId: string;
     topicName: string;
-    /** 主题所属服务的连接配置（null 表示本机内嵌服务）。 */
     remote: RemoteService | null;
     serviceLabel?: string;
-    /** 当前会话激活的服务作用域键；若与 topicServiceKey 不一致则阻断操作。 */
     expectedServiceKey?: string;
-    /** 主题加载时的连接 id，由 serviceScopeKey 生成。 */
     topicServiceKey: string;
-    /** 提供后同时核对当前账户与服务返回的身份。 */
     currentProfile?: Profile | null;
     native?: boolean;
     onClose?: () => void;

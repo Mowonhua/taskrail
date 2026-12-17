@@ -232,7 +232,6 @@ export function pixelAvatarSvg({ hair, eyes, mouth, skin }: PixelHead, backgroun
   paint(eyes.rows, 11);
   paint(mouth.rows, 15);
 
-  // 头部轮廓以 (12, 11) 为中心，给圆形裁切留出边距，像素仍落在整数网格上。
   let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -3 28 28" shape-rendering="crispEdges">
     <rect x="-2" y="-3" width="28" height="28" fill="${background}"/>`;
   grid.forEach((row, y) => {

@@ -63,8 +63,6 @@ fn instance_key(executable: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
-/// Some 表示当前线程成为主实例；None 表示已激活已有窗口或等待窗口发布已超时。
-/// 主实例在窗口发布前退出时允许接管；等待超时或原生 API 失败都不能放行第二窗口。
 pub fn acquire() -> io::Result<Option<InstanceGuard>> {
     let window_key = instance_key(&std::env::current_exe()?)?;
     // Local 限定当前 Windows 会话，避免其他登录会话的窗口阻止本会话启动。
@@ -83,7 +81,6 @@ pub fn acquire() -> io::Result<Option<InstanceGuard>> {
     };
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        // 创建命名对象与取得所有权是两个步骤；所有启动者用同一个原子等待进行仲裁。
         match unsafe { WaitForSingleObject(handle, 0) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => {
                 guard.owns_mutex = true;
@@ -100,8 +97,6 @@ pub fn acquire() -> io::Result<Option<InstanceGuard>> {
     }
 }
 
-/// setup 在窗口所属主线程发布激活标记，并注册实际销毁时的属性清理。
-/// 不在关闭请求时清理：前端可能因保存失败取消关闭，此时窗口仍必须能够被激活。
 pub fn mark_window(app: &tauri::App, key: &[u16]) -> io::Result<()> {
     let window = app
         .get_webview_window("main")
@@ -115,10 +110,8 @@ pub fn mark_window(app: &tauri::App, key: &[u16]) -> io::Result<()> {
         }
         return Err(io::Error::other("无法注册主窗口销毁回调"));
     }
-    // 属性值只是非空标记，绝不作为指针解引用；实例身份完全由属性名确定。
     if unsafe { SetPropW(hwnd, key.as_ptr(), 1usize as HANDLE) } == 0 {
         let error = io::Error::last_os_error();
-        // 移除成功后才释放回调数据；失败时仍交由窗口销毁回调持有，避免悬空指针。
         if unsafe { RemoveWindowSubclass(hwnd, Some(cleanup_window), 0) } != 0 {
             unsafe {
                 drop(Box::from_raw(marker));
@@ -138,7 +131,6 @@ unsafe extern "system" fn cleanup_window(
     marker: usize,
 ) -> LRESULT {
     if message == WM_NCDESTROY {
-        // 成功注册后 marker 只由此回调拥有；原生销毁消息到达时窗口句柄仍有效。
         let key = Box::from_raw(marker as *mut Vec<u16>);
         RemovePropW(hwnd, key.as_ptr());
         RemoveWindowSubclass(hwnd, Some(cleanup_window), subclass_id);

@@ -37,7 +37,6 @@ function canvasRuntimeAssets() {
   };
 }
 
-/** 图标数据以内联 SVG 和 JSON 分发，许可文本随构建产物保留在独立目录。 */
 function iconDataNotices() {
   const directory = resolve('docs/licenses/icons');
   return {

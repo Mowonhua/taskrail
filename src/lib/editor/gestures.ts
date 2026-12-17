@@ -1,7 +1,3 @@
-/**
- * 文件职责：管理列表标记手势、画布卡片拖动、正文右侧、空任务、空段落的指针定位及手机触摸聚焦。
- * 定义范围：指针状态机、正文焦点、末尾空段落分隔和同父级可见插入边界（顶层可跨列表跨越标题）。
- */
 import { locale, translate } from '../i18n';
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { EditorSelection, Transaction, type TransactionSpec } from '@codemirror/state';
@@ -14,27 +10,13 @@ import { fencedBlocks } from './fenced-blocks';
 import { allowsTaskMove, setTaskComments } from './task-rows';
 import { itemMenuEntries } from './task-menu';
 
-/**
- * 结构职责：表示拖动过程中的一个候选插入位置。
- * 字段说明：before 为目标内容起点，null 表示追加到可见内容末尾；y 为插入线的视口坐标。
- * 约束条件：before 必须对应当前文档快照中的可见内容或追加边界。
- */
 interface DropBoundary { before: number | null; y: number }
 
-/** 落点吸附距离：指针离插入线超过一行左右时不再显示落点。 */
 const DROP_RADIUS = 30;
 
-/** 手指位移超过该值即视为滑动，轻点的抖动不能撤销聚焦。 */
 const TOUCH_SLIDE_DISTANCE = 10;
-/** 触摸后超过该时间的移动属于长按选字，不能再按滑动撤销聚焦。 */
 const TOUCH_SLIDE_WINDOW = 250;
 
-/**
- * 函数职责：从候选落点中选出指针最终提交的位置。
- * 输入说明：boundaries 为当前可见候选；y 为指针视口坐标；tail 为末尾追加落点，越过它时仍复用该落点。
- * 输出说明：返回候选落点或 undefined；不修改候选和文档。
- * 实现思路：先处理末尾留白，再取纵向最近项并按吸附距离过滤，避免正文底部留白要求指针精确停在文字下缘。
- */
 function dropBoundary(boundaries: readonly DropBoundary[], y: number, tail?: DropBoundary): DropBoundary | undefined {
   if (tail && y > tail.y) return tail;
   let nearest: DropBoundary | undefined;
@@ -44,7 +26,6 @@ function dropBoundary(boundaries: readonly DropBoundary[], y: number, tail?: Dro
   return nearest && Math.abs(nearest.y - y) <= DROP_RADIUS ? nearest : undefined;
 }
 
-/** 画布卡片与列表标记共用拖动阈值、预览、插入线和自动滚动，落点语义由 kind 决定。 */
 interface DragSession {
   kind: DragKind;
   from: number; pointerId: number; startX: number; startY: number; x: number; y: number;
@@ -52,7 +33,6 @@ interface DragSession {
   preview: HTMLElement | null; line: HTMLElement | null;
 }
 
-/** 指针压下不改变状态；超过阈值后禁止任何后续复选框单击，即使此次拖动取消。 */
 class MarkerGestures {
   private session: DragSession | null = null;
   private paragraphAnchor: { position: number; x: number; y: number } | null = null;
@@ -61,7 +41,6 @@ class MarkerGestures {
   private closeMenu: (() => void) | null = null;
   private touchStart: { x: number; y: number; time: number } | null = null;
   private lockedSelection: EditorSelection | null = null;
-  /** 手机触摸起点：记录触摸前的焦点与插入点，用于区分轻点、滑动与长按选字。 */
   private touchPan: { x: number; y: number; time: number; focused: boolean; sliding: boolean; selection: EditorSelection } | null = null;
   private touchFocusFrame = 0;
   constructor(private readonly view: EditorView) {
@@ -95,11 +74,6 @@ class MarkerGestures {
     this.paragraphAnchor = null;
     return pending && pending.x === event.clientX && pending.y === event.clientY ? pending.position : null;
   }
-  /**
-   * 右键先读取空段落的语义坐标，再处理底部留白，不能把几何近邻的围栏或隐藏正文当作编辑目标。
-   * 选区内右键保持完整选区；只在可编辑待办预览复用左键的可见出口创建规则。
-   * 返回值来自当前状态，若出口创建改写正文，调用方必须使用返回的新坐标。
-   */
   contextPosition(event: MouseEvent, geometricPosition: number | null): number | null {
     const { state } = this.view;
     if (state.readOnly || this.view.composing || state.facet(modeFacet) !== 'todo' || !(event.target instanceof Element)) return geometricPosition;
@@ -116,7 +90,6 @@ class MarkerGestures {
     if (this.focusBelowContent(event, line, false)) return this.view.state.selection.main.head;
     return position;
   }
-  /** 创建事务及焦点事务完成后才记录锚点，避免被同步 update 清除或重复映射。 */
   private prepareParagraphSelection(event: MouseEvent, position: number): void {
     this.view.state.facet(actionsFacet).focusAt(position);
     this.paragraphAnchor = { position: this.view.state.selection.main.head, x: event.clientX, y: event.clientY };
@@ -159,11 +132,6 @@ class MarkerGestures {
       ? { x: touch.clientX, y: touch.clientY, time: performance.now(), focused: this.view.hasFocus, sliding: false, selection: this.view.state.selection }
       : null;
   };
-  /**
-   * 未聚焦时手指滑动不应留下光标：滑动确认后撤销本次触摸建立的焦点和选区，
-   * 并把插入点恢复到滑动前，避免滚动或抽屉手势偷偷改变编辑目标。
-   * 已聚焦的滚动保留焦点；长按选字在时间窗口之后才开始位移，不能按滑动处理。
-   */
   private panMove = (event: TouchEvent): void => {
     const pan = this.touchPan, touch = event.touches[0];
     if (event.touches.length !== 1) { this.touchPan = null; return; }
@@ -182,12 +150,10 @@ class MarkerGestures {
       if (this.view.hasFocus) this.dropTouchFocus(pan.selection);
     });
   };
-  /** 撤销本次触摸带来的聚焦和选区，同时把插入点恢复到触摸前，避免滑动改变编辑目标。 */
   private dropTouchFocus(selection: EditorSelection): void {
     const focused = this.view.hasFocus;
     this.view.contentDOM.blur();
     if (focused) window.getSelection()?.removeAllRanges();
-    // 恢复插入点不能进入撤销历史，也不能触发滚动。
     if (!this.view.state.selection.eq(selection)) this.view.dispatch({ selection, scrollIntoView: false, annotations: Transaction.addToHistory.of(false) });
   }
   private down = (event: PointerEvent): void => {
@@ -212,7 +178,6 @@ class MarkerGestures {
     if (event.button !== 0) return;
     const card = target?.closest<HTMLElement>('.fm-canvas-card');
     if (card) {
-      // 展开按钮保留单击；归档只读，不能建立画布拖动会话。
       if (target?.closest('button') || !this.view.dom.contains(card) || this.view.state.readOnly
         || this.view.state.facet(modeFacet) !== 'todo') return;
       event.preventDefault();
@@ -226,16 +191,13 @@ class MarkerGestures {
     event.preventDefault();
     const from = Number(marker.dataset.listMarker);
     const recent = this.lastClick;
-    // 收起完成项后，同一物理位置出现的是另一项；短时间重复按下不能误完成它。
     if (recent && recent.marker !== marker && performance.now() - recent.time < 360 && Math.hypot(event.clientX - recent.x, event.clientY - recent.y) < 5) return;
     this.cancel();
     this.begin('item', from, marker, event);
   };
-  /** 建立拖动会话；捕获失败时全局指针监听仍负责收尾。 */
   private begin(kind: DragSession['kind'], from: number, handle: HTMLElement, event: PointerEvent): void {
     this.session = { kind, from, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, handle, started: false, boundary: undefined, preview: null, line: null };
     handle.addEventListener('lostpointercapture', this.cancel);
-    // 捕获保证拖出窗口后仍可收尾；无真实活动指针的测试事件允许回退到 window 监听。
     try { handle.setPointerCapture?.(event.pointerId); } catch { /* 浏览器拒绝非活动指针时，现有全局取消路径仍有效。 */ }
   }
   /**
@@ -258,12 +220,9 @@ class MarkerGestures {
       const paragraph = layout.paragraphs[index];
       if (paragraph?.kind === 'empty') {
         this.cancel();
-        // 单个尾换行可被无损解码为空段落，但尚无完整分隔；开始编辑时补齐，
-        // 避免后续文字被 Markdown 并入前一任务。已有分隔及段内软换行不受影响。
         const previous = layout.paragraphs[index - 1];
         if (previous && paragraph.from === previous.to + 1) {
           const raw = this.view.state.doc.sliceString(paragraph.from, paragraph.to);
-          // 分隔补齐由随后的 focusAt 统一居中；事务不能先行触发另一笔滚动。
           this.view.dispatch({ ...replaceParagraphs(this.view.state, index, index, [raw], paragraph.contentFrom - paragraph.from, 'input'), scrollIntoView: false });
           this.prepareParagraphSelection(event, this.view.state.selection.main.head);
           return;
@@ -282,16 +241,10 @@ class MarkerGestures {
     this.view.state.facet(actionsFacet).focusAt(item.contentFrom);
   }
 
-  /**
-   * 视图底部可能是归档前的分隔行，而不是文件末尾；按可见段落确定编辑出口。
-   * 容器留白和末尾边界空行共用同一落点：最后可见段落是空行时直接复用，
-   * 否则只补一个空段落。因此点击 A+1 与 A+N 行结果一致，也不会重复增加空行。
-   */
   private focusBelowContent(event: MouseEvent, line: Element | null, prepareDrag = true): boolean {
     const { state } = this.view, target = event.target as Element;
     if (line) {
       if (line.textContent?.trim() || line.querySelector('[data-list-marker]')) return false;
-      // 有段落归属的空行由空段落分支处理，其中包含单尾换行的分隔补齐。
       if (line.getAttribute('data-empty-paragraph-from') !== null) return false;
     } else if (target !== this.view.contentDOM && target !== this.view.scrollDOM) return false;
     const layout = paragraphLayout(state), hidden = hiddenContentRanges(state);
@@ -299,19 +252,16 @@ class MarkerGestures {
     while (index >= 0 && hidden.some(range => layout.paragraphs[index].from >= range.from
       && (layout.paragraphs[index].from < range.to || range.to === state.doc.length && layout.paragraphs[index].from === range.to))) index--;
     const paragraph = layout.paragraphs[index];
-    // 闭合围栏可在块外新建正文；未闭合字面块、软续行及隐藏后代仍由各自编辑契约保护。
     const closedBlock = paragraph?.kind === 'literal' ? fencedBlocks(state).find(block => block.from === paragraph.from && block.to === paragraph.to && block.closed) : undefined;
     if (!paragraph || paragraph.kind === 'literal' && !closedBlock || paragraph.item && paragraph.item.to > paragraph.to
       || layout.lineBreaks.some(br => br.to === paragraph.to)) return false;
     if (line) {
-      // 命中的真实行必须位于最后可见段落之后；段落内部的空行仍交给行内定位。
       if (this.view.posAtDOM(line, 0) < paragraph.to) return false;
     } else {
       const bounds = this.view.coordsAtPos(paragraph.to) ?? (closedBlock ? this.view.coordsAtPos(closedBlock.bodyTo) : null);
       const content = this.view.contentDOM.getBoundingClientRect();
       if (!bounds || event.clientY < bounds.bottom || event.clientX < content.left || event.clientX > content.right) return false;
     }
-    // 最后一行已是空行时复用，点击位置再往下也不再新建第二行空段落。
     const reuse = paragraph.kind === 'empty';
     const raw = state.doc.sliceString(paragraph.from, paragraph.to);
     const previous = layout.paragraphs[index - 1];
@@ -323,18 +273,14 @@ class MarkerGestures {
     } else {
       const boundary = hidden.find(range => range.from >= paragraph.to && range.to === state.doc.length);
       if (boundary) {
-        // 隐藏块收尾时只补出构成“分隔空行 + 可编辑空段落”所需的最少换行。
         const blank = state.doc.sliceString(paragraph.to, boundary.from).replace(/[^\n]/g, '').length;
         const insert = Math.max(1, 3 - blank);
         spec = { changes: { from: boundary.from, insert: '\n'.repeat(insert) }, selection: { anchor: boundary.from + insert - 1 }, userEvent: 'input' };
       } else {
-        // 新建采用空范围插入，仅维护末段之后的分隔，保留前面紧凑列表的原始间距。
         spec = replaceParagraphs(state, index + 1, index, [''], 0, 'input');
       }
     }
-    // 点击路径在末尾统一走 focusAt 居中滚动，这里不再叠加最近的即时滚动。
     spec = { ...spec, scrollIntoView: false };
-    // 序列化只允许维护可见边界，不能借底部点击改写归档或把光标放入隐藏内容。
     const planned = state.update({ ...spec, filter: false });
     let touchesHidden = false;
     planned.changes.iterChangedRanges((from, to) => {
@@ -361,7 +307,6 @@ class MarkerGestures {
     session.x = event.clientX; session.y = event.clientY;
     if (!session.started && Math.hypot(session.x - session.startX, session.y - session.startY) > 6) {
       session.started = true;
-      // 归档允许复选框恢复，任何移动仍取消单击，但只在待办模式创建拖动会话。
       if (this.view.state.facet(modeFacet) !== 'todo') return;
       session.preview = document.createElement('div'); session.preview.className = 'fm-drag-preview';
       if (session.kind === 'canvas') session.preview.textContent = session.handle.querySelector('.fm-canvas-title')?.textContent || translate('画布');
@@ -390,7 +335,6 @@ class MarkerGestures {
     session.line.style.left = `${Math.max(rect.left + 24, this.view.contentDOM.getBoundingClientRect().left)}px`;
     session.line.style.width = `${Math.min(rect.width - 48, this.view.contentDOM.getBoundingClientRect().width)}px`;
   }
-  /** 列表项落点只位于同父级可见项之间；顶层项可跨列表进入其他章节。 */
   private itemBoundary(session: DragSession): DropBoundary | undefined {
     const model = this.view.state.field(documentField);
     const source = model.items.find(item => item.from === session.from);
@@ -398,7 +342,6 @@ class MarkerGestures {
     const hidden = getHiddenRanges(model, 'todo');
     const visible = (item: (typeof model.items)[number]): boolean =>
       !hidden.some(range => item.from >= range.from && item.from < range.to);
-    // 同父级候选不限于源列表：顶层任务因此可以拖过标题、段落到其他章节。
     const candidates = model.items.filter(item => item.parentFrom === source.parentFrom);
     const boundaries: DropBoundary[] = [];
     for (const item of candidates) {
@@ -419,7 +362,6 @@ class MarkerGestures {
       const next = group[group.indexOf(lastVisible) + 1];
       boundaries.push({ before: next ? next.from : listFrom === source.listFrom ? null : lastVisible.moveTo, y: coords.bottom + 2 });
     }
-    // 最低落点即最后一个同级容器的追加点；正文底部留白仍落到该容器末尾。
     const tail = boundaries.reduce<DropBoundary | undefined>((lowest, boundary) => !lowest || boundary.y > lowest.y ? boundary : lowest, undefined);
     const nearest = dropBoundary(boundaries, session.y, tail);
     if (!nearest || nearest.before === source.from) return undefined;
@@ -428,7 +370,6 @@ class MarkerGestures {
     if (!allowsTaskMove(this.view.state, Math.min(source.moveFrom, target), Math.max(source.to, target))) return undefined;
     return nearest;
   }
-  /** 画布落点覆盖全部可见段落；源段落自身不产生落点，隐藏内容与零高度空段落不参与。 */
   private canvasBoundary(session: DragSession): DropBoundary | undefined {
     const { state } = this.view;
     const hidden = hiddenContentRanges(state);
@@ -443,7 +384,6 @@ class MarkerGestures {
       }
       last = paragraph;
     }
-    // 源画布已是最后一段时不提供末尾落点；否则最后一段下方的空白仍属于同一追加位置。
     const end = last && last.from !== session.from ? this.view.coordsAtPos(last.to) : null;
     const tail = end ? { before: null, y: end.bottom + 2 } : undefined;
     if (tail) boundaries.push(tail);
@@ -516,7 +456,6 @@ class MarkerGestures {
     event.preventDefault();
     this.closeMenu?.();
     const from = Number(marker.dataset.listMarker);
-    // 菜单表面与选项复用应用的弹出菜单样式，编辑器类仅负责鼠标位置与层级。
     const menu = document.createElement('div'); menu.className = 'dropdown fm-item-menu'; menu.setAttribute('role', 'menu');
     menu.style.left = `${event.clientX}px`; menu.style.top = `${event.clientY}px`;
     const entries = itemMenuEntries(this.view.state, from);
@@ -524,7 +463,6 @@ class MarkerGestures {
     const outside = (event: Event): void => { if (!menu.contains(event.target as Node)) close(); };
     this.closeMenu = close;
     for (const [label, action] of entries) { const button = document.createElement('button'); button.textContent = translate(label); button.setAttribute('role', 'menuitem'); button.onclick = () => { close(); action(); }; menu.append(button); }
-    // 浮层不属于编辑器装饰，由本次菜单订阅负责刷新并在关闭时释放。
     const unsubscribe = locale.subscribe(() => entries.forEach(([label], index) => { menu.children[index].textContent = translate(label); }));
     menu.addEventListener('keydown', event => { if (event.key === 'Escape') { close(); marker.focus(); } });
     document.body.append(menu); (menu.firstElementChild as HTMLElement).focus();
@@ -532,11 +470,6 @@ class MarkerGestures {
   };
 }
 
-/**
- * 只按几何校正同一视觉行末右侧的空白，因此标题、引用和列表与正文共用同一定位。
- * 整行正文被隐藏（围栏、分隔线、空任务与空段落）时没有可见行末，继续交给各自点击契约；
- * 控件、折行前排和字内位置也继续使用原生坐标命中。
- */
 function textLineEnd(view: EditorView, target: EventTarget | null, event: MouseEvent): number | null {
   if (!(target instanceof Element) || !target.matches('.cm-line') || !view.contentDOM.contains(target)) return null;
   if (!target.textContent?.trim()) return null;
@@ -560,9 +493,7 @@ const paragraphMouseSelection = EditorView.mouseSelectionStyle.of((view, event) 
   let anchor = end, startSelection = view.state.selection;
   return {
     get(current, extend, multiple) {
-      // 锁定行单击不落光标，开始拖选后仍以按下位置为选区起点。
       if (locked && current === event) return startSelection;
-      // 拖动和自动滚动时事件 target 可能停留在旧节点，终点必须按当前坐标重新命中。
       const corrected = current === event ? anchor
         : textLineEnd(view, view.root.elementFromPoint?.(current.clientX, current.clientY) ?? null, current);
       const hit = corrected === null ? view.posAndSideAtCoords({ x: current.clientX, y: current.clientY }, false)

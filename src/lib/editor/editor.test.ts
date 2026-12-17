@@ -1,4 +1,3 @@
-/** 文件职责：验证真实编辑器事务、历史隔离与投影交互。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import type { StateEffect, StateEffectType } from '@codemirror/state';
@@ -212,7 +211,6 @@ describe('唯一文档编辑事务', () => {
       return new DOMRect(40, 120 + index * 40, 200, 30);
     });
     marker.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: 120 }));
-    // 丙项底部下方 20px 处松开，命中其他列表的追加落点，甲排在丙之后。
     window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 40, clientY: 252 }));
     window.dispatchEvent(new MouseEvent('pointerup', { button: 0 }));
     expect(instance.text).toBe('# A\n\n- [ ] 乙\n\n## B\n\n- [ ] 丙\n- [ ] 甲\n');
@@ -229,7 +227,6 @@ describe('唯一文档编辑事务', () => {
       const index = instance.model.tasks.findIndex(item => position >= item.from && position <= item.to);
       return new DOMRect(40, 120 + index * 40, 200, 30);
     });
-    // 指针远在最后一个任务下方（超过吸附距离），仍应命中同级列表的追加落点。
     marker.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: 120 }));
     window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 40, clientY: 420 }));
     window.dispatchEvent(new MouseEvent('pointerup', { button: 0 }));

@@ -1,4 +1,3 @@
-/** 文件职责：验证表情数据加载、分类和中文搜索命中。 */
 import { describe, expect, it } from 'vitest';
 import { emojiCategoryFor, loadEmojiDataset, searchEmojis } from './emoji-icons';
 import { recommendedEmojis } from './project-icons';

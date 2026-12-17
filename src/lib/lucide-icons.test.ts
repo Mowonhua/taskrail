@@ -1,4 +1,3 @@
-/** 文件职责：验证 Lucide 数据完整、精选名称有效、别名和中文检索可用。 */
 import { describe, expect, it } from 'vitest';
 import {
   lucideCategories, lucideIconBody, loadLucideDataset, recommendedLucideIcons, searchLucideIcons,

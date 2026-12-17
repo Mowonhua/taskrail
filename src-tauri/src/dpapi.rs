@@ -16,7 +16,6 @@ pub(crate) fn dpapi(data: &[u8], purpose: &[u8], protect: bool) -> std::io::Resu
         pbData: purpose.as_ptr().cast_mut(),
     };
     let mut output = CRYPT_INTEGER_BLOB::default();
-    // DPAPI 只借用输入，成功时返回的缓冲区由调用方用 LocalFree 释放。
     unsafe {
         let ok = if protect {
             CryptProtectData(

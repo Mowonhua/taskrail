@@ -1,4 +1,3 @@
-/** 文件职责：验证来源源码切换、返回位置和项目状态隔离。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { sourceViewFacet } from './state';
@@ -20,7 +19,6 @@ it('接收同步保留本机既有撤销历史，但已接收的对端版本不�
   const local = instance.text;
   instance.setSynchronizedText('对端新增\n\n' + local);
   expect(instance.text).toBe('对端新增\n\n' + local);
-  // 撤销只回退本机输入，对端接收的内容必须留在文档中。
   expect(instance.undo()).toBe(true);
   expect(instance.text).toBe('对端新增\n\n' + local.slice('本机输入\n'.length));
 });

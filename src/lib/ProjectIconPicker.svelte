@@ -1,9 +1,5 @@
 <script lang="ts">
   import Toast from './Toast.svelte';
-  /**
-   * 文件职责：提供项目图标的选择、搜索、分类、自定义输入和恢复默认操作。
-   * 定义范围：表情与 Lucide 数据加载、筛选状态、网格键盘焦点和输入校验；持久化由调用方负责。
-   */
   import { untrack } from 'svelte';
   import { locale, t, type Locale } from './i18n';
   import ProjectIcon from './ProjectIcon.svelte';
@@ -34,7 +30,6 @@
   const current = $derived(parseProjectIcon(icon));
   const selectedKey = $derived(current ? serializeProjectIcon(current) : '');
   const recommendedLucideSet = new Set<string>(recommendedLucideIcons);
-  // 分类导航使用代表性标识，避免完整分类名称在窄弹窗里挤成横向长列表。
   const emojiCategoryBadges: Record<string, string> = {
     recommended: '⭐', 'smileys-emotion': '😀', 'people-body': '👤', 'animals-nature': '🐻',
     'food-drink': '🍔', 'travel-places': '✈️', activities: '⚽', objects: '💡', symbols: '❤️', flags: '🚩',
@@ -156,18 +151,15 @@
   const activeFailed = $derived(tab === 'emoji' ? emojiFailed : lucideFailed);
   const loading = $derived(!activeFailed && !(tab === 'emoji' ? emojiDataset : lucideDataset));
 
-  // 分类或数据变化后修正失效的分类选择；空数据时保留推荐分类。
   $effect(() => {
     const list = categories;
     if (list.length && !list.some(category => category.id === categoryId)) categoryId = list[0].id;
   });
-  // 当前分类在窄屏可能滚出分类条；打开已有图标或切换页签后把它带回可见范围。
   $effect(() => {
     void categoryId;
     const row = categoryRow;
     row?.querySelector<HTMLElement>('.icon-picker-category[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
-  // 可见项变化时回到当前图标；搜索框和分类按钮持有焦点，移动网格焦点不会触发这里。
   $effect(() => {
     const items = visibleItems;
     const index = items.findIndex(item => item.key === selectedKey);
@@ -182,7 +174,6 @@
     grid?.querySelectorAll<HTMLButtonElement>('.icon-choice')[next]?.focus();
   }
 
-  /** 网格按视觉列数移动焦点；列数由当前布局解析，窄屏和桌面共用同一套按键。 */
   function handleChoiceKeydown(event: KeyboardEvent, index: number): void {
     const tracks = grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length : 0;
     const columns = tracks > 0 ? tracks : 8;

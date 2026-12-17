@@ -1,10 +1,5 @@
 <script lang="ts">
   import Toast from './Toast.svelte';
-  /**
-   * 文件职责：提供可搜索、可预览的字体族选择菜单。
-   * 定义范围：弹层交互、系统字体懒加载与键盘确认契约；不解析字体栈或访问持久化。
-   * 复用说明：沿用 theme-select-* 共享下拉样式与弹层定位契约，仅补充搜索框与逐字体预览。
-   */
   import { tick } from 'svelte';
   import { loadSystemFontFamilies, quoteFontFamily } from './font-stack';
   import { t } from './i18n';
@@ -18,10 +13,8 @@
   interface Props {
     id: string;
     label: string;
-    /** 当前族名；allowEmpty 时 null 表示未选择。 */
     value: string | null;
     allowEmpty?: boolean;
-    /** 为紧凑设置列表使用左右排列；只改变布局，不改变选项、焦点及确认契约。 */
     inline?: boolean;
   }
 
@@ -40,11 +33,6 @@
   let loadFailed = $state(false);
   const popupId = $derived(`${id}-listbox`);
 
-  /**
-   * 函数职责：把已加载字体与搜索词合成渲染选项。
-   * 输入说明：fonts 为 null 表示尚未加载；query 按大小写不敏感子串过滤。
-   * 输出说明：allowEmpty 时首项恒为“无”；超出上限的选项不渲染，由状态行提示继续筛选。
-   */
   const visibleOptions = $derived.by<FontOption[]>(() => {
     const keyword = query.trim().toLowerCase();
     const matched = (fonts ?? []).filter((family) => family.toLowerCase().includes(keyword));
@@ -71,7 +59,6 @@
     if (typeof popup?.hidePopover === 'function' && popup.matches(':popover-open')) popup.hidePopover();
   }
 
-  /** 首次展开懒加载；失败后保留手动输入，不在每次展开时反复发起扫描。 */
   function ensureFonts() {
     if (fonts !== null || loading || loadFailed) return;
     loading = true;
@@ -86,7 +73,6 @@
     activeIndex = Math.max(0, visibleOptions.findIndex((option) => option.value === value));
     open = true;
     await tick();
-    // 等待 hidden 更新后再进入顶层；异步间隙关闭或卸载时不能重新打开。
     if (!open || !popup?.isConnected) return;
     if (typeof popup.showPopover === 'function' && !popup.matches(':popover-open')) popup.showPopover();
     positionAnchoredPopover(trigger, popup, close);
@@ -98,7 +84,6 @@
     const list = popup?.querySelector('.font-select-options');
     const option = popup?.querySelectorAll('.theme-select-option')[activeIndex] as HTMLElement | undefined;
     if (!option || !list) return;
-    // 只滚动选项面板，避免 scrollIntoView 连带移动设置页或外层弹窗。
     if (option.offsetTop < list.scrollTop) list.scrollTop = option.offsetTop;
     const bottom = option.offsetTop + option.offsetHeight;
     if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
@@ -136,7 +121,6 @@
     }
   }
 
-  /** 函数职责：在搜索框内驱动键盘导航；字符输入保持原生光标行为。 */
   function onSearchKeydown(event: KeyboardEvent) {
     if (event.isComposing) return;
     if (event.key === 'Escape') {

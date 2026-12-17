@@ -204,7 +204,6 @@ export class OfflineTopicPort implements TopicPort {
     return this.run(id, async check => {
       const entry = await this.cache.get(id) ?? { id };
       const doc = await this.refresh(entry, check);
-      // 跨窗口共享缓存。同一正文版本被重新授权时，已打开的编辑器仍持有原基线。
       if (doc.revision > 0) {
         const known = this.baselines.get(id) ?? [];
         const current = known.find(item => item.revision === doc.revision);
@@ -263,7 +262,6 @@ export class OfflineTopicPort implements TopicPort {
       this.options.onDraft?.(id, structuredClone(local));
       const result = await this.refresh(entry, check);
       if (entry.draft?.blocked) throw conflict();
-      // SaveCoordinator 会继续保存与回执不同的编辑器内容。合并结果交给 checkExternal 载入。
       const accepted = sameBody(result, local) ? result : local;
       if (entry.draft) {
         entry.draft.request = undefined;
@@ -332,7 +330,6 @@ export class OfflineTopicPort implements TopicPort {
       const sent = draft.sent;
       if (sent && sent.input.expectedGrantId !== grantId) return this.block(entry, remote, check);
       if (sent && remote.revision > sent.input.expectedRevision) {
-        // 丢回执后远端可能已继续编辑。只用原请求查询历史回执，绝不把旧正文改挂到新版本。
         try {
           const receipt = snapshot(id, await port.save(sent.input));
           check();

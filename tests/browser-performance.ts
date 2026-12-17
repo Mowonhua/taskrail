@@ -1,16 +1,7 @@
-/**
- * 文件职责：在真实浏览器中采集当前编辑器的可复现交互性能。
- * 定义范围：固定文档场景、可信输入边界、同步事务和辅助 Event Timing 报告。
- */
 import type { EditorView } from '@codemirror/view';
 import { EditorController } from '../src/lib/editor';
 import { parseDocument, type DocumentModel } from '../src/lib/markdown';
 
-/**
- * 结构职责：保存单个用户事件及其对应事务和下一帧观察值。
- * 字段说明：startedAt 为 performance.now 时间轴；null 表示边界尚未观察到。
- * 约束条件：isTrusted=false 或未发生文档变化的事件不能混入真实性能分位数。
- */
 interface InteractionSample {
   sequence: number; kind: 'input' | 'checkbox'; eventName: string; isTrusted: boolean;
   startedAt: number; eventTimestamp: number; inputType: string | null; dataLength: number | null;
@@ -18,13 +9,11 @@ interface InteractionSample {
   sharedDispatch: boolean; documentChanged: boolean; frameObserved: boolean; visibility: DocumentVisibilityState;
 }
 
-/** 结构职责：固定场景统计来自实际生成源文与共享语法模型，不依赖界面可见任务数。 */
 interface DocumentFixture {
   text: string; taskCount: number; utf8Bytes: number; maxTaskDepth: number;
   inlineFormulaCount: number; blockFormulaCount: number; codeBlockCount: number;
 }
 
-/** 结构职责：记录可被浏览器阈值过滤和量化的原生辅助事件，不与精确计时样本混算。 */
 interface NativeEventSample {
   name: string; startTime: number; duration: number; processingStart: number; processingEnd: number; interactionId: number;
 }
@@ -41,12 +30,6 @@ let reportTimer: ReturnType<typeof setTimeout> | null = null;
 let nativeObserver: PerformanceObserver | null = null;
 let nativeSupport = 'not-started';
 
-/**
- * 函数职责：生成固定数量和可复现嵌套形状的 Markdown 场景。
- * 输入说明：project 决定可区分标题；count 为源文任务总数。
- * 输出说明：公式、代码数量和字节数随原文一起返回，原文由实际编辑器解析。
- * 实现思路：按固定周期生成标题、三级任务、正文、行内与块级公式和代码围栏。
- */
 function makeFixture(project: number, count: number): DocumentFixture {
   const fragments: string[] = [];
   let inlineFormulaCount = 0; let blockFormulaCount = 0; let codeBlockCount = 0;
@@ -65,12 +48,6 @@ function makeFixture(project: number, count: number): DocumentFixture {
   return { text, taskCount: count, utf8Bytes: new TextEncoder().encode(text).length, maxTaskDepth: 2, inlineFormulaCount, blockFormulaCount, codeBlockCount };
 }
 
-/**
- * 函数职责：开始记录一个真实或合成事件，不生成任何输入。
- * 输入说明：时间起点必须位于事件捕获阶段，早于编辑器提交。
- * 输出说明：下一次 rAF 后冻结对应样本，可信和合成结果分开统计。
- * 实现思路：将事件与其后发生的文档 dispatch 对齐，并保留共同事务标记。
- */
 function beginSample(event: Event, kind: 'input' | 'checkbox', input?: InputEvent): void {
   if (phase !== kind || !editor || validSamples(kind).length >= 20) return;
   const sample: InteractionSample = {
@@ -90,12 +67,6 @@ function beginSample(event: Event, kind: 'input' | 'checkbox', input?: InputEven
   });
 }
 
-/**
- * 函数职责：构造只读 JSON 报告，明确每项数字的测量边界。
- * 输入说明：样本来自用户操作；未提交或不可见页面中的输入保留但不计入有效 P95。
- * 输出说明：包含原始值、统计、环境与局限，不自动宣称产品性能目标已经达标。
- * 实现思路：分别汇总真实输入、真实勾选、合成排除项和原生事件。
- */
 function report(): Record<string, unknown> {
   const input = validSamples('input').slice(0, 20);
   const checkbox = validSamples('checkbox').slice(0, 20);
@@ -128,7 +99,6 @@ function report(): Record<string, unknown> {
   };
 }
 
-/** 排序副本保留原始样本顺序；空集合明确返回 null，不能伪装成零延迟。 */
 function summary(values: number[]): { p50: number | null; p95: number | null; min: number | null; max: number | null } {
   const sorted = [...values].sort((a, b) => a - b);
   return { p50: sorted[Math.max(0, Math.ceil(sorted.length * .5) - 1)] ?? null, p95: sorted[Math.max(0, Math.ceil(sorted.length * .95) - 1)] ?? null, min: sorted[0] ?? null, max: sorted.at(-1) ?? null };
@@ -138,7 +108,6 @@ function validSamples(kind: 'input' | 'checkbox'): InteractionSample[] {
   return samples.filter(sample => sample.kind === kind && sample.isTrusted && sample.documentChanged && sample.frameObserved && sample.visibility === 'visible');
 }
 
-/** 包装只用于观察公开 dispatch；原参数和返回时序原样委派，不合成事务。 */
 function observeDispatch(controller: EditorController): void {
   const view = controller.view;
   const original = view.dispatch;
@@ -160,8 +129,6 @@ function observeDispatch(controller: EditorController): void {
 
 function scheduleReport(): void {
   if (reportTimer !== null) return;
-  // 采样中不重写大型 JSON 文本框；其布局会污染下一次输入的 DOM 测量。
-  // 原始样本保留在内存，停止采样后再一次性序列化，仅更新定宽计数提示。
   reportTimer = setTimeout(() => { reportTimer = null; if (phase === 'idle') renderReport(); else renderCounts(); }, 80);
 }
 

@@ -1,13 +1,5 @@
-/**
- * 文件职责：按 CJK 友好规则解析删除线定界符。
- * 定义范围：相邻字符分类、定界符两侧判定及替换 GFM 删除线解析器；不修改原文和坐标。
- * 依据：CommonMark 的 CJK 友好修订，中日韩标点按正文处理，不再阻断行内语法。
- * https://github.com/tats-u/markdown-cjk-friendly/blob/main/specification.md
- * 约束条件：只改删除线；强调与加粗仍按 CommonMark 语义解析。
- */
 import type { InlineContext, MarkdownConfig } from '@lezer/markdown';
 
-/** 相邻字符类别；CJK 字符与 CJK 标点都算正文，只有非 CJK 标点参与定界符判定。 */
 interface CharacterClass { space: boolean; cjk: boolean; nonCjkPunctuation: boolean }
 
 /** CommonMark 的 Unicode 空白包含制表符、换行、换页、回车和 Zs 类，与 JS 的 \s 不完全一致。 */
@@ -46,12 +38,9 @@ function isCjk(code: number): boolean {
   return false;
 }
 
-/** 表意文字变体选择符本身不是独立字符，判定时按 CJK 处理。 */
 const isIdeographicVariationSelector = (code: number): boolean => code >= 0xe0100 && code <= 0xe01ef;
-/** 非表情变体选择符跟随前一主字符，判定时跳过并回看主字符。 */
 const isNonEmojiVariationSelector = (code: number): boolean => code >= 0xfe00 && code <= 0xfe0e;
 
-/** 返回文档位置处的完整码点；越界返回 -1，代理对按一个字符读取。 */
 function codePointAt(cx: InlineContext, position: number): number {
   if (position < cx.offset || position >= cx.end) return -1;
   const unit = cx.char(position);
@@ -62,7 +51,6 @@ function codePointAt(cx: InlineContext, position: number): number {
   return unit;
 }
 
-/** 返回文档位置前一个完整码点；位于行内片段起点时返回 -1。 */
 function codePointBefore(cx: InlineContext, position: number): number {
   const unit = codePointAt(cx, position - 1);
   if (unit >= 0xdc00 && unit <= 0xdfff) {
@@ -72,14 +60,12 @@ function codePointBefore(cx: InlineContext, position: number): number {
   return unit;
 }
 
-/** 解析位置之前的有效字符：跳过紧随的非表情变体选择符，越界视为行首空白。 */
 function precedingCharacter(cx: InlineContext, position: number): CharacterClass {
   let code = codePointBefore(cx, position);
   while (isNonEmojiVariationSelector(code)) code = codePointBefore(cx, position -= 1);
   return classify(code);
 }
 
-/** 解析位置之后的有效字符：跳过紧随的非表情变体选择符，越界视为行尾空白。 */
 function followingCharacter(cx: InlineContext, position: number): CharacterClass {
   let code = codePointAt(cx, position);
   while (isNonEmojiVariationSelector(code)) code = codePointAt(cx, position += 1);
@@ -95,13 +81,6 @@ function classify(code: number): CharacterClass {
   return { space: false, cjk, nonCjkPunctuation: !cjk && punctuation.test(char) };
 }
 
-/**
- * 函数职责：判定 from..to 处的定界符能否开启、闭合删除线。
- * 输入说明：from..to 是完整定界符范围；行首行尾按 Unicode 空白参与判定。
- * 输出说明：返回两侧能力，调用方原样交给 addDelimiter，不改写文档。
- * 实现思路：左侧要求定界符后不是空白或非 CJK 标点，右侧要求定界符前不是空白或非 CJK 标点；
- * 相邻一侧是非 CJK 标点时，另一侧是空白、非 CJK 标点或 CJK 字符即可成立。
- */
 function delimiterSides(cx: InlineContext, from: number, to: number): { open: boolean; close: boolean } {
   const before = precedingCharacter(cx, from);
   const after = followingCharacter(cx, to);
@@ -110,10 +89,6 @@ function delimiterSides(cx: InlineContext, from: number, to: number): { open: bo
   return { open: left, close: right };
 }
 
-/**
- * 结构职责：替换 GFM 删除线解析器，改用 CJK 友好的两侧判定。
- * 约束条件：节点名与 GFM 相同，因此必须排在 GFM 之后配置；解析器按名称原位替换。
- */
 const delimiter = { resolve: 'Strikethrough', mark: 'StrikethroughMark' };
 const strikethrough: MarkdownConfig = {
   parseInline: [{
@@ -127,8 +102,4 @@ const strikethrough: MarkdownConfig = {
   }],
 };
 
-/**
- * 函数职责：提供中日韩正文可用的删除线解析扩展。
- * 输出说明：返回可直接并入 MarkdownExtension 的配置，须与 GFM 一起使用。
- */
 export function cjkStrikethrough(): MarkdownConfig { return strikethrough; }

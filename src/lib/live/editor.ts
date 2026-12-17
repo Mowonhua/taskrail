@@ -5,7 +5,6 @@ import { diffEdits, syncStreamTransaction } from '../editor/sync-stream';
 import { mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsField, type TaskAnchor } from '../editor/task-anchors';
 import type { LiveCursor } from './subscription';
 
-// 历史里的 setTaskAnchors 含整份旧身份表。撤销本人输入时，已被协作者换位的待办仍按当前左括号映射。
 const remoteIdentities = StateField.define<ReadonlySet<string>>({
   create: () => new Set(),
   update(ids, tr) {

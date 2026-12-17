@@ -1,20 +1,10 @@
-/**
- * 文件职责：为本地和 CI 提供发布版本校验及资源整理命令。
- * 定义范围：读取项目清单、定位 Windows 与 Android 产物、生成更新清单与 SHA256SUMS。
- */
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { releaseArtifacts, createUpdateManifest, validateReleaseVersions, verifyReleaseFiles } from './release-policy.mjs';
 
-// ==================== 函数定义 ====================
 
-/**
- * 函数职责：读取仓库中的发布版本并验证一致性。
- * 输入说明：root 是仓库目录，tag 是可选发布标签。
- * 输出说明：返回有效版本和预发布标志；任一清单或锁文件不一致时失败。
- */
 export async function readReleaseVersion(root, tag) {
   const [npmText, npmLockText, tauriText, cargoText, cargoLockText] = await Promise.all(
     ['package.json', 'package-lock.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock'].map((name) => readFile(join(root, name), 'utf8')),
@@ -32,11 +22,6 @@ export async function readReleaseVersion(root, tag) {
   }, tag);
 }
 
-/**
- * 函数职责：将签名后的 Windows x64 NSIS 与 Android arm64 产物整理为完整发布资源。
- * 输入说明：root 指向仓库，repository 和 tag 标识 GitHub 发布；output 是独立输出目录。
- * 输出说明：从 v0.7.1（含预发布）起必须读取 dist-android 中的同版本 APK；写入安装包、签名、APK、latest.json、SHA256SUMS，并返回输出目录；不执行远端操作。
- */
 export async function prepareRelease({ root, repository, tag, output }) {
   const { version } = await readReleaseVersion(root, tag);
   const { installerName, signatureName, apkName } = releaseArtifacts(version);
@@ -59,13 +44,11 @@ export async function prepareRelease({ root, repository, tag, output }) {
   files.set('SHA256SUMS', Buffer.from(`${sums}\n`));
   verifyReleaseFiles(files, repository, version);
   await mkdir(output, { recursive: true });
-  // 输出目录只属于本次资源包，残留其他版本文件时失败，避免上传旧安装包。
   if ((await readdir(output)).some((name) => !files.has(name))) throw new Error('发布输出目录包含其他文件，请选择独立空目录');
   await Promise.all([...files].map(([name, bytes]) => writeFile(join(output, name), bytes)));
   return output;
 }
 
-// ==================== 命令行入口 ====================
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {

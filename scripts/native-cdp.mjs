@@ -19,7 +19,6 @@ export async function connectWebview(port) {
   });
   return {
     call,
-    /** 订阅调试器事件，返回取消函数；事件数据仅留在调用方，不输出页面上下文。 */
     on(method, listener) {
       if (!listeners.has(method)) listeners.set(method, new Set());
       listeners.get(method).add(listener);

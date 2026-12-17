@@ -1,4 +1,3 @@
-/** 文件职责：验证真实编辑器中的语言控件定位、围栏事务和键盘隔离。 */
 import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { setCodeLanguage } from './code-language';

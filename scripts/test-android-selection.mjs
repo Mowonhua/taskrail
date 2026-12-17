@@ -1,4 +1,3 @@
-/** 真机长按验收：原生触摸输入应同时产生正文选区和系统复制菜单。 */
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { writeFileSync, mkdirSync } from 'node:fs';

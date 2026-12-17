@@ -43,7 +43,6 @@ fn hash(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
-// 只探测安装器随附的原件、通过摘要校验的副本或本项目的开发产物。绝不运行 PATH 中找到的其他程序。
 pub fn probe(path: &Path, name: &str) -> io::Result<String> {
     file(path)?;
     let mut child = Command::new(path)
@@ -159,7 +158,6 @@ pub fn replace(source: &Path, target: &Path) -> io::Result<()> {
         uuid::Uuid::new_v4()
     ));
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    // ReplaceFileW 允许旧映像继续运行。备份路径与目标在同一卷上。
     if unsafe {
         ReplaceFileW(
             wide(target).as_ptr(),

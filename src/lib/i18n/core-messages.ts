@@ -1,7 +1,3 @@
-/**
- * 文件职责：提供配置与主题边界错误的英文文案。
- * 定义范围：应用自有界面文本；不翻译第三方主题名称或用户文档。
- */
 export const coreMessages: Record<string, string> = {
   '语言': 'Language',
   '恢复窗口状态失败': 'Could not restore the window state',

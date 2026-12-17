@@ -1,7 +1,3 @@
-/**
- * 文件职责：可复现地测量 Markdown 内核，记录明确样本与参考环境。
- * 定义范围：固定负载生成、独立采样和 JSON 证据；不测量界面或磁盘保存性能。
- */
 import { performance } from 'node:perf_hooks';
 import { cpus, totalmem, platform, release } from 'node:os';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -9,18 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { ChangeSet, Text } from '@codemirror/state';
 import { parseDocument, getHiddenRanges, searchTasks, taskToggleChanges, moveItemChanges, indentItemChanges, foldKey } from '../src/lib/markdown';
 
-/**
- * 结构职责：承载同一边界的重复耗时证据。
- * 字段说明：全部时间以毫秒计，samples 按执行顺序保存。
- * 约束条件：样本不含预热、负载生成和断言；不等同于用户输入至绘制耗时。
- */
 interface Measurement { name: string; boundary: string; samples: number[]; min: number; median: number; p95: number; max: number }
-/**
- * 函数职责：生成确定性的多层任务文档。
- * 输入说明：taskCount 为五的正整数倍，project 用于区分原文。
- * 输出说明：精确 taskCount 项，最大列表深度三层，混合正文、代码及公式。
- * 实现思路：重复固定五任务子树，按稳定频率加入昂贵结构。
- */
 function fixture(taskCount: number, project: number): string {
   if (taskCount <= 0 || taskCount % 5 !== 0) throw new Error('FIXTURE_TASK_COUNT');
   const parts: string[] = [`# 项目 ${project}\n\n`];
@@ -35,12 +20,6 @@ function fixture(taskCount: number, project: number): string {
   }
   return parts.join('');
 }
-/**
- * 函数职责：测量同一内核操作的二十次独立执行。
- * 输入说明：回调不得包含数据准备或断言；每项先执行三次预热。
- * 输出说明：记录原始样本及分位数，不设置未经产品测量确认的通过阈值。
- * 实现思路：使用单调高精度时钟包围操作边界。
- */
 function measure(name: string, boundary: string, operation: () => unknown): Measurement {
   for (let warmup = 0; warmup < 3; warmup++) operation();
   const samples: number[] = [];

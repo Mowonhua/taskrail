@@ -1,7 +1,3 @@
-/**
- * 文件职责：提供窗口、文件、保存和更新界面的英文消息。
- * 定义范围：中文消息键与英文译文；参数名称与调用方保持一致，错误代码不参与翻译。
- */
 export const platformMessages: Readonly<Record<string, string>> = {
   "{reason} 原始数据已完整保留在备份：{path}。": "{reason} The original data has been preserved in a backup: {path}.",
   "恢复草稿字段格式无效：{reason}": "Invalid recovery draft fields: {reason}",

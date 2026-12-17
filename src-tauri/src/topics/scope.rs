@@ -60,7 +60,6 @@ impl Document {
         &self.text[self.line_start(a)..a.marker + 3]
     }
 
-    // parent_id 只记录待办祖先，普通列表项和章节边界还需从相邻任务间的源文辨认。
     fn sibling_range(&self, root: &TaskAnchor) -> std::ops::Range<usize> {
         let mut start = 0;
         let mut end = 0;
@@ -115,7 +114,6 @@ impl Document {
         {
             return false;
         }
-        // 只允许整棵树的复选框发生变化，不能借归档搬走其他源码行。
         let mut source = self.text[root.from..root.to].to_vec();
         let archived = &archive.text[target.from..target.to];
         for task in self.group(root) {
@@ -153,7 +151,6 @@ impl Document {
             if a.from < checked_to || (a.from < root.from) == (b.from < next.from) {
                 continue;
             }
-            // 未锁定的兄弟可在同一保存中编辑文字。每个锁定组仍独立校验原文和相对坐标。
             if a.parent_id == root.parent_id
                 && b.parent_id == next.parent_id
                 && self.same_members(new, a, b)
@@ -248,7 +245,6 @@ fn block_end(content: &str) -> Option<&'static str> {
 }
 
 impl Layout {
-    // 跨锁排序保留原章节，归档还需辨认唯一的末尾归档区。一级标题清空路径，不参与镜像。
     fn read(doc: &Document, lock: &TaskAnchor) -> Option<Self> {
         let text = String::from_utf16(&doc.text).ok()?;
         let mut layout = Self {
@@ -357,7 +353,6 @@ impl Layout {
     }
 }
 
-// 纯正文和标题没有锚点。比较锁两侧同一行的净移动，避免把整体拖动当成普通偏移。
 fn crossed_lines<'a>(
     old: &Document,
     root: &TaskAnchor,
@@ -372,7 +367,6 @@ fn crossed_lines<'a>(
         (&old.text[root.to..], 0, -1),
         (&new.text[next.to..], 0, 1),
     ];
-    // 按出现次数扣除已核实的移动范围，同名的其他行仍参与比较。
     for (a, b) in moves {
         let (left, right) = if a.from < root.from { (1, 0) } else { (0, 1) };
         ranges.push((&old.text[old.line_start(a)..a.to], left, right));

@@ -1,6 +1,3 @@
-//! 文件职责：将窗口材质请求映射到当前调用窗口的原生效果。
-//! 定义范围：材质命令参数、平台能力边界和 Tauri 命令适配。
-
 use serde::Deserialize;
 use tauri::{Theme, WebviewWindow};
 
@@ -41,7 +38,6 @@ unsafe extern "system" fn keep_transparency_subclass(
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
     if message == WM_NCACTIVATE && wparam & 0xffff == 0 {
         let mut reference = 0;
-        // 原消息处理可能重入并关闭偏好或销毁窗口；只对仍持有此策略的正常窗口补绘。
         let still_enabled = unsafe {
             IsWindow(hwnd) != 0
                 && IsIconic(hwnd) == 0
@@ -112,7 +108,6 @@ fn set_keep_transparency_on_blur(hwnd: HWND, enabled: bool) -> Result<(), String
         }
     }
     if unsafe { IsIconic(hwnd) } == 0 {
-        // 开启时立即维持激活绘制；关闭后按真实前台窗口恢复系统外观，避免失焦窗口残留透明状态。
         let active = enabled || unsafe { GetForegroundWindow() } == hwnd;
         unsafe { DefWindowProcW(hwnd, WM_NCACTIVATE, usize::from(active), -1) };
     }
@@ -184,10 +179,6 @@ fn set_no_erase_background(hwnd: HWND, enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// 函数职责：重建系统 Acrylic 背景样本。
-/// 输入说明：hwnd 必须是已应用系统背景材质且已脱离最小化状态的窗口。
-/// 输出说明：不支持系统背景的版本会静默失败，保留原有材质。
-/// 实现思路：同步切换背景属性以重新采样桌面背景并等待合成帧对齐，避免恢复时透出旧背景或留下透明空档，且不改动客户区玻璃边距以免无边框窗口顶部出现系统标题边框线。
 #[cfg(target_os = "windows")]
 unsafe fn reset_acrylic_backdrop(hwnd: HWND) {
     use windows_sys::Win32::Graphics::Dwm::{
@@ -263,7 +254,6 @@ unsafe extern "system" fn refresh_backdrop_subclass(
     if message == WM_SIZE && ref_data != 0 {
         let state = unsafe { &*(ref_data as *const RefreshBackdropState) };
         if wparam == SIZE_MINIMIZED as WPARAM {
-            // 最小化时不撤销系统背景，避免后续系统恢复动画期缺少已合成材质。
             state.was_minimized.store(true, Ordering::Relaxed);
             state.restore_notified.store(false, Ordering::Relaxed);
         } else if (wparam == SIZE_RESTORED as WPARAM || wparam == SIZE_MAXIMIZED as WPARAM)
@@ -348,9 +338,6 @@ fn set_refresh_backdrop(
     Ok(())
 }
 
-/// 结构职责：限定前端可请求的窗口背景材质。
-/// 字段说明：Opaque 与 Transparent 都清除原生效果，由前端分别绘制实色或透明背景；Blur 与 Acrylic 请求桌面内容模糊。
-/// 约束条件：仅接受小写枚举值，不携带窗口标签或主题身份。
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowMaterial {
@@ -360,10 +347,6 @@ pub enum WindowMaterial {
     Acrylic,
 }
 
-/// 函数职责：为发起命令的窗口提交材质变更，不操作其他窗口。
-/// 输入说明：window 由 Tauri 注入；material 限制为四种合法值，theme 为显式 light、dark 或跟随系统的 null；keep_transparent_on_blur 缺省为 false，仅影响 Acrylic。
-/// 输出说明：true 表示原生调用完成，false 表示平台或版本不支持；调用错误返回可显示的字符串。
-/// 实现思路：将原生调用送到主线程并异步等待结果，不把入队成功作为应用成功。
 #[tauri::command]
 pub async fn set_window_material(
     window: WebviewWindow,
@@ -381,7 +364,6 @@ pub async fn set_window_material(
                 theme,
                 keep_transparent_on_blur.unwrap_or(false),
             );
-            // 容量为一且仅发送一次；前端已关闭时接收端可能释放，无需重试原生操作。
             let _ = sender.try_send(result);
         })
         .map_err(|error| format!("无法调度窗口材质变更：{error}"))?;
@@ -391,9 +373,6 @@ pub async fn set_window_material(
         .ok_or_else(|| "窗口材质变更未返回结果。".to_owned())?
 }
 
-/// 结构职责：区分 Acrylic 在两类 Windows 上的原生实现。
-/// 字段说明：Blur 保留透明模糊但不使用旧版 Acrylic；SystemBackdrop 使用系统的背景材质属性。
-/// 约束条件：只由系统版本决定，不依赖主题身份或用户偏好。
 #[cfg(target_os = "windows")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AcrylicEffect {
@@ -405,10 +384,6 @@ enum AcrylicEffect {
 #[cfg(target_os = "windows")]
 const SYSTEM_BACKDROP_MIN_BUILD: u32 = 22523;
 
-/// 函数职责：按系统 build 选择 Acrylic 的原生实现。
-/// 输入说明：build 为当前系统的构建号。
-/// 输出说明：支持系统背景属性时返回 SystemBackdrop，否则返回 Blur。
-/// 实现思路：旧版 Acrylic 在 Windows 10 上拖动和缩放时逐帧采样，明显迟滞且松手后仍在补帧，改用同等透明的系统 Blur 规避；Windows 11 不受影响。
 #[cfg(target_os = "windows")]
 fn acrylic_effect(build: u32) -> AcrylicEffect {
     if build >= SYSTEM_BACKDROP_MIN_BUILD {
@@ -418,10 +393,7 @@ fn acrylic_effect(build: u32) -> AcrylicEffect {
     }
 }
 
-/// 函数职责：在主线程同步窗口明暗，按目标材质切换原生效果与辅助策略。
 /// 输入说明：window 必须是调用命令所属窗口，theme 保留用户的明暗偏好，None 表示跟随系统；keep_transparent_on_blur 为 Acrylic 的失焦策略；调用方必须保证主线程执行。
-/// 输出说明：不支持目标材质返回 false；原生调用失败时清除效果并返回错误。
-/// 实现思路：保留同类原生材质以避免明暗或失焦偏好切换时闪断；其他平台仅支持无原生效果模式。
 fn apply_material(
     window: &WebviewWindow,
     material: WindowMaterial,
@@ -554,7 +526,6 @@ fn apply_material(
     }
 }
 
-/// 仅清除旧版 Blur，保留 SystemBackdrop 以避免同类切换时闪烁。
 #[cfg(target_os = "windows")]
 fn clear_blur_layer(window: &WebviewWindow) -> Result<(), String> {
     match window_vibrancy::clear_blur(window) {
@@ -584,10 +555,7 @@ fn clear_acrylic_layer(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
-/// 函数职责：移除当前窗口可能残留的 Blur、Acrylic 与全部辅助子类策略。
 /// 输入说明：调用方必须位于主线程。
-/// 输出说明：无法支持的效果视为无需清除；其他原生错误保留为字符串。
-/// 实现思路：先移除所有辅助子类，再清除 Blur 和 Acrylic；全部先发出清理请求，避免一种失败阻止另一种清理。
 #[cfg(target_os = "windows")]
 fn clear_material(window: &WebviewWindow) -> Result<(), String> {
     let hwnd = window
@@ -637,7 +605,6 @@ mod tests {
 
     impl TestWindow {
         fn new() -> Self {
-            // STATIC 是系统预注册类；隐藏窗口仅在创建线程使用，不争抢用户的前台焦点。
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let hwnd = unsafe {
                 CreateWindowExW(
@@ -685,7 +652,6 @@ mod tests {
         _: usize,
         reference: usize,
     ) -> LRESULT {
-        // Box 保证观察数据地址在子类存在期间稳定；回调不抛出断言，避免 panic 穿过原生 ABI。
         let observer = unsafe { &mut *(reference as *mut MessageObserver) };
         if matches!(message, WM_NCACTIVATE | WM_ACTIVATE) {
             observer.messages.push((message, wparam, lparam));
@@ -788,7 +754,6 @@ mod tests {
         // Windows 10 各版本只能使用旧版 Acrylic；Windows 11 21H2 也早于系统背景属性。
         assert_eq!(acrylic_effect(19045), AcrylicEffect::Blur);
         assert_eq!(acrylic_effect(22000), AcrylicEffect::Blur);
-        // 22H2 起使用系统背景属性，拖动和缩放不再受旧版采样影响。
         assert_eq!(acrylic_effect(22523), AcrylicEffect::SystemBackdrop);
         assert_eq!(acrylic_effect(22631), AcrylicEffect::SystemBackdrop);
     }
@@ -898,13 +863,11 @@ mod tests {
             return;
         }
         assert!(set_refresh_backdrop(window.0, true, None).is_ok());
-        // 未经历最小化的普通恢复不应多余重建。
         unsafe { SendMessageW(window.0, WM_SIZE, SIZE_RESTORED as WPARAM, 0) };
         if let Some(value) = read_system_backdrop(&window) {
             assert_eq!(value, DWMSBT_NONE);
         }
 
-        // 最小化期间保留原有系统背景，不提前拆除导致恢复过渡透明。
         let transient = DWMSBT_TRANSIENTWINDOW;
         unsafe {
             DwmSetWindowAttribute(

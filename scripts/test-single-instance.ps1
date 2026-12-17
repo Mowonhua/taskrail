@@ -66,7 +66,6 @@ try {
     Copy-Item -LiteralPath $source -Destination $secondExecutable
     Copy-Item -LiteralPath $source -Destination $renamedExecutable
 
-    # 同时冷启动，验证窗口尚未创建时也只能有一个进程通过启动仲裁。
     1..4 | ForEach-Object { Start-TestInstance $firstExecutable $firstDirectory }
     $null = Wait-TestWindow $firstExecutable
     $primary = Assert-SingleInstance $firstExecutable
@@ -111,7 +110,6 @@ try {
     if (-not [TaskrailStartupWindows]::IsWindowVisible($window)) { throw '重复启动没有显示隐藏窗口。' }
     Write-Output 'PASS: 重复启动显示已有隐藏窗口。'
 
-    # 正常关闭走应用保存及原生销毁流程；只操作脚本创建的测试副本。
     if (-not $primary.CloseMainWindow() -or -not $primary.WaitForExit(10000)) {
         throw '测试主实例没有正常关闭。'
     }
@@ -138,7 +136,6 @@ try {
         }
         $process.Dispose()
     }
-    # 递归清理前确认绝对路径仍位于临时目录，且只指向本次创建的测试副本目录。
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
     if (-not $resolvedRoot.StartsWith($temporaryRoot, [StringComparison]::OrdinalIgnoreCase) -or
         [IO.Path]::GetFileName($resolvedRoot) -notmatch '^taskrail-startup-[0-9a-f]{32}$') {

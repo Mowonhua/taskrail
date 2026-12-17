@@ -1,7 +1,3 @@
-/**
- * 文件职责：比较相同完整语法树上的全量投影与受限文字映射成本。
- * 定义范围：固定 5000 任务、20 正式样本及语义一致性核对；不代表浏览器绘制反馈。
- */
 import { it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { markdown } from '@codemirror/lang-markdown';
@@ -11,7 +7,6 @@ import { writeFileSync } from 'node:fs';
 import { parseDocument, markdownExtensions, type DocumentModel } from '../markdown';
 import { tryMapTaskTextEdit } from './incremental-model';
 
-/** 所有分位数由原始正式样本计算，保留默认 GC 和工作站其它任务造成的波动。 */
 function summary(samples: number[]) {
   const sorted = [...samples].sort((a,b)=>a-b);
   return { samples,min:sorted[0],median:(sorted[9]+sorted[10])/2,p95:sorted[18],max:sorted[19] };
@@ -47,7 +42,6 @@ it('固定大文档映射与全树投影采用相同新树和源文', () => {
     let normal!:DocumentModel; let fast:DocumentModel|null=null;
     const normalRun=()=>{const start=performance.now();normal=parseDocument(sample.nextText,sample.tree);const elapsed=performance.now()-start;if(iteration>=0)full.push(elapsed)};
     const fastRun=()=>{const start=performance.now();fast=tryMapTaskTextEdit(model,sample.transaction.changes,sample.nextText,sample.tree);const elapsed=performance.now()-start;if(iteration>=0)mapped.push(elapsed)};
-    // 两条路径交替先后执行，避免总让同一路径承担第一轮分配或缓存状态。
     if(iteration%2===0){normalRun();fastRun()}else{fastRun();normalRun()}
     expect(fast).not.toBeNull();
     expect(projection(fast!)).toEqual(projection(normal));

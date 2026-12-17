@@ -1,4 +1,3 @@
-/** 文件职责：验收同步分段写入的批次划分规则：何处逐段出现、何处一次写入、切点边界。 */
 import { describe, expect, it } from 'vitest';
 import { planSyncSteps, type SyncEdit } from './sync-stream';
 

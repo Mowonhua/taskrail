@@ -1,4 +1,3 @@
-/** 文件职责：验证字节数可读格式化的单位选择与非正常输入回退。 */
 import { describe, expect, it } from 'vitest';
 import { formatBytes } from './format-bytes';
 

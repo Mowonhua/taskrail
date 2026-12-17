@@ -1,21 +1,10 @@
-/**
- * 文件职责：将任务状态和列表结构操作转换为单次文本事务。
- * 定义范围：完成恢复、同级移动、位置映射和整体缩进。
- */
 import type { DocumentModel, ListItem, TextChange } from './types';
 import { lineStart } from './parse';
 
-/** 返回指定列表项；无效或过期位置必须拒绝，避免误改相邻源文。 */
 function requireItem(model: DocumentModel, from: number): ListItem {
   const item = model.items.find(item => item.from === from);
   if (!item) throw new Error('ITEM_NOT_FOUND'); return item;
 }
-/**
- * 函数职责：生成完成、整组完成或恢复的状态字符替换。
- * 输入说明：completeGroup=true 明确完成所有后代，即使父项已勾选；否则反转父项并检查后代。
- * 输出说明：全部更改相对旧快照且互不重叠，恢复包含所有已完成祖先。
- * 实现思路：限定子树任务集合，恢复时沿父链回溯。
- */
 export function taskToggleChanges(model: DocumentModel, itemFrom: number, completeGroup = false): TextChange[] {
   const item = requireItem(model, itemFrom);
   if (!item.task) throw new Error('NOT_A_TASK');
@@ -35,13 +24,8 @@ export function taskToggleChanges(model: DocumentModel, itemFrom: number, comple
   }
   return targets.map(target => ({ from: target.task!.from + 1, to: target.task!.from + 2, insert: checked ? 'x' : ' ' })).sort((a,b)=>a.from-b.from);
 }
-/** 返回去掉尾部空白的行首引用与缩进前缀，用于比较跨列表落点的容器一致性。 */
 function containerPrefix(prefix: string): string { return prefix.replace(/[ \t]+$/, ''); }
-/** 校验同父级落点，返回插入位置及所属列表。顶层条目允许跨列表移动，从而跨越标题或段落进入其他章节；
- * beforeFrom 为目标条目 from 时插到其行前，为某个列表末项的 moveTo 时追加到该列表末尾，null 仍表示源条目所在列表末尾。
- * 跨列表落点要求行首引用前缀与源条目一致，避免把条目移进或移出引用等容器。 */
 function moveTarget(model: DocumentModel, source: ListItem, beforeFrom: number | null): { position: number; listFrom: number } {
-  // 引用前缀随完整行保留；同一行中的父级列表标记不能随子项一起移动。
   const sourcePrefix = model.text.slice(source.moveFrom, source.from);
   if (!/^[ \t>]*$/.test(sourcePrefix)) throw new Error('INVALID_MOVE');
   if (beforeFrom === null) {
@@ -57,7 +41,6 @@ function moveTarget(model: DocumentModel, source: ListItem, beforeFrom: number |
     return { position: before.moveFrom, listFrom: before.listFrom };
   }
   const after = candidates.find(item => item.moveTo === beforeFrom);
-  // 追加落点只对同父级列表的末项成立；中间项的 moveTo 是下一同级项的行首，必须改用 before 表达。
   if (!after || candidates.filter(item => item.listFrom === after.listFrom).at(-1) !== after) throw new Error('INVALID_MOVE');
   if (after.listFrom !== source.listFrom) {
     const prefix = /^[ \t>]*/.exec(model.text.slice(lineStart(model.text, after.moveTo)))![0];
@@ -65,20 +48,12 @@ function moveTarget(model: DocumentModel, source: ListItem, beforeFrom: number |
   }
   return { position: after.moveTo, listFrom: after.listFrom };
 }
-/**
- * 函数职责：移动完整列表项且保持其它字符原样。
- * 输入说明：beforeFrom 为相同父级、同列表目标，null 表示列表末尾。
- * 输出说明：删除与插入组成一笔事务；无变化返回空数组。
- * 实现思路：末项与内部项互换时保留各位置的行分隔，其余移动按物理行范围补足结构分隔。
- */
 export function moveItemChanges(model: DocumentModel, sourceFrom: number, beforeFrom: number | null): TextChange[] {
   const source = requireItem(model, sourceFrom);
   const target = moveTarget(model, source, beforeFrom);
   if (target.position === source.moveFrom || target.position === source.moveTo) return [];
   const last = model.items.filter(item => item.parentFrom === source.parentFrom && item.listFrom === target.listFrom).at(-1)!;
   if (target.listFrom === source.listFrom && target.position === last.moveTo) {
-    // 同列表追加时交换两个位置的分隔：条目间空行留在列表内，原列表末尾保持原样。
-    // 独立替换旧末项分隔，才能继续用删除、插入事务可靠映射其它条目的位置。
     return [
       { from: source.moveFrom, to: source.moveTo, insert: '' },
       { from: last.to, to: last.moveTo, insert: model.text.slice(source.to, source.moveTo) + model.text.slice(source.moveFrom, source.to) + model.text.slice(last.to, last.moveTo) },
@@ -90,8 +65,6 @@ export function moveItemChanges(model: DocumentModel, sourceFrom: number, before
     // Lezer 的条目终点可能包含 CR；交换分隔时必须把 CRLF 作为完整字符对保留。
     const previousTo = previous.to - Number(model.text[previous.to - 1] === '\r' && model.text[previous.to] === '\n');
     const sourceTo = source.to - Number(model.text[source.to - 1] === '\r' && model.text[source.to] === '\n');
-    // 末项上移后，原前一项成为末项：把内部行分隔用于新插入位置，并把原列表尾部分隔交给它。
-    // 删除范围须包含前一项后的完整分隔，否则松散列表会在父任务底部残留空行。
     return [
       { from: target.position, to: target.position, insert: model.text.slice(source.moveFrom, sourceTo) + model.text.slice(previousTo, source.moveFrom) },
       { from: previousTo, to: source.moveTo, insert: model.text.slice(sourceTo, source.moveTo) },
@@ -100,25 +73,15 @@ export function moveItemChanges(model: DocumentModel, sourceFrom: number, before
   const newline = model.text.includes('\r\n') ? '\r\n' : '\n';
   let insert = model.text.slice(source.moveFrom, source.moveTo);
   if (!insert.endsWith('\n')) insert += newline;
-  // 松散列表末项没有后续分隔；移回同列表时需补回已有的空行语义，跨列表则保持目标列表自身的松紧。
   const loose = target.listFrom === source.listFrom
     && model.items.some(item => item.listFrom === source.listFrom && /\r?\n[ \t]*\r?\n/.test(model.text.slice(item.to, item.moveTo)));
   if (loose && !/\r?\n[ \t]*\r?\n$/.test(insert)) insert += newline;
-  // 追加到无末尾换行的文档时，原条目携带的分隔只用于前方，不能在底部新增空行。
   if (target.position === model.text.length && !model.text.endsWith('\n')) insert = insert.replace(/(?:\r?\n[ \t]*)+$/, '');
-  // 目标可位于没有末尾换行的文档末端，此时先结束存活条目的最后一行。
   if (target.position > 0 && model.text[target.position - 1] !== '\n') insert = newline + insert;
-  // 文末无换行的末项上移时，原有的前置换行改作插入项的后置分隔，不能在文末再留下它。
   const removeFrom = source.moveTo === model.text.length && !model.text.endsWith('\n') && target.position < source.moveFrom
     ? source.moveFrom - newline.length : source.moveFrom;
   return [{ from: removeFrom, to: source.moveTo, insert: '' }, { from: target.position, to: target.position, insert }].sort((a,b)=>a.from-b.from);
 }
-/**
- * 函数职责：映射排序条目内部的光标与后代折叠位置。
- * 输入说明：需与 moveItemChanges 使用相同参数，范围外位置交给编辑器事务映射。
- * 输出说明：返回保留条目内相对偏移的新位置。
- * 实现思路：计算删除引起的插入偏移及文件末尾额外分隔。
- */
 export function moveItemPosition(model: DocumentModel, sourceFrom: number, beforeFrom: number | null, position: number): number {
   const source = requireItem(model, sourceFrom);
   if (position < source.moveFrom || position > source.moveTo) return position;
@@ -131,12 +94,6 @@ export function moveItemPosition(model: DocumentModel, sourceFrom: number, befor
   const prefix = target.position > 0 && model.text[target.position - 1] !== '\n' ? (model.text.includes('\r\n') ? 2 : 1) : 0;
   return target.position - (target.position > source.moveFrom ? source.moveTo - source.moveFrom : 0) + prefix + position - source.moveFrom;
 }
-/**
- * 函数职责：整体缩进或反缩进列表项，包括代码与隐藏后代。
- * 输入说明：缩进需要前一同级项；顶层或无法可靠反缩进时返回空事务。
- * 输出说明：返回互不重叠的行首更改，不重新编号或改写正文。
- * 实现思路：使用承接项标记宽度确定目标缩进，按完整物理行调整。
- */
 export function indentItemChanges(model: DocumentModel, itemFrom: number, direction: 1 | -1): TextChange[] {
   const item = requireItem(model, itemFrom);
   const siblings = model.items.filter(entry => entry.listFrom === item.listFrom && entry.parentFrom === item.parentFrom);
@@ -157,7 +114,6 @@ export function indentItemChanges(model: DocumentModel, itemFrom: number, direct
       if (direction === 1) changes.push({ from: start, to: start, insert: ' '.repeat(amount) });
       else {
         const spaces = model.text.slice(start, lineTo).match(/^ */)![0].length;
-        // 懒续行可能没有预期缩进，禁止为了反缩进删除正文字符。
         changes.push({ from: start, to: start + Math.min(amount, spaces), insert: '' });
       }
     }

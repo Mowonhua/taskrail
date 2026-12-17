@@ -1,4 +1,3 @@
-/** 文件职责：在真实布局下验证空段落、任务正文及代码块文末的右键插入。 */
 import { EditorController } from '../src/lib/editor';
 import { applyTheme, builtInThemes } from '../src/lib/themes';
 import '../src/app.css';
