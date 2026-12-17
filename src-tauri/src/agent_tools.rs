@@ -108,61 +108,53 @@ const COMMENT_FENCE: Field = Field("fence", Kind::Integer, false);
 
 pub(crate) struct Action {
     pub(crate) name: &'static str,
+    pub(crate) summary: &'static str,
     pub(crate) description: &'static str,
     fields: &'static [Field],
 }
 
-const fn action(name: &'static str, description: &'static str, fields: &'static [Field]) -> Action {
+const fn action(name: &'static str, summary: &'static str, fields: &'static [Field]) -> Action {
     Action {
         name,
-        description,
+        summary,
+        description: summary,
         fields,
     }
 }
 
 pub(crate) static PAIR: Action = action(
     "pair",
-    "仅首次绑定时使用接入指引中的服务根地址、一次性配对码和可选 HTTPS 证书；配对成功后核对 taskrail_profile。",
-    &[Field("url", Kind::Text, true), Field("code", Kind::Text, true), Field("certificate", Kind::Text, false)],
+    "仅首次绑定时按接入指引传入服务根地址、一次性配对码和可选 HTTPS 证书。配对后核对 taskrail_profile。",
+    &[
+        Field("url", Kind::Text, true),
+        Field("code", Kind::Text, true),
+        Field("certificate", Kind::Text, false),
+    ],
 );
 
 pub(crate) static ACTIONS: &[Action] = &[
     action("profile", "查看当前 Agent 身份", &[]),
-    action(
-        "assignments",
-        "列出当前会话可见的委托",
-        &[Field("topic", Kind::Text, false), AFTER],
-    ),
-    action("assignment", "查看可见委托的详情和根待办讨论概况。使用 comments 读取评论。", &[ID]),
-    action("task", "读取有权查看的待办子树正文与任务 ID、讨论参与者和评论概况。", &[TOPIC, TASK]),
+    action("assignments", "列出当前会话可见的委托", &[Field("topic", Kind::Text, false), AFTER]),
+    action("assignment", "查看可见委托详情和讨论概况", &[ID])
+        .describe("查看可见委托详情和根待办讨论概况。用 comments 读取评论。"),
+    action("task", "读取待办子树正文、参与者和评论概况", &[TOPIC, TASK])
+        .describe("读取可见待办子树的正文、任务 ID、讨论参与者和评论概况。"),
     action(
         "inbox",
-        "收到 eventId 时仅传 eventId 读取该事件。否则按 after、limit 分页补拉收件箱索引。按 topic、task 定位讨论。显式提及用 comments 的 thread 模式，带 rootId 和 commentId 读至目标。直接回复用 single 模式，带 commentId 读单条。",
+        "读取单条通知事件或分页拉取收件箱",
         &[EVENT_ID, AFTER, Field("limit", Kind::Integer, false)],
-    ),
-    action(
-        "ack",
-        "处理后仅传 eventId 确认单条事件。仅在顺序处理整个收件箱时用 through 累计确认。二选一。",
-        &[EVENT_ID, Field("through", Kind::Integer, false)],
-    ),
-    action("claim", "仅接取指派给自己的 pending 委托。返回执行详情、后续写入所需的 assignment.fence 和根待办讨论概况。允许附带历史时返回首批评论。workDir 仅提示工作位置，不授予本机操作权限。", &[ID]),
-    action(
-        "decline",
-        "拒绝尚未接取的委托",
-        &[ID, Field("reason", Kind::Text, false)],
-    ),
-    action("heartbeat", "仅在 running 期间使用当前 fence 定期报告进度，间隔应短于 5 分钟，避免触发超时提醒。普通评论需要主动查阅。", &[ID, FENCE]),
+    )
+    .describe("仅传 eventId 读取单条事件，或按 after 和 limit 分页读取收件箱，两种方式互斥。用返回的 topic 和 task 定位讨论。"),
+    action("ack", "确认已处理的收件箱事件", &[EVENT_ID, Field("through", Kind::Integer, false)])
+        .describe("处理后传 eventId 确认单条事件。顺序处理整个收件箱时才传 through 累计确认，两者二选一。"),
+    action("claim", "接取指派给自己的委托", &[ID])
+        .describe("仅接取指派给自己的 pending 委托，返回详情、后续写入用的 assignment.fence 和根待办讨论概况。允许附带历史时返回首批评论。workDir 仅提示目录，不授予本机操作权限。"),
+    action("decline", "拒绝尚未接取的委托", &[ID, Field("reason", Kind::Text, false)]),
+    action("heartbeat", "上报执行中委托的心跳", &[ID, FENCE])
+        .describe("仅在 running 期间用当前 fence 定期上报心跳，间隔应短于 5 分钟，避免触发超时提醒。"),
     action(
         "comments",
-        concat!(
-            "受邀、接取、制定方案、遇到疑问、恢复执行及交付前，主动读取待办评论。",
-            "默认 auto 在至多 10 条且正文合计至多 8000 字时返回完整正文，否则返回 overview。",
-            "overview 按楼层最近活动倒序展示根评论的 120 字预览。",
-            "thread 按 rootId 正序读整楼，可带 commentId 读至目标。single 按 commentId 读单条。",
-            "all 最新页在先且页内正序。search 按 query 和/或作者 ID author 搜索。",
-            "changes 同步未读的新增、编辑和删除，若 syncRequired 则重查 overview。",
-            "每页默认 20 条，最多 100 条，正文预算 8000 字。用相同查询参数及 nextCursor 的值作为 cursor 续读。"
-        ),
+        "按模式读取或搜索待办评论",
         &[
             TOPIC,
             TASK,
@@ -174,10 +166,20 @@ pub(crate) static ACTIONS: &[Action] = &[
             Field("cursor", Kind::Text, false),
             Field("limit", Kind::Integer, false),
         ],
-    ),
+    )
+    .describe(concat!(
+        "按 mode 读取待办评论。续读时保留查询参数，将 nextCursor 填入 cursor。\n",
+        "auto：默认模式，自动选择 all 或 overview。\n",
+        "overview：返回各楼层概况。\n",
+        "thread：按 rootId 读取整楼，收到提及时带 commentId 读至目标。\n",
+        "single：按 commentId 读取单条，用于查看直接回复。\n",
+        "all：分页读取全部评论。\n",
+        "search：按 query、作者 ID author 或两者组合搜索。\n",
+        "changes：同步未读新增、编辑和删除，遇到 syncRequired 时重查 overview。",
+    )),
     action(
         "post_comment",
-        "发表评论。用 replyTo 直接回复，mentions 填参与者的真实账户 ID，不按显示名猜测。活跃受托参与者须同时传当前 assignmentId 和 fence。独立讨论省略两者。",
+        "发表或回复待办评论",
         &[
             TOPIC,
             TASK,
@@ -187,28 +189,35 @@ pub(crate) static ACTIONS: &[Action] = &[
             Field("replyTo", Kind::Text, false),
             Field("mentions", Kind::Ids, false),
         ],
-    ),
+    )
+    .describe("发表评论，用 replyTo 直接回复。mentions 填参与者的真实账户 ID，不按显示名猜测。活跃受托时应同时传当前 assignmentId 和 fence，独立讨论时省略两者。"),
     action(
         "like_comment",
-        "点赞或取消点赞可见评论，id 为评论编号，liked 为目标点赞状态。活跃受托参与者须同时传当前 assignmentId 和 fence。独立讨论省略两者。",
+        "点赞或取消点赞可见评论",
         &[
             ID,
             Field("liked", Kind::Boolean, true),
             ASSIGNMENT_ID,
             COMMENT_FENCE,
         ],
-    ),
-    action("deliver", "主动检查评论增量和收件箱后，使用当前 fence 提交 running 委托的交付评论。返回 delivered 等待验收或 completed 自动完成。", &[ID, FENCE, BODY]),
-    action(
-        "resume",
-        "原执行 Agent 需继续修改 delivered 委托时，传当前 fence 恢复为 running，后续写入改用返回的新 fence。",
-        &[ID, FENCE],
-    ),
-    action("confirm_stop", "委托为 cancelling 时，当前执行 Agent 停止相关工作后用当前 fence 确认，委托转为 cancelled。", &[ID, FENCE]),
-    action("accept", "仅指定的验收 Agent 在核对 delivered 委托的成果后确认完成。执行者不能自行验收。", &[ID]),
+    )
+    .describe("点赞或取消点赞可见评论，id 为评论 ID，liked 为目标状态。活跃受托时应同时传当前 assignmentId 和 fence，独立讨论时省略两者。"),
+    action("deliver", "提交执行中委托的交付评论", &[ID, FENCE, BODY])
+        .describe("检查评论增量和收件箱后，用当前 fence 提交 running 委托的交付评论。返回 delivered 等待验收或 completed 自动完成。"),
+    action("resume", "恢复已交付委托并继续执行", &[ID, FENCE])
+        .describe("原执行 Agent 继续修改 delivered 委托时，传当前 fence 恢复为 running，后续写入改用返回的新 fence。"),
+    action("confirm_stop", "确认委托已停止执行", &[ID, FENCE])
+        .describe("委托为 cancelling 时，执行 Agent 先停止当前委托的工作，再传当前 fence 确认。委托转为 cancelled。"),
+    action("accept", "验收已交付委托并确认完成", &[ID])
+        .describe("仅指定的验收 Agent 核对 delivered 委托成果后可确认完成。执行者不能自行验收。"),
 ];
 
 impl Action {
+    const fn describe(mut self, description: &'static str) -> Self {
+        self.description = description;
+        self
+    }
+
     fn uses_comment_lease(&self) -> bool {
         matches!(self.name, "post_comment" | "like_comment")
     }
@@ -221,14 +230,25 @@ impl Action {
         if self.fields.is_empty() {
             return "此命令无需参数。".into();
         }
-        self.fields
+        let mut parameters = self
+            .fields
             .iter()
             .map(|Field(name, kind, required)| {
                 let presence = if *required { "必填" } else { "可选" };
                 format!("{name}  {}  {presence}", kind.name())
             })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        if self.name == "comments" {
+            parameters.push_str(concat!(
+                "\n\n",
+                "auto 在评论不超过 10 条且正文合计不超过 8000 字时选用 all，否则选用 overview。\n",
+                "overview 按楼层最近活动倒序排列，每条根评论最多预览 120 字。\n",
+                "thread 按时间正序返回整楼评论，all 最新页在先且页内正序。\n",
+                "每页默认返回 20 条，上限 100 条，正文预算为 8000 字。",
+            ));
+        }
+        parameters
     }
 
     pub(crate) fn tool(&self) -> Tool {
@@ -264,10 +284,8 @@ impl Action {
         Tool::new(
             self.tool_name(),
             match self.name {
-                "profile" => {
-                    "核对当前 Agent 身份。仅在收到本 Bot 的主动通知测试时传 notifyCode 回传验证码"
-                }
-                "assignment" => "查看委托详情及根待办讨论概况，includeEvents 附流水，includeTasks 附子任务编号。使用 comments 读取评论。",
+                "profile" => "核对当前 Agent 身份。仅本 Bot 收到主动通知测试时传 notifyCode 验证。",
+                "assignment" => "查看委托详情和根待办讨论概况。includeEvents 返回流水，includeTasks 返回子任务 ID。用 taskrail_comments 读取评论。",
                 _ => self.description,
             },
             schema.as_object().expect("工具参数是 JSON 对象").clone(),

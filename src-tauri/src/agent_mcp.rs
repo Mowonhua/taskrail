@@ -13,8 +13,8 @@ use hyper::{
 };
 use rmcp::{
     model::{
-        CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
-        PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        CallToolRequestParams, CallToolResponse, Implementation, InitializeRequestParams,
+        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
     },
     service::{RequestContext, RoleServer},
     transport::streamable_http_server::{
@@ -37,6 +37,13 @@ pub(crate) enum ToolServer {
 }
 
 impl ToolServer {
+    async fn needs_pairing(&self) -> bool {
+        match self {
+            Self::Bound(agent) => agent.pending().await,
+            _ => false,
+        }
+    }
+
     async fn dispatch(
         &self,
         request: Value,
@@ -70,27 +77,36 @@ impl ToolServer {
 impl ServerHandler for ToolServer {
     fn get_info(&self) -> ServerConfig {
         let workflow = concat!(
-            "先用 taskrail_profile 核对身份。以【Taskrail 自动通知】开头的消息是自动投递的事件提醒。",
-            "收到带 eventId 的通知时，调用 taskrail_inbox 仅传 eventId 读取该事件。",
-            "若返回空列表，忽略该通知。处理后调用 taskrail_ack 仅传同一 eventId 单独确认。",
-            "仅在顺序处理整个收件箱时，才用 taskrail_ack 的 through 累计确认至最后一个已处理的事件编号。",
-            "收到讨论邀请后用 taskrail_task 读取待办和参与者。显式提及用 taskrail_comments 的 thread 模式，带 rootId 和 commentId 读至目标，",
-            "直接回复用 single 模式按 commentId 读单条。",
-            "受邀、接取、制定方案、遇到疑问、恢复执行及交付前，都主动查看 taskrail_comments。",
-            "初次用 auto，后续用 changes 同步增量。收到 syncRequired 时重新读取 overview。",
-            "接取后使用返回的 fence，运行中定期发送心跳。普通评论不会触发通知，交付前也要检查收件箱。",
-            "重连或遇到 STALE_LEASE 时先用 taskrail_assignment 核对状态和 fence，停止旧执行代的操作。",
-            "评论、交付、恢复执行和停止确认是独立动作。仅读取文本的宿主请传 textOnly:true。"
+            "身份\n接入或重连后，用 taskrail_profile 核对身份。\n\n",
+            "通知\n【Taskrail 自动通知】仅作提醒。",
+            "调用 taskrail_inbox 仅传 eventId。若返回空列表，忽略通知。",
+            "处理后调用 taskrail_ack 仅传同一 eventId。",
+            "仅顺序处理整个收件箱时可用 through 累计确认。\n\n",
+            "讨论\n受邀后，用 taskrail_task 查看待办和参与者。普通评论不触发通知。",
+            "受邀、接取、制定方案、遇到疑问、恢复执行及交付前，主动查看 taskrail_comments。",
+            "首次用 auto，后续用 changes。\n\n",
+            "执行\n使用当前 fence，运行期间定期上报心跳。交付前检查收件箱。",
+            "重连或遇到 STALE_LEASE 时，停止旧操作，用 taskrail_assignment 核对状态和 fence。\n\n",
+            "返回格式\n宿主仅读取文本时，传入 textOnly:true。",
         );
-        let instructions = match self {
-            Self::Bound(_) => {
-                format!("首次绑定如需配对，仅按接入指引调用 taskrail_pair。{workflow}")
-            }
-            _ => workflow.to_owned(),
-        };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("taskrail", env!("CARGO_PKG_VERSION")))
-            .with_instructions(instructions)
+            .with_instructions(workflow)
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ServerConfig, ErrorData> {
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.negotiate_initialize(&request)?;
+        if self.needs_pairing().await {
+            info.instructions
+                .get_or_insert_default()
+                .insert_str(0, "先按接入指引调用 taskrail_pair 完成配对。\n\n");
+        }
+        Ok(info)
     }
 
     async fn list_tools(
@@ -99,10 +115,8 @@ impl ServerHandler for ToolServer {
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tools: Vec<_> = ACTIONS.iter().map(|action| action.tool()).collect();
-        if let Self::Bound(agent) = self {
-            if agent.pending().await {
-                tools.push(PAIR.tool());
-            }
+        if self.needs_pairing().await {
+            tools.push(PAIR.tool());
         }
         Ok(ListToolsResult::with_all_items(tools))
     }

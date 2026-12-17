@@ -65,7 +65,8 @@ fn command() -> Command {
     for action in ACTIONS {
         command = command.subcommand(
             Command::new(action.name)
-                .about(action.description)
+                .about(action.summary)
+                .long_about(action.description)
                 .after_help(action.parameters_help())
                 .arg(
                     Arg::new("json")

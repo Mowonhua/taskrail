@@ -732,11 +732,18 @@ async fn invited_agent_reads_discussion_and_recovers_expired_sync() {
         .await
         .unwrap();
     let instructions = initialized["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("主动查看"));
-    assert!(instructions.contains("以【Taskrail 自动通知】开头的消息是自动投递的事件提醒。"));
-    assert!(instructions.contains("taskrail_inbox 仅传 eventId"));
-    assert!(instructions.contains("taskrail_ack 仅传同一 eventId"));
-    assert!(instructions.contains("through"));
+    assert!(!instructions.contains("taskrail_pair"));
+    let sections: Vec<_> = instructions.split("\n\n").collect();
+    assert_eq!(sections.len(), 5);
+    assert!(sections[0].contains("taskrail_profile"));
+    let notification = sections[1];
+    assert!(notification.contains("【Taskrail 自动通知】"));
+    assert!(notification.contains("taskrail_inbox 仅传 eventId"));
+    assert!(notification.contains("taskrail_ack 仅传同一 eventId"));
+    assert!(notification.contains("through"));
+    assert!(sections[2].contains("主动查看") && sections[2].contains("changes"));
+    assert!(sections[3].contains("STALE_LEASE") && sections[3].contains("fence"));
+    assert!(sections[4].contains("textOnly"));
     let http_task: Value = http(2, "task", scope.clone()).await.json().await.unwrap();
     let detail = &http_task["result"]["structuredContent"]["data"];
     assert_eq!(detail["text"], "- [ ] P\n  - [ ] A");
@@ -908,9 +915,12 @@ async fn stdio_pairing_is_private_to_each_binding() {
         "AGENT_CONFIG_ERROR",
         token,
     );
-    let start = |id: &str| {
+    let start = |id: &str, needs_pairing: bool| {
         let mut host = StdioMcp::start(command(id));
-        host.exchange(initialize());
+        let response = host.exchange(initialize());
+        let instructions = response["result"]["instructions"].as_str().unwrap();
+        assert_eq!(instructions.contains("taskrail_pair"), needs_pairing);
+        assert!(instructions.contains("taskrail_profile"));
         host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         host
     };
@@ -926,7 +936,7 @@ async fn stdio_pairing_is_private_to_each_binding() {
         let id = pairing["bindingId"].as_str().unwrap();
         let code = pairing["code"].as_str().unwrap();
         let args = json!({"url":url,"code":code});
-        let mut host = start(id);
+        let mut host = start(id, true);
         assert_eq!(profile(&mut host)["error"]["code"], "PAIRING_REQUIRED");
         let listed = host.exchange(request(2, "tools/list", json!({})));
         assert!(listed["result"]["tools"]
@@ -972,7 +982,7 @@ async fn stdio_pairing_is_private_to_each_binding() {
             );
         }
         drop(host);
-        let mut restarted = start(id);
+        let mut restarted = start(id, false);
         assert_eq!(profile(&mut restarted)["data"], agent);
         assert_eq!(
             restarted.exchange(request(6, "tools/list", json!({})))["result"]["tools"]
@@ -986,7 +996,7 @@ async fn stdio_pairing_is_private_to_each_binding() {
     }
     let [(first, first_id, file, mut a), (second, second_id, other_file, mut b)] =
         agents.try_into().ok().unwrap();
-    let mut concurrent = start(&first_id);
+    let mut concurrent = start(&first_id, false);
     assert_eq!(profile(&mut concurrent)["data"], first);
     assert_eq!(profile(&mut a)["data"], first);
     drop(concurrent);
@@ -1631,9 +1641,18 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
         )["id"],
         other.profile.id
     );
-    let help = cli().args(["claim", "--help"]).output().unwrap();
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("--json"));
+    let help = |args: &[&str]| {
+        let output = cli().args(args).arg("--help").output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let claim_help = help(&["claim"]);
+    assert!(claim_help.contains("--json") && claim_help.contains("workDir"));
+    let index = help(&[]);
+    assert!(index.contains("comments") && index.contains("claim"));
+    assert!(!index.contains("nextCursor") && !index.contains("workDir"));
+    let comments_help = help(&["comments"]);
+    assert!(comments_help.contains("nextCursor") && comments_help.contains("8000"));
 
     let mut host = StdioMcp::spawn(bound_cli(&store, &first, &server.url));
     assert_eq!(
@@ -1670,6 +1689,12 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
         .find(|tool| tool["name"] == "taskrail_comments")
         .unwrap();
     let props = &comments["inputSchema"]["properties"];
+    let description = comments["description"].as_str().unwrap();
+    assert!(description.contains("syncRequired") && description.contains("nextCursor"));
+    assert!(!description.contains("8000"));
+    for mode in props["mode"]["enum"].as_array().unwrap() {
+        assert!(description.contains(mode.as_str().unwrap()));
+    }
     assert_eq!(props["mode"]["default"], "auto");
     assert_eq!(
         props["mode"]["enum"],
