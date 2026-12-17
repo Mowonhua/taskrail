@@ -300,6 +300,8 @@ async fn local_registration_exchanges_a_private_ticket_over_the_user_pipe() {
     let binding = output["bindingId"].as_str().unwrap();
     let configure = format!("taskrail-agent notify configure --binding {binding}");
     assert!(guide.contains("主动通知"));
+    assert!(guide.contains("taskrail-agent notify adapters"));
+    assert!(guide.contains(r#""--bot","<Bot 名称>""#));
     assert!(!guide.contains("Webhook") && !guide.contains("{{message}}"));
     assert!(guide.contains(&format!("{configure} --state authorization")));
     assert!(guide.contains(&format!("{configure} --state unsupported")));

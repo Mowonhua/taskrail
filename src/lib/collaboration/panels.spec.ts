@@ -534,6 +534,8 @@ describe('Agent 管理', () => {
     expect(instructions).toContain(remote.url + '/mcp');
     expect(instructions).toContain('Bearer <AGENT_TOKEN>');
     expect(instructions).toContain('taskrail-agent notify configure --http');
+    expect(instructions).toContain('taskrail-agent notify adapters');
+    expect(instructions).toContain('"--bot","<Bot 名称>"');
     expect(instructions).toContain('conversationKey');
     expect(instructions).toContain('"type":"command"');
     expect(instructions).not.toMatch(/Webhook|\{\{message\}\}/i);
@@ -624,6 +626,8 @@ describe('Agent 管理', () => {
     expect(guide).toContain('"code": "one-time-code"');
     expect(guide).toContain('"certificate": "' + remote.certificate + '"');
     expect(guide).toContain('agentId a');
+    expect(guide).toContain('taskrail-agent notify adapters');
+    expect(guide).toContain('"--bot","<Bot 名称>"');
     const notifyCommand = 'taskrail-agent notify configure --binding ' + bindingId;
     expect(guide).not.toMatch(/Webhook|\{\{message\}\}/i);
     expect(guide).toContain('"type":"command"');

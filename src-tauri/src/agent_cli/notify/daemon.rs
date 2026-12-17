@@ -239,6 +239,7 @@ async fn listen(
     version: SystemTime,
     state: &mut State,
 ) -> Result<(), ToolError> {
+    super::adapters::refresh(root, &config.target)?;
     let source = Source::open(&config.id, config.direct.as_ref()).await?;
     let profile = source.call("profile", json!({})).await?;
     if profile["id"] != config.agent {

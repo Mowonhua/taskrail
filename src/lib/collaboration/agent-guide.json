@@ -42,11 +42,17 @@
       "text": "请在 Bot 所在机器上使用 taskrail-agent，将服务根地址和当前 Bot 的私有凭证分别注入 TASKRAIL_AGENT_URL、TASKRAIL_AGENT_TOKEN。使用自签名证书时同时提供 TASKRAIL_AGENT_CERTIFICATE。"
     },
     {
-      "text": "身份校验通过后，请由当前 Bot 为自己配置 Taskrail 主动通知适配器。先探测宿主真实能力，有适配当前宿主的现成适配器就直接复用；若现有适配器缺失或不适配当前宿主，请自行编写适配器脚本并保存到本机稳定位置，再完成配置和验证。适配器可自行调用宿主 API 或本机命令完成投递，切勿向用户回显宿主令牌或私有地址。"
+      "text": "身份校验通过后，运行 taskrail-agent notify adapters 查询官方主动通知适配器，核对当前宿主和 requires 中的依赖。若没有匹配项，再查找本机已有的兼容脚本。仍不适用时，先探测宿主能力，再自行编写适配器并保存到本机稳定位置。同一宿主共用脚本，通过固定参数指定目标 Bot，勿写死 Bot 标识。每个 Bot 独立配置和验证。切勿回显宿主令牌或私有地址。"
     },
     {
-      "text": "将以下 JSON 通过标准输入传给 {command}。command 填可执行文件绝对路径或 PATH 名称，args 为可选固定字符串数组，脚本路径用绝对路径，不经 shell 拼接。每次投递直接启动该进程，向 UTF-8 标准输入写入单个 JSON 到 EOF，公共字段为 version（固定 1）、bindingId、agentId、kind、idempotencyKey、message。kind 为 test 时另带 notifyCode，转给本 Bot 通过 taskrail_profile 异步确认；其余按事件逐条投递（cancelling 停止事件优先），kind 为 pending、mention、reply、cancelling 或 delivery，另带数字 eventId、topicId、taskId、可空 assignmentId 与 conversationKey（同绑定同主题同任务稳定，活跃受托子树归委托根）。",
-      "example": "{\"type\":\"command\",\"command\":\"node\",\"args\":[\"D:/.../adapter.js\"]}"
+      "text": "使用官方适配器时，只取匹配项的 config 对象并替换占位符。以 Orca 为例，保留返回的脚本绝对路径，将 args 中 --bot 后的值换成当前 Orca Bot 的真实名称，勿假定它与 Taskrail Agent 同名。如果后台 PATH 中没有 orca，在 args 末尾追加 --orca 和 Orca CLI 可执行文件绝对路径。验证通知发送至该 Bot 的 Home Chat。"
+    },
+    {
+      "text": "将配置 JSON 通过标准输入传给 {command}。command 填可执行文件绝对路径或 PATH 名称，args 为可选固定字符串数组，脚本路径用绝对路径，不经 shell 拼接。以下为 Orca 配置示例。",
+      "example": "{\"type\":\"command\",\"command\":\"node\",\"args\":[\"<绝对脚本路径>\",\"--bot\",\"<Bot 名称>\"]}"
+    },
+    {
+      "text": "适配器可调用宿主 API 或本机命令完成投递。每次投递直接启动该进程，向 UTF-8 标准输入写入单个 JSON 到 EOF，公共字段为 version（固定 1）、bindingId、agentId、kind、idempotencyKey、message。kind 为 test 时另带 notifyCode，转给本 Bot 通过 taskrail_profile 异步确认；其余按事件逐条投递（cancelling 停止事件优先），kind 为 pending、mention、reply、cancelling 或 delivery，另带数字 eventId、topicId、taskId、可空 assignmentId 与 conversationKey（同绑定同主题同任务稳定，活跃受托子树归委托根）。"
     },
     {
       "text": "适配器须按 bindingId 与 conversationKey 持久化会话映射并按 idempotencyKey 去重：任务首次投递时创建会话并持久化绑定，后续委托、@、回复和停止均复用该会话，不要每次新建；忙时优先追加，否则排队；仅原会话失效时恢复或重建；单窗宿主可复用固定会话。投递内容使用 message（已含 eventId 提醒，无业务正文）。宿主接收成功即退出 0，不要等待模型完成；非零退出或超过 30 秒超时将以相同 idempotencyKey 重试。每条未处理事件 30 分钟后最多再提醒一次。"

@@ -1034,6 +1034,99 @@ impl Drop for StdioMcp {
     }
 }
 
+#[test]
+fn official_orca_adapter_is_shared_and_routes_by_bot_and_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let discover = || {
+        result(
+            cli()
+                .env("TASKRAIL_AGENT_CONFIG_DIR", dir.path().join("通知 配置"))
+                .args(["notify", "adapters"])
+                .output()
+                .unwrap(),
+        )
+    };
+    let listing = discover();
+    let adapter = &listing["adapters"][0];
+    assert_eq!(adapter["id"], "orca");
+    let path = Path::new(adapter["path"].as_str().unwrap());
+    assert!(path.is_absolute() && path.starts_with(dir.path()));
+    assert_eq!(
+        adapter["config"],
+        json!({"type":"command","command":"node","args":[path,"--bot","<Bot 名称>"]})
+    );
+    let original = std::fs::read(path).unwrap();
+    std::fs::write(path, "stale").unwrap();
+    assert_eq!(discover(), listing);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+
+    let mock = dir.path().join("Orca 模拟.json");
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&mock).unwrap()).unwrap();
+    let write = |state: Value| std::fs::write(&mock, state.to_string()).unwrap();
+    write(json!({"chats":[],"sent":[]}));
+    let send = |bot: &str, binding: &str, kind: &str, key: &str| {
+        let mut command = Command::new("node");
+        command
+            .args(["--require", "./tests/fixtures/orca-cli.cjs"])
+            .arg(path)
+            .args(["--bot", bot, "--orca"])
+            .arg(&mock)
+            .env("MOCK_ORCA", &mock)
+            .env("ORCA_TERMINAL_HANDLE", "parent");
+        let mut event = json!({"version":1,"agentId":"agent","bindingId":binding,
+            "kind":kind,"message":key,"idempotencyKey":key});
+        if kind == "test" {
+            event["notifyCode"] = json!(key);
+        } else {
+            event["conversationKey"] = json!("topic:task");
+        }
+        cli_input(command, &event.to_string()).status.success()
+    };
+    assert!(send("小 林", "a", "test", "code"));
+    assert!(send("小 林", "a", "pending", "1"));
+    assert!(send("小 林", "a", "pending", "1"));
+    assert!(send("小满", "a", "pending", "1"));
+    assert!(send("小 林", "b", "pending", "1"));
+    assert!(send("小 林", "a", "mention", "2"));
+    let mut state = read();
+    assert_eq!(
+        state["sent"],
+        json!([
+            ["orca_session_id:home-小 林", "code", true],
+            ["小 林", "1"],
+            ["小满", "1"],
+            ["小 林", "1"],
+            ["orca_session_id:1", "2", true]
+        ])
+    );
+    state["fail"] = json!(true);
+    write(state.clone());
+    assert!(!send("小 林", "a", "reply", "3"));
+    assert_eq!(read(), state);
+    state["fail"] = json!(false);
+    state["busy"] = json!(true);
+    write(state);
+    assert!(send("小 林", "a", "reply", "3"));
+    let mut state = read();
+    assert_eq!(state["sent"][5], json!(["orca_session_id:1", "3", false]));
+    state["chats"][0]["closed"] = json!(true);
+    state["noHome"] = json!(true);
+    write(state);
+    assert!(!send("小 林", "a", "test", "another code"));
+    assert!(send("小 林", "a", "cancelling", "4"));
+    assert_eq!(read()["chats"].as_array().unwrap().len(), 4);
+    let mut state = read();
+    state["hidden"] = json!(true);
+    write(state);
+    assert!(!send("小满", "c", "pending", "5"));
+    assert!(!send("小满", "c", "pending", "5"));
+    let mut state = read();
+    state["hidden"] = json!(false);
+    write(state);
+    assert!(send("小满", "c", "pending", "5"));
+    assert_eq!(read()["chats"].as_array().unwrap().len(), 5);
+}
+
 fn command_adapter(dir: &Path) -> (Value, PathBuf) {
     let script = dir.join("测试 adapter.cjs");
     let log = dir.join("events.jsonl");

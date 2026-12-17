@@ -16,7 +16,7 @@ pub(super) struct Adapter {
     r#type: Transport,
     command: String,
     #[serde(default)]
-    args: Vec<String>,
+    pub(super) args: Vec<String>,
 }
 
 impl Adapter {

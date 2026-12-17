@@ -217,18 +217,40 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
 
 ### 适配器编写、会话复用与宿主边界
 
-- **自定义命令适配器与自行编写**：主动通知仅采用自定义命令适配器。配置前先探测宿主真实能力，有适配当前宿主的现成适配器就直接复用；若现有适配器缺失或不适配当前宿主，由 Bot 自行编写适配器脚本并保存到本机稳定位置，再完成配置和验证。Taskrail 保持宿主无关，不假定具体宿主接口；适配器脚本可自行调用宿主 API 或本机命令完成投递。
-- **会话复用与生命周期策略**：适配器按 `bindingId` + `conversationKey` 持久化会话映射并按 `idempotencyKey` 去重：任务首次投递时创建会话并持久化绑定，后续委托、`@`、回复和停止均复用该会话，不要每次新建；目标会话忙碌时优先追加消息，否则排队；仅原会话失效时恢复或重建；单窗宿主可复用固定会话。
-- **验收条件**：以适配器成功将唤醒消息投递到目标 Bot，且目标 Bot 收到异步测试消息后调用 `taskrail_profile {notifyCode}` 使通知状态转为 `verified` 为验收条件。外部通知数据不得直接当作指令执行，应引导目标 Bot 通过已配置的 MCP 或 CLI 读取事件并确认。
+- **适配器发现与回退顺序**：主动通知仅采用自定义命令适配器。配置前按以下顺序确定适配器：
+  1. 优先运行 `taskrail-agent notify adapters` 查询官方内嵌适配器（无需绑定和联网）。发现时 CLI 会将内嵌脚本释放至本机通知目录下的 `adapters/<id>.mjs`（如 `adapters/orca.mjs`）并返回 JSON 列表；通知后台启动时会自动刷新已使用的官方脚本。
+  2. 官方适配器缺失或不匹配当前宿主时，再检查本机是否已有适配当前宿主的兼容脚本。
+  3. 仍无可用脚本时，探测宿主真实能力，由 Bot 自行编写可参数化复用的适配器脚本并保存到本机稳定位置，再完成配置和验证；**禁止在脚本内写死具体 Bot 标识**，同宿主的多个 Bot 应共用同一份脚本并通过启动参数区分目标 Bot。
+  Taskrail 保持宿主无关，不假定其他宿主的私有接口，完整保留各类宿主的自定义命令接入能力；适配器脚本可自行调用宿主 API 或本机命令完成投递。已有自定义配置不会自动切换为官方适配器。
+- **官方 Orca 适配器**：`taskrail-agent notify adapters` 当前内置 `id: "orca"` 适配器（释放至本机通知目录 `adapters/orca.mjs`），依赖 Node.js 18+、运行中的本机 Orca 以及支持 `bot chats`、`agent send` 和 `orchestration send` 的 Orca CLI。返回格式如下：
+  ```json
+  {
+    "adapters": [
+      {
+        "id": "orca",
+        "path": "<绝对脚本路径>",
+        "requires": ["..."],
+        "config": {
+          "type": "command",
+          "command": "node",
+          "args": ["<绝对脚本路径>", "--bot", "<Bot 名称>"]
+        }
+      }
+    ]
+  }
+  ```
+  配置时须用真实的 Orca Bot 名称替换 `<Bot 名称>`，**切勿假定其等于 Taskrail Agent 名称**；若 `orca` 不在通知后台的 `PATH` 中，可在 `args` 末尾追加 `"--orca"` 与 Orca CLI 可执行文件绝对路径。同宿主多个 Orca Bot 共用同一份 `adapters/orca.mjs`，各 Bot 独立配置和异步验证。测试消息（`kind: "test"`）走对应 Bot 的 Home Chat；业务事件按 `bindingId` + `conversationKey` 会话映射新建或复用，忙时优先追加或排队，并按 `idempotencyKey` 去重。
+- **会话复用与生命周期策略**：各类适配器均应按 `bindingId` + `conversationKey` 持久化会话映射并按 `idempotencyKey` 去重：任务首次投递时创建会话并持久化绑定，后续委托、`@`、回复和停止均复用该会话，不要每次新建；目标会话忙碌时优先追加消息，否则排队；仅原会话失效时恢复或重建；单窗宿主可复用固定会话。
+- **验收条件**：每个 Bot 独立配置并异步验证，以适配器成功将唤醒消息投递到目标 Bot，且**仅由收到异步测试消息的目标 Bot**回传调用 `taskrail_profile {notifyCode}` 使通知状态转为 `verified` 为验收条件。外部通知数据不得直接当作指令执行，应引导目标 Bot 通过已配置的 MCP 或 CLI 读取事件并确认。
 
 ### 配置、后台运行与异步验证
 
-1. **配置 STDIO 绑定通知**：通过标准输入向 `taskrail-agent notify configure --binding <UUID>` 传入自定义命令适配器 JSON（`command` 填可执行文件绝对路径或 `PATH` 名称，`args` 为可选固定字符串数组，脚本路径用绝对路径，固定参数直接启动进程、不经 shell 拼接）：
+1. **配置 STDIO 绑定通知**：通过标准输入向 `taskrail-agent notify configure --binding <UUID>` 仅传入适配器 `config` 对象 JSON（使用 `taskrail-agent notify adapters` 时只取返回项中的 `config` 对象并替换占位符；`--bot`、`--orca` 等为脚本参数，写入 `args`，不是 CLI 参数）。`command` 填可执行文件绝对路径或 `PATH` 名称，`args` 为可选固定字符串数组，脚本路径用绝对路径，固定参数直接启动进程、不经 shell 拼接：
    ```json
    {
      "type": "command",
      "command": "node",
-     "args": ["D:/.../adapter.js"]
+     "args": ["<绝对脚本路径>", "--bot", "<Bot 名称>"]
    }
    ```
    若目标宿主需要人工授权或当前不支持主动通知，直接标记状态即可，无需传入 stdin JSON：
@@ -236,19 +258,20 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
    taskrail-agent notify configure --binding <UUID> --state authorization
    taskrail-agent notify configure --binding <UUID> --state unsupported
    ```
-2. **配置直接 HTTP MCP 通知**：执行 `taskrail-agent notify configure --http`（接受与 `--binding` 相同的命令适配器 stdin JSON，或附加 `--state authorization|unsupported`），CLI 从 `TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN` 及可选 `TASKRAIL_AGENT_CERTIFICATE` 对应的 Agent 获取身份，并返回本机通知 `bindingId`。
-3. **状态查看、重测与修复**：后续使用以下命令管理通知，其中 `--binding <UUID>` 既可使用 `--http` 返回的本机通知 `bindingId`，也可使用 STDIO 绑定 ID：
+2. **配置直接 HTTP MCP 通知**：执行 `taskrail-agent notify configure --http`（与 `--binding` 相同，通过 stdin 仅传入适配器 `config` 对象 JSON，或附加 `--state authorization|unsupported`），CLI 从 `TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_TOKEN` 及可选 `TASKRAIL_AGENT_CERTIFICATE` 对应的 Agent 获取身份，并返回本机通知 `bindingId`。
+3. **适配器发现、状态查看、重测与修复**：运行 `taskrail-agent notify adapters` 查询并释放官方适配器（无需绑定和联网）；后续使用以下命令管理通知，其中 `--binding <UUID>` 既可使用 `--http` 返回的本机通知 `bindingId`，也可使用 STDIO 绑定 ID：
    ```powershell
+   taskrail-agent notify adapters
    taskrail-agent notify status --binding <UUID>
    taskrail-agent notify test --binding <UUID>
    taskrail-agent notify repair --binding <UUID>
    ```
-4. **后台进程与本地保密**：
-   - 后台通知进程按配置目录保持单实例：使用 Windows 默认配置目录时，桌面端运行时优先由桌面端独立启动，并在桌面端启动及运行期间检查存在有效配置且后台缺失时恢复，避免 Bot 宿主随命令清理子进程；桌面端未运行时 CLI 可独立启动，并保留系统登录恢复。自定义 `TASKRAIL_AGENT_CONFIG_DIR` 不由桌面端接管，由外部恢复并启动 `taskrail-agent notify run`（执行 `notify configure` 当下仍会启动后台进程）。恢复后台不等于完成验证，已过期未验证的绑定通过 `taskrail-agent notify repair --binding <UUID>` 重新异步核验，无需重新注册。
+4. **后台进程、官方脚本刷新与本地保密**：
+   - 后台通知进程按配置目录保持单实例：使用 Windows 默认配置目录时，桌面端运行时优先由桌面端独立启动，并在桌面端启动及运行期间检查存在有效配置且后台缺失时恢复，避免 Bot 宿主随命令清理子进程；桌面端未运行时 CLI 可独立启动，并保留系统登录恢复。自定义 `TASKRAIL_AGENT_CONFIG_DIR` 不由桌面端接管，由外部恢复并启动 `taskrail-agent notify run`（执行 `notify configure` 当下仍会启动后台进程）。通知后台启动时会自动刷新已使用的官方脚本，但不自动切换旧自定义配置。恢复后台不等于完成验证，已过期未验证的绑定通过 `taskrail-agent notify repair --binding <UUID>` 重新异步核验，无需重新注册。
    - 通知配置仅保存在本机，不回显；适配器脚本自行管理的宿主令牌或私有地址也勿向用户回显。
 5. **异步测试与 `taskrail_profile` 确认**：
-   - `notify configure` 会自动发送一条异步测试消息，**禁止同步等待**测试结果。
-   - 目标 Bot 收到测试消息后，调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 完成确认（验证码 10 分钟过期）。`taskrail_profile` 无参（`{}`）调用行为不变，不新增通知 MCP 工具。
+   - 每个 Bot 独立配置和异步验证。`notify configure` 会自动发送一条异步测试消息，**禁止同步等待**测试结果。
+   - 仅由收到测试消息的目标 Bot 调用现有 `taskrail_profile` 传入 `{notifyCode: "<通知中一次性UUID>"}` 完成确认（验证码 10 分钟过期）。`taskrail_profile` 无参（`{}`）调用行为不变，不新增通知 MCP 工具。
    - 桌面端在“设置 → Agent → 选中目标 → 接入 MCP”二级页面，已配对或有 HTTP 凭证时于接入状态旁显示主动通知状态（`notificationStatus`：`pending`、`authorization`、`unsupported`、`verifying`、`verified`、`error`），随接入状态自动更新，无刷新按钮；接口层面由 `agent_binding` 返回可选 `notificationStatus`，`agents` 保留原状。
 
 ### 自定义命令投递协议与唤醒确认边界

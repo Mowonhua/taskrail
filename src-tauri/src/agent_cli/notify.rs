@@ -1,3 +1,4 @@
+mod adapters;
 mod daemon;
 mod startup;
 mod store;
@@ -27,6 +28,7 @@ pub(super) fn command() -> Command {
         .value_name("UUID")
         .required(true);
     Command::new("notify").about("为当前 Bot 配置和验证主动通知").subcommand_required(true)
+        .subcommand(Command::new("adapters").about("安装或更新随 CLI 提供的官方脚本，列出路径、依赖与通知配置模板"))
         .subcommand(Command::new("configure")
             .about("从标准输入读取命令配置 JSON，启动后台通知并异步验证")
             .after_help(r#"本地命令 {"type":"command","command":"node","args":["D:/bots/notify.js"]}，从 stdin 接收一条 JSON，30 秒内退出 0 表示已接收。"#)
@@ -119,6 +121,9 @@ async fn direct_binding() -> Result<(String, Binding), ToolError> {
 pub(super) async fn run(args: &ArgMatches) -> ToolResult {
     let (action, params) = args.subcommand().expect("通知子命令");
     let root = store::root()?;
+    if action == "adapters" {
+        return adapters::list(&root);
+    }
     if action == "start" || action == "resume" {
         if action == "resume" {
             // 被替换的常驻进程在下次检查后释放单例锁。其他安装的服务仍在运行时复用它。
