@@ -152,7 +152,7 @@ export class EditorController {
       this.mode.of(this.modeExtensions(mode)),
       this.headingAdd.of(headingAddFacet.of(this.headingAddEnabled)),
       resourcesFacet.of(this.options),
-      actionsFacet.of({ toggleTask: (from, group) => this.toggleTask(from, group), toggleFold: from => this.toggleFold(from), toggleCompletedGroup: from => this.toggleCompletedGroup(from), moveItem: (from, direction) => this.moveItem(from, direction), moveTo: (from, boundary) => this.moveTo(from, boundary), moveDrag: (kind, from, boundary) => this.moveDrag(kind, from, boundary), focusAt: from => this.focusAt(from), placeCaret: from => this.placeCaret(from), insertTaskAt: position => this.insertTaskAt(position), openCanvas: from => { this.canvasEditor.open(from); } }),
+      actionsFacet.of({ toggleTask: (from, group) => this.toggleTask(from, group), toggleFold: from => this.toggleFold(from), toggleCompletedGroup: from => this.toggleCompletedGroup(from), moveItem: (from, direction) => this.moveItem(from, direction), moveTo: (from, boundary) => this.moveTo(from, boundary), moveDrag: (kind, from, boundary) => this.moveDrag(kind, from, boundary), placeCaret: (from, scroll) => this.placeCaret(from, scroll), insertTaskAt: position => this.insertTaskAt(position), openCanvas: from => { this.canvasEditor.open(from); } }),
       documentField, taskAnchorsExtension(taskAnchors), canvasEditing, foldsField, expandedCompletedGroupsField, foldHistory, softBreaksField, softBreakHistory, draftFencedBlocksField, draftFencedBlockHistory, sourceScopeExtension, sourceReturnField, sourcePositionHistory, previewWindowField, revealViewport, contentVisibility, previewField, previewComposition, previewWindowPlugin, headingAddHover, markerGestures, foldMotion, syncArrivalExtension,
       taskRowsField, openCommentsField, taskMoveHistory, taskDelegationKeymap,
       keymap.of([...taskKeymap, ...closeBracketsKeymap, ...markdownKeymap, ...historyKeymap, ...defaultKeymap]),
@@ -351,9 +351,10 @@ export class EditorController {
     this.view.dispatch({ selection: { anchor }, effects: [setFolds.of(folds), setExpandedCompletedGroups.of([...expandedGroups]), ...viewportEffect, EditorView.scrollIntoView(anchor, { y: 'center' })], annotations: Transaction.addToHistory.of(false) });
     this.view.focus();
   }
-  placeCaret(pos: number): void {
+  placeCaret(pos: number, scroll?: 'nearest'): void {
     const anchor = Math.max(0, Math.min(pos, this.state.doc.length));
-    this.view.dispatch({ selection: { anchor }, annotations: Transaction.addToHistory.of(false) });
+    const effects = scroll ? EditorView.scrollIntoView(anchor, { y: scroll, yMargin: 0, xMargin: 0 }) : undefined;
+    this.view.dispatch({ selection: { anchor }, effects, annotations: Transaction.addToHistory.of(false) });
     this.view.focus();
   }
   insertTask(): void {

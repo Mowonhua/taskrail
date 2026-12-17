@@ -29,8 +29,7 @@ export interface EditorActions {
   moveItem: (from: number, direction: 'up' | 'down') => void;
   moveTo: (from: number, boundary: number | null) => void;
   moveDrag: (kind: DragKind, from: number, boundary: number | null) => void;
-  focusAt: (from: number) => void;
-  placeCaret: (from: number) => void;
+  placeCaret: (from: number, scroll?: 'nearest') => void;
   insertTaskAt: (position: number) => void;
   openCanvas: (from: number) => void;
 }

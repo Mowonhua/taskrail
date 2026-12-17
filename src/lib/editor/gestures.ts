@@ -13,9 +13,15 @@ import { itemMenuEntries } from './task-menu';
 interface DropBoundary { before: number | null; y: number }
 
 const DROP_RADIUS = 30;
+const PARAGRAPH_DRAG_DISTANCE = 4;
 
 const TOUCH_SLIDE_DISTANCE = 10;
 const TOUCH_SLIDE_WINDOW = 250;
+
+function onEmptyParagraph(view: EditorView, target: EventTarget | null, anchor: number): boolean {
+  const line = target instanceof Element ? target.closest<HTMLElement>('[data-empty-paragraph-from]') : null;
+  return !!line && view.contentDOM.contains(line) && Number(line.dataset.emptyParagraphFrom) === view.state.doc.lineAt(anchor).from;
+}
 
 function dropBoundary(boundaries: readonly DropBoundary[], y: number, tail?: DropBoundary): DropBoundary | undefined {
   if (tail && y > tail.y) return tail;
@@ -35,7 +41,7 @@ interface DragSession {
 
 class MarkerGestures {
   private session: DragSession | null = null;
-  private paragraphAnchor: { position: number; x: number; y: number } | null = null;
+  private paragraphAnchor: { position: number; x: number; y: number; pressed: boolean } | null = null;
   private frame = 0;
   private lastClick: { time: number; x: number; y: number; marker: HTMLElement } | null = null;
   private closeMenu: (() => void) | null = null;
@@ -45,6 +51,7 @@ class MarkerGestures {
   private touchFocusFrame = 0;
   constructor(private readonly view: EditorView) {
     view.dom.addEventListener('pointerdown', this.down, true);
+    view.dom.addEventListener('mousemove', this.guardParagraphDrag);
     view.dom.addEventListener('click', this.rowClick, true);
     view.scrollDOM.addEventListener('mousedown', this.forwardBottomMouseDown);
     view.dom.addEventListener('contextmenu', this.context, true);
@@ -71,14 +78,26 @@ class MarkerGestures {
   private paragraphAnchorAt(event: MouseEvent): number | null {
     const pending = this.paragraphAnchor;
     // 缩放时 pointerdown 可带小数，紧随的 mousedown 可能只保留整数坐标。
-    if (!pending || Math.abs(pending.x - event.clientX) >= 1 || Math.abs(pending.y - event.clientY) >= 1) return null;
+    if (!pending || pending.pressed || Math.abs(pending.x - event.clientX) >= 1 || Math.abs(pending.y - event.clientY) >= 1) return null;
     return pending.position;
   }
-  /** 只供紧随本次 pointerdown 的 mousedown 消费；拖选建立后由选区样式持有并映射锚点。 */
   takeParagraphAnchor(event: MouseEvent): number | null {
     const position = this.paragraphAnchorAt(event);
-    this.paragraphAnchor = null;
+    this.paragraphAnchor = position !== null && event.detail === 1
+      ? { position, x: event.clientX, y: event.clientY, pressed: true } : null;
     return position;
+  }
+  // CodeMirror 在 document 收到 mousemove 后即使选区未变也会启动边缘滚动。
+  private guardParagraphDrag = (event: MouseEvent): void => {
+    if (this.waitForParagraphDrag(event)) event.stopPropagation();
+  };
+  waitForParagraphDrag(event: MouseEvent): boolean {
+    const start = this.paragraphAnchor;
+    if (!start?.pressed) return false;
+    const distance = Math.hypot(event.clientX - start.x, event.clientY - start.y);
+    if (event.buttons === 1 && (distance < PARAGRAPH_DRAG_DISTANCE || onEmptyParagraph(this.view, event.target, start.position))) return true;
+    this.paragraphAnchor = null;
+    return false;
   }
   contextPosition(event: MouseEvent, geometricPosition: number | null): number | null {
     const { state } = this.view;
@@ -96,9 +115,8 @@ class MarkerGestures {
     if (this.focusBelowContent(event, line, false)) return this.view.state.selection.main.head;
     return position;
   }
-  private prepareParagraphSelection(event: MouseEvent, position: number): void {
-    this.view.state.facet(actionsFacet).focusAt(position);
-    this.paragraphAnchor = { position: this.view.state.selection.main.head, x: event.clientX, y: event.clientY };
+  private rememberParagraphAnchor(event: MouseEvent): void {
+    this.paragraphAnchor = { position: this.view.state.selection.main.head, x: event.clientX, y: event.clientY, pressed: false };
   }
   /** CodeMirror 只监听 contentDOM；滚动容器留白必须转交同一鼠标起点，才能接续原生拖选。 */
   private forwardBottomMouseDown = (event: MouseEvent): void => {
@@ -112,6 +130,7 @@ class MarkerGestures {
     this.closeMenu?.();
     cancelAnimationFrame(this.touchFocusFrame);
     this.view.dom.removeEventListener('pointerdown', this.down, true);
+    this.view.dom.removeEventListener('mousemove', this.guardParagraphDrag);
     this.view.dom.removeEventListener('click', this.rowClick, true);
     this.view.scrollDOM.removeEventListener('mousedown', this.forwardBottomMouseDown);
     this.view.dom.removeEventListener('contextmenu', this.context, true);
@@ -229,10 +248,11 @@ class MarkerGestures {
         if (previous && paragraph.from === previous.to + 1) {
           const raw = this.view.state.doc.sliceString(paragraph.from, paragraph.to);
           this.view.dispatch({ ...replaceParagraphs(this.view.state, index, index, [raw], paragraph.contentFrom - paragraph.from, 'input'), scrollIntoView: false });
-          this.prepareParagraphSelection(event, this.view.state.selection.main.head);
-          return;
+          this.view.focus();
+        } else {
+          this.view.state.facet(actionsFacet).placeCaret(paragraph.contentFrom);
         }
-        this.prepareParagraphSelection(event, paragraph.contentFrom);
+        this.rememberParagraphAnchor(event);
         return;
       }
     }
@@ -243,7 +263,7 @@ class MarkerGestures {
     if (!item || item.contentFrom !== item.firstLineTo) return;
     event.preventDefault();
     this.cancel();
-    this.view.state.facet(actionsFacet).focusAt(item.contentFrom);
+    this.view.state.facet(actionsFacet).placeCaret(item.contentFrom);
   }
 
   private focusBelowContent(event: MouseEvent, line: Element | null, prepareDrag = true): boolean {
@@ -293,14 +313,14 @@ class MarkerGestures {
     });
     if (touchesHidden || hiddenContentRanges(planned.state).some(range => planned.newSelection.main.head >= range.from && planned.newSelection.main.head < range.to)) return false;
     this.cancel();
+    // 同一事务中的滚动目标会被 CodeMirror 裁到旧文档末尾，先补段落再定位。
     if (planned.docChanged) this.view.dispatch(spec);
     const position = planned.docChanged ? this.view.state.selection.main.head : planned.newSelection.main.head;
+    this.view.state.facet(actionsFacet).placeCaret(position, 'nearest');
     if (line) {
       // 原生 mousedown 会用鼠标坐标重算光标并覆盖上面的落点，只拦截紧随本次按下的一次。
       this.view.contentDOM.addEventListener('mousedown', this.suppressNextMouseDown, { capture: true, once: true });
-      this.view.state.facet(actionsFacet).focusAt(position);
-    } else if (prepareDrag) this.prepareParagraphSelection(event, position);
-    else this.view.state.facet(actionsFacet).focusAt(position);
+    } else if (prepareDrag) this.rememberParagraphAnchor(event);
     return true;
   }
   private suppressNextMouseDown = (event: MouseEvent): void => { event.preventDefault(); };
@@ -488,7 +508,8 @@ function textLineEnd(view: EditorView, target: EventTarget | null, event: MouseE
  * 否则浏览器不会继续发送建立拖选所需的 mousedown。移动、滚动和释放仍由 CodeMirror 管理。
  */
 const paragraphMouseSelection = EditorView.mouseSelectionStyle.of((view, event) => {
-  const prepared = view.plugin(markerGestures)?.takeParagraphAnchor(event) ?? null;
+  const gestures = view.plugin(markerGestures);
+  const prepared = gestures?.takeParagraphAnchor(event) ?? null;
   if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return null;
   const locked = event.target instanceof Element && !!event.target.closest('[data-task-locked]');
   if (!locked && (event.detail !== 1 || view.state.readOnly || view.state.facet(modeFacet) !== 'todo')) return null;
@@ -499,8 +520,11 @@ const paragraphMouseSelection = EditorView.mouseSelectionStyle.of((view, event) 
   return {
     get(current, extend, multiple) {
       if (locked && current === event) return startSelection;
-      const corrected = current === event ? anchor
-        : textLineEnd(view, view.root.elementFromPoint?.(current.clientX, current.clientY) ?? null, current);
+      // 首次移动可能直接越出编辑器，绕过编辑器上的 mousemove。
+      if (prepared !== null && current !== event && gestures?.waitForParagraphDrag(current)) return startSelection;
+      const target = current === event ? null : view.root.elementFromPoint?.(current.clientX, current.clientY);
+      if (prepared !== null && onEmptyParagraph(view, target ?? null, anchor)) return startSelection;
+      const corrected = current === event ? anchor : textLineEnd(view, target ?? null, current);
       const hit = corrected === null ? view.posAndSideAtCoords({ x: current.clientX, y: current.clientY }, false)
         : { pos: corrected, assoc: -1 };
       const range = EditorSelection.range(anchor, hit.pos, hit.assoc);

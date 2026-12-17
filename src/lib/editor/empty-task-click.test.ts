@@ -22,7 +22,7 @@ it('手机轻触底部留白创建可见编辑出口，不把输入送入隐藏�
   expect(instance.text.endsWith('# 归档\n\n- [x] 完成\n')).toBe(true);
 });
 
-it.each(['- [ ] 父任务', '- [ ] 父任务\n  - [x] 完成'])('鼠标坐标取整后仍可点回任务间的空行并退格：%j', before => {
+it.each(['- [ ] 父任务', '- [ ] 父任务\n  - [x] 完成'])('鼠标坐标取整并轻微移动后仍可点回任务间的空行并退格：%j', before => {
   const after = '- [ ] 后续';
   const text = before + '\n\n  \n\n' + after;
   editor(text);
@@ -32,9 +32,14 @@ it.each(['- [ ] 父任务', '- [ ] 父任务\n  - [x] 完成'])('鼠标坐标取
   const down = new MouseEvent('pointerdown', options);
   Object.defineProperties(down, { clientX: { value: 100.8 }, clientY: { value: 40.6 } });
   vi.spyOn(instance.view, 'posAndSideAtCoords').mockReturnValue({ pos: text.indexOf(after), assoc: 1 });
+  const dispatch = vi.spyOn(instance.view, 'dispatch');
   line.dispatchEvent(down);
   line.dispatchEvent(new MouseEvent('mousedown', { ...options, clientX: 100, clientY: 40 }));
-  document.dispatchEvent(new MouseEvent('mouseup', { ...options, buttons: 0, clientX: 100, clientY: 40 }));
+  instance.view.contentDOM.dispatchEvent(new MouseEvent('mousemove', { ...options, clientX: 101, clientY: 40 }));
+  line.dispatchEvent(new MouseEvent('mousemove', { ...options, clientX: 145, clientY: 40 }));
+  document.dispatchEvent(new MouseEvent('mouseup', { ...options, buttons: 0, clientX: 145, clientY: 40 }));
+  expect(scrollRequests(dispatch)).toEqual([]);
+  expect(instance.state.selection.main.empty).toBe(true);
   expect(instance.state.selection.main.head).toBe(before.length + 4);
   instance.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
   expect(instance.text).toBe(before + '\n\n' + after);
@@ -262,16 +267,17 @@ it('有正文的任务不接管原生文字定位', () => {
   expect(event.defaultPrevented).toBe(false);
 });
 
-function scrollRequests(dispatch: ReturnType<typeof vi.spyOn>): { nearest: number; centers: number } {
+function scrollRequests(dispatch: ReturnType<typeof vi.spyOn>) {
   const calls = dispatch.mock.calls.map(([spec]) => spec as TransactionSpec);
-  return {
-    nearest: calls.filter(spec => spec.scrollIntoView === true).length,
-    centers: calls.flatMap(spec => spec.effects ? Array.isArray(spec.effects) ? spec.effects : [spec.effects] : [])
-      .filter(effect => (effect.value as { y?: string } | null)?.y === 'center').length,
-  };
+  return calls.flatMap(spec => {
+    const effects = spec.effects ? Array.isArray(spec.effects) ? spec.effects : [spec.effects] : [];
+    const targets = effects.map(effect => effect.value).filter(value => value?.y);
+    if (spec.scrollIntoView) targets.push({ y: 'nearest' });
+    return targets;
+  });
 }
 
-it('点击空任务只发起一次居中导航滚动', () => {
+it('点击空任务原地定位光标', () => {
   const text = '- [ ] \n\n- [ ] 后'; editor(text);
   const item = instance.model.tasks[0];
   const marker = instance.view.dom.querySelector<HTMLElement>(`[data-list-marker="${item.from}"]`)!;
@@ -279,17 +285,17 @@ it('点击空任务只发起一次居中导航滚动', () => {
   instance.focusAt(text.length);
   const dispatch = vi.spyOn(instance.view, 'dispatch');
   marker.closest('.cm-line')!.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 300, clientY: 20, bubbles: true, cancelable: true }));
-  expect(scrollRequests(dispatch)).toEqual({ nearest: 0, centers: 1 });
+  expect(scrollRequests(dispatch)).toEqual([]);
   expect(instance.state.selection.main.head).toBe(item.contentFrom);
   expect(instance.text).toBe(text);
 });
 
-it('点击底部留白补齐段落时只发起一次居中导航滚动', () => {
+it('点击底部留白补齐段落时只将光标滚动到刚好可见', () => {
   editor('- [ ] 任务\n\n# 归档\n\n- [x] 完成\n');
   vi.spyOn(instance.view, 'coordsAtPos').mockReturnValue({ left: 10, right: 10, top: 30, bottom: 50 });
   instance.view.contentDOM.getBoundingClientRect = () => new DOMRect(10, 0, 400, 300);
   const dispatch = vi.spyOn(instance.view, 'dispatch');
   instance.view.contentDOM.dispatchEvent(new MouseEvent('pointerdown', { button: 0, clientX: 100, clientY: 150, bubbles: true, cancelable: true }));
   expect(dispatch.mock.calls.some(([spec]) => !!(spec as TransactionSpec).changes)).toBe(true);
-  expect(scrollRequests(dispatch)).toEqual({ nearest: 0, centers: 1 });
+  expect(scrollRequests(dispatch)).toEqual([expect.objectContaining({ y: 'nearest', yMargin: 0 })]);
 });
