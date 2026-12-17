@@ -1034,18 +1034,90 @@ impl Drop for StdioMcp {
     }
 }
 
+fn discover_adapters(config: &Path) -> Value {
+    result(
+        cli()
+            .env("TASKRAIL_AGENT_CONFIG_DIR", config)
+            .args(["notify", "adapters"])
+            .output()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn custom_adapter_discovery_is_local_and_isolates_invalid_manifests() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("本机 配置");
+    let empty = discover_adapters(&config);
+    let root = Path::new(empty["customDirectory"].as_str().unwrap());
+    assert_eq!(root, config.join("notify/custom-adapters"));
+    assert!(root.is_dir());
+    assert_eq!(empty["issues"], json!([]));
+    let marker = dir.path().join("executed");
+    let script = format!("require('fs').writeFileSync({}, 'ran')", json!(marker));
+    let write = |id: &str, script_path: &Path| {
+        let folder = root.join(id);
+        fs::create_dir_all(folder.join("scripts")).unwrap();
+        fs::write(folder.join("scripts/测试 adapter.cjs"), &script).unwrap();
+        let manifest = json!({"id":id,"requires":["Node.js"],"command":"node",
+            "args":[script_path,"--bot","<Bot 名称>"]});
+        fs::write(folder.join("adapter.json"), manifest.to_string()).unwrap();
+    };
+    let relative = Path::new("scripts/测试 adapter.cjs");
+    write("orca", relative);
+    write("alpha", relative);
+    write("outside", Path::new("../alpha/scripts/测试 adapter.cjs"));
+    write("absolute", &root.join("orca").join(relative));
+    write("missing", Path::new("missing.cjs"));
+    fs::create_dir(root.join("broken")).unwrap();
+    fs::write(root.join("broken/adapter.json"), "{").unwrap();
+    fs::create_dir(root.join("mismatch")).unwrap();
+    fs::copy(
+        root.join("alpha/adapter.json"),
+        root.join("mismatch/adapter.json"),
+    )
+    .unwrap();
+    fs::create_dir(root.join("empty")).unwrap();
+
+    let listing = discover_adapters(&config);
+    let items = listing["adapters"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["source"], "official");
+    assert_eq!(items[0]["id"], "orca");
+    for (item, id) in items[1..].iter().zip(["alpha", "orca"]) {
+        let path = root.join(id).join(relative);
+        assert_eq!(item["source"], "custom");
+        assert_eq!(item["id"], id);
+        assert_eq!(item["requires"], json!(["Node.js"]));
+        assert_eq!(Path::new(item["path"].as_str().unwrap()), path);
+        assert_eq!(
+            item["config"]["args"],
+            json!([item["path"], "--bot", "<Bot 名称>"])
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), script);
+    }
+    let issues = listing["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 6);
+    assert!(issues
+        .iter()
+        .all(|issue| issue["directory"].is_string() && issue["reason"].is_string()));
+    assert_eq!(discover_adapters(&config), listing);
+    assert!(!marker.exists());
+    assert_eq!(
+        discover_adapters(&dir.path().join("other"))["adapters"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[test]
 fn official_orca_adapter_is_shared_and_routes_by_bot_and_binding() {
     let dir = tempfile::tempdir().unwrap();
-    let discover = || {
-        result(
-            cli()
-                .env("TASKRAIL_AGENT_CONFIG_DIR", dir.path().join("通知 配置"))
-                .args(["notify", "adapters"])
-                .output()
-                .unwrap(),
-        )
-    };
+    let discover = || discover_adapters(&dir.path().join("通知 配置"));
     let listing = discover();
     let adapter = &listing["adapters"][0];
     assert_eq!(adapter["id"], "orca");
@@ -1353,7 +1425,16 @@ async fn command_adapter_routes_task_events_and_retries_without_cross_ack() {
             .args(["notify", "configure", "--http"]);
         cmd
     };
-    let (target, log) = command_adapter(dir.path());
+    let listing = discover_adapters(&config);
+    let folder = Path::new(listing["customDirectory"].as_str().unwrap()).join("test");
+    std::fs::create_dir(&folder).unwrap();
+    let (expected, log) = command_adapter(&folder);
+    let manifest = json!({"id":"test","requires":["Node.js"],"command":"node",
+        "args":["测试 adapter.cjs",log,"a & b"]});
+    std::fs::write(folder.join("adapter.json"), manifest.to_string()).unwrap();
+    let target = &discover_adapters(&config)["adapters"][1]["config"];
+    assert_eq!(target, &expected);
+    assert!(!log.exists());
     assert_error(
         cli_input(configure(), r#"{"url":"https://example.org"}"#),
         "AGENT_CONFIG_ERROR",

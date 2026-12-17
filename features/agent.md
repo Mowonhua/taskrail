@@ -177,6 +177,7 @@
 |---|---|
 | 主入口 | src-tauri/src/agent_cli/notify.rs::run |
 | 关键实现 | src-tauri/src/agent_cli/notify/adapters.rs::list |
+| 关键实现 | src-tauri/src/agent_cli/notify/adapters/custom.rs::read |
 | 关键实现 | src-tauri/src/agent_cli/notify/adapters.rs::refresh |
 | 关键实现 | src-tauri/src/agent_cli/notify/adapters/orca.mjs::deliver |
 | 关键实现 | src/lib/collaboration/AgentMcpPanel.svelte::guide |
@@ -204,10 +205,12 @@
 | S-04 | 正常 | 配置后异步发送以 `【Taskrail 验证通知】` 开头的测试消息。仅匹配身份在十分钟内通过 `taskrail_profile` 回传一次性 `notifyCode` 后才标记验证成功。上报中断达两分钟后显示异常，保活恢复不代替验证码确认，撤销或轮换清除验证状态 | src-tauri/src/topics/tests/agent_bindings.rs::notifications_require_a_fresh_single_use_code_for_the_current_agent, src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox |
 | S-05 | 正常 | `GET /api/v1/agent/events` 只允许 Agent 订阅自身事件，保活时复核身份，独立限制流连接数。提交后定向唤醒，启动与重连时通过 `notify_inbox` 补拉可见事件索引，流不可用时短轮询 | src-tauri/src/topics/server/tests.rs::agent_events_recheck_sessions_and_wake_only_the_recipient_after_commit, src-tauri/src/topics/tests/assignments.rs::explicit_mentions_deliver_one_floor_and_replies_only_one_message |
 | S-06 | 边界 | 逐条投递，停止请求优先。业务通知以 `【Taskrail 自动通知】` 开头，后接事件提示和事件编号（如 `eventId 为 23。`）。同一会话前一条失败时暂缓后续投递，失败退避重试时保持该条幂等键不变。投递成功后记录事件，重测保留记录，30 分钟仍未处理时最多再提醒一次。STDIO 和 HTTP MCP 的 `instructions` 说明该前缀表示自动投递的事件提醒，并指引 Bot 按 `eventId` 读取单条事件，查无事件时忽略，处理后按同一编号单独确认。仅顺序处理整个收件箱时使用 `through` 累计确认。通知服务不调用 `ack` | src-tauri/tests/agent_entrypoints.rs::notify_verifies_retries_and_wakes_without_consuming_the_inbox, src-tauri/tests/agent_entrypoints.rs::command_adapter_routes_task_events_and_retries_without_cross_ack, src-tauri/tests/agent_entrypoints.rs::invited_agent_reads_discussion_and_recovers_expired_sync |
-| S-07 | 正常 | 共用接入指引要求 Bot 探测宿主能力，优先查询官方适配器，其次查找本机兼容脚本，均不适用时自行编写。相同宿主复用脚本，通过固定参数指定 Bot，各绑定独立配置并验证 | src-tauri/src/topics/client/vault/registration/tests.rs::local_registration_exchanges_a_private_ticket_over_the_user_pipe, src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建后可直接复制一次性指引并附同机 Windows 备用路径, src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建个体\，轮换并吊销凭证\，为用户单独授予管理权 |
+| S-07 | 正常 | 共用接入指引要求 Bot 探测宿主能力，用 `notify adapters` 依次选择匹配的官方和本机自定义适配器，均不适用时在返回的 customDirectory 下按宿主创建脚本与 adapter.json，重新查询后使用配置模板。相同宿主复用脚本，通过固定参数指定 Bot，各绑定独立配置并验证 | src-tauri/src/topics/client/vault/registration/tests.rs::local_registration_exchanges_a_private_ticket_over_the_user_pipe, src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建后可直接复制一次性指引并附同机 Windows 备用路径, src/lib/collaboration/panels.spec.ts::Agent 管理 > 新建个体\，轮换并吊销凭证\，为用户单独授予管理权 |
 | S-08 | 正常 | 本地命令以固定参数直接启动，从标准输入接收单次验证或单个事件 JSON。退出成功仅表示接收，失败或超时以相同幂等键重试，不传正文和凭证。验证仍由目标 Bot 异步完成 | src-tauri/src/agent_cli/notify/target.rs::tests::command_requires_explicit_type_and_fixed_arguments, src-tauri/tests/agent_entrypoints.rs::command_adapter_routes_task_events_and_retries_without_cross_ack |
 | S-09 | 正常 | 无需绑定即可用 `notify adapters` 获取随 CLI 提供的官方脚本绝对路径、依赖与配置模板。发现时和通知后台加载对应绑定时恢复或更新脚本，保留自定义命令配置 | src-tauri/tests/agent_entrypoints.rs::official_orca_adapter_is_shared_and_routes_by_bot_and_binding, src-tauri/src/agent_cli/notify/adapters.rs::tests::refresh_only_restores_the_bundled_script |
 | S-10 | 正常 | Orca 官方适配器将验证通知发送至指定 Bot 的 Home Chat。按绑定、Bot 和 conversationKey 持久化任务会话，委托、提及、回复和停止复用同一会话，忙时优先追加或排队，仅原会话失效时重建。按 idempotencyKey 去重，发送失败返回非零供后台重试 | src-tauri/tests/agent_entrypoints.rs::official_orca_adapter_is_shared_and_routes_by_bot_and_binding |
+| S-11 | 正常 | `notify adapters` 返回当前配置下的 customDirectory 和带来源的统一列表。官方在前，自定义按目录名排序，同名可共存。只读声明并检查路径，将 args 首项解析为目录内脚本的绝对路径，不执行脚本、不改自定义文件 | src-tauri/tests/agent_entrypoints.rs::custom_adapter_discovery_is_local_and_isolates_invalid_manifests, src-tauri/tests/agent_entrypoints.rs::command_adapter_routes_task_events_and_retries_without_cross_ack |
+| S-12 | 异常 | 单个自定义目录的声明缺失、无效、标识不符或脚本路径越界时，跳过该项并在 issues 中说明原因，不影响官方和其他有效项 | src-tauri/tests/agent_entrypoints.rs::custom_adapter_discovery_is_local_and_isolates_invalid_manifests |
 
 ## F-AGT-006 Windows 命令行工具安装与管理
 

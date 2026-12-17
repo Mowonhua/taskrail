@@ -19,14 +19,23 @@ pub(super) struct Adapter {
     pub(super) args: Vec<String>,
 }
 
+pub(super) fn valid_arguments(command: &str, args: &[String]) -> bool {
+    let path = Path::new(command);
+    !command.trim().is_empty()
+        && !command.contains('\0')
+        && path.file_name().is_some()
+        && (path.is_absolute() || path.components().count() == 1)
+        && !args.iter().any(|arg| arg.contains('\0'))
+}
+
 impl Adapter {
     pub(super) fn resolve(&mut self) -> Result<(), ToolError> {
         let invalid =
             || config_error("请指定可执行文件的绝对路径或 PATH 中的程序名，并检查固定参数。");
-        let path = Path::new(&self.command);
-        if self.command.trim().is_empty() || self.args.iter().any(|arg| arg.contains('\0')) {
+        if !valid_arguments(&self.command, &self.args) {
             return Err(invalid());
         }
+        let path = Path::new(&self.command);
         #[cfg(windows)]
         let path = {
             let mut exe = path.to_owned();
@@ -44,9 +53,6 @@ impl Adapter {
         let file = if path.is_absolute() {
             path.to_path_buf()
         } else {
-            if path.components().count() != 1 || path.file_name().is_none() {
-                return Err(invalid());
-            }
             env::split_paths(&env::var_os("PATH").ok_or_else(invalid)?)
                 .filter(|dir| dir.is_absolute())
                 .map(|dir| dir.join(&path))

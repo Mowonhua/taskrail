@@ -1,3 +1,5 @@
+mod custom;
+
 use super::{store, target::Adapter, ToolError, ToolResult};
 use crate::storage::canonical_path;
 use serde_json::json;
@@ -32,13 +34,29 @@ fn install(path: &Path, contents: &[u8]) -> Result<(), ToolError> {
 pub(super) fn list(root: &Path) -> ToolResult {
     let path = orca_path(root)?;
     install(&path, ORCA)?;
-    Ok(json!({"adapters": [{
+    let mut adapters = vec![json!({
         "id": "orca",
+        "source": "official",
         "path": path,
         "requires": ["Node.js 18+", "运行中的本机 Orca 和支持 bot chats、agent send、orchestration send 的 Orca CLI"],
         "config": {"type":"command","command":"node","args":[path,"--bot","<Bot 名称>"]},
         "usage": "将 <Bot 名称> 替换为当前 Orca Bot 的真实名称。若后台 PATH 中没有 orca，在 args 末尾追加 --orca 和 CLI 可执行文件绝对路径。"
-    }]}))
+    })];
+    let root = canonical_path(root, false).map_err(|_| store::storage())?;
+    let directory = Path::new(&root).join("custom-adapters");
+    let mut issues = Vec::new();
+    match custom::directories(&directory) {
+        Ok(entries) => {
+            for entry in entries {
+                match custom::read(&entry) {
+                    Ok(adapter) => adapters.push(adapter),
+                    Err(reason) => issues.push(json!({"directory":entry, "reason":reason})),
+                }
+            }
+        }
+        Err(reason) => issues.push(json!({"directory":directory, "reason":reason})),
+    }
+    Ok(json!({"adapters":adapters, "customDirectory":directory, "issues":issues}))
 }
 
 pub(super) fn refresh(root: &Path, target: &Adapter) -> Result<(), ToolError> {
