@@ -404,6 +404,24 @@ describe('共享成员', () => {
 });
 
 describe('Agent 管理', () => {
+  function expectConnectionGuide(guide: string, configure: string) {
+    expect(guide).toContain(agent.name);
+    expect(guide.match(/^\d+\. .+$/gm)).toEqual(['1. 配置 MCP', '2. 核验身份', '3. 配置主动通知']);
+    expect(guide).toContain('taskrail_profile');
+    expect(guide).toMatch(/\bkind\b.*\bagent\b/);
+    expect(guide).toMatch(/\bid\b.*\ba\b/);
+    expect(guide).toMatch(/taskrail-agent notify adapters(?! --help)/);
+    expect(guide).toContain('适配器');
+    expect(guide).toContain('taskrail-agent notify adapters --help');
+    expect(guide).toMatch(/\bconfig\b/);
+    expect(guide.split('\n')).toContain(configure);
+    expect(guide).toContain('notifyCode');
+    expect(guide).toContain('--state authorization');
+    expect(guide).toContain('--state unsupported');
+    expect(guide).not.toMatch(/adapter\.json|conversationKey|idempotencyKey|taskrail_inbox|taskrail_ack/);
+    expect(guide).not.toMatch(/Webhook|\{\{message\}\}/i);
+  }
+
   it('仅在接入 MCP 页自动更新当前 Agent 的主动通知状态', async () => {
     vi.useFakeTimers();
     const next = { ...grant, profile: { ...agent, id: 'b', name: '小青' } };
@@ -530,21 +548,17 @@ describe('Agent 管理', () => {
     expect(target.querySelector('.tr-mcp-source')?.textContent).toContain('Bearer <AGENT_TOKEN>');
     expect(target.querySelector('.tr-mcp-source')?.textContent).not.toContain('rotated');
     click('预览');
-    const instructions = target.querySelector('dialog .tr-mcp-guide-text')?.textContent;
+    const instructions = target.querySelector('dialog .tr-mcp-guide-text')!.textContent!;
+    expectConnectionGuide(instructions, 'taskrail-agent notify configure --http');
     expect(instructions).toContain(remote.url + '/mcp');
     expect(instructions).toContain('Bearer <AGENT_TOKEN>');
-    expect(instructions).toContain('taskrail-agent notify configure --http');
-    expect(instructions).toContain('taskrail-agent notify adapters');
-    expect(instructions).toMatch(/official.*custom.*issues/);
-    expect(instructions).toMatch(/adapter\.json.*customDirectory.*args\[0\]/);
-    expect(instructions).toContain('"--bot","<Bot 名称>"');
-    expect(instructions).toContain('conversationKey');
-    expect(instructions).toContain('"type":"command"');
-    expect(instructions).not.toMatch(/Webhook|\{\{message\}\}/i);
-    expect(instructions).toContain('自行编写');
-    expect(instructions).toContain('notifyCode');
-    expect(instructions).not.toContain('rotated');
-    clickDialog('关闭预览');
+    expect(instructions).toContain('TASKRAIL_AGENT_URL');
+    expect(instructions).toContain('TASKRAIL_AGENT_TOKEN');
+    expect(instructions).toContain('TASKRAIL_AGENT_CERTIFICATE');
+    expect(instructions).not.toMatch(/rotated|taskrail_pair|--binding/);
+    clickDialog('复制接入指引');
+    await displayed('已复制指引，请在宿主中单独配置登录凭证。');
+    expect(clipboard.writeText).toHaveBeenLastCalledWith(instructions);
     click('STDIO');
     expect(target.querySelector('.tr-mcp-panel')?.textContent).toContain('已有 HTTP 凭证');
     expect(target.querySelector('.tr-mcp-panel')?.textContent).not.toContain('复制接入指引');
@@ -620,31 +634,15 @@ describe('Agent 管理', () => {
     await displayed('已复制指引，请发送给目标 Bot。');
     expect(requests).toContainEqual({ action: 'issue_agent_pairing', remote, params: { agent: 'a' } });
     expect(invoke).toHaveBeenCalledWith('cli_agent_path');
-    const guide = vi.mocked(clipboard.writeText).mock.lastCall?.[0];
+    const guide = vi.mocked(clipboard.writeText).mock.lastCall![0];
+    expectConnectionGuide(guide, 'taskrail-agent notify configure --binding ' + bindingId);
     expect(guide).toContain('taskrail-agent mcp --binding ' + bindingId);
     expect(guide).toContain(executable);
     expect(guide).toContain('taskrail_pair');
     expect(guide).toContain('"url": "' + remote.url + '"');
     expect(guide).toContain('"code": "one-time-code"');
     expect(guide).toContain('"certificate": "' + remote.certificate + '"');
-    expect(guide).toContain('agentId a');
-    expect(guide).toContain('taskrail-agent notify adapters');
-    expect(guide).toMatch(/adapter\.json.*customDirectory.*args\[0\]/);
-    expect(guide).toContain('"args":["adapter.mjs","--bot"');
-    expect(guide).toContain('"--bot","<Bot 名称>"');
-    const notifyCommand = 'taskrail-agent notify configure --binding ' + bindingId;
-    expect(guide).not.toMatch(/Webhook|\{\{message\}\}/i);
-    expect(guide).toContain('"type":"command"');
-    expect(guide).toContain('自行编写');
-    expect(guide).toContain('idempotencyKey');
-    expect(guide).toContain('eventId');
-    expect(guide).not.toContain('已完成配对');
-    expect(guide).toContain(notifyCommand);
-    expect(guide).toContain('异步发送测试通知');
-    expect(guide).toContain('taskrail_profile，传入 {"notifyCode":"<通知中的验证码>"}');
-    expect(guide).toMatch(/taskrail_inbox.*eventId.*taskrail_ack.*eventId/);
-    expect(guide).toContain(notifyCommand + ' --state authorization');
-    expect(guide).toContain(notifyCommand + ' --state unsupported');
+    expect(guide).not.toMatch(/已完成配对|--http/);
     expect(guide).not.toMatch(/TASKRAIL_BINDING_KEY|--agent|--url|session/);
     expect(target.textContent).not.toContain('one-time-code');
     expect(target.textContent).not.toContain(executable);

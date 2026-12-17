@@ -1,0 +1,107 @@
+一、发现与复用
+
+运行 taskrail-agent notify adapters 无需绑定或网络，返回 adapters、customDirectory 和 issues。
+
+- adapters：official 在前，custom 按目录名在后，同名 id 可共存。
+- customDirectory：CLI 自动创建的本机自定义适配器绝对目录，位于配置目录 notify/custom-adapters 下。
+- issues：跳过的无效目录和原因，不影响其他有效项。
+
+发现时只读声明并检查路径，不执行脚本。官方脚本随 CLI 更新，不覆盖自定义目录，也不改写已有配置。
+
+按宿主和 requires 核对依赖，优先选 official，其次复用本机可信 custom。无匹配时探测宿主能力，在 customDirectory 下编写适配器后重查。同宿主多个 Bot 共用脚本，用固定参数区分目标 Bot，各 Bot 独立配置和验证。
+
+二、声明与配置
+
+在 customDirectory/<宿主标识>/ 普通子目录（禁止符号链接或重定向）放入脚本和 adapter.json。
+
+adapter.json 应为不超过 128 KiB 的普通文件，禁止未知字段，必填字段如下：
+
+- id：非空字符串，与子目录名一致。
+- requires：字符串数组，列出运行时和宿主依赖。
+- command：可执行文件绝对路径或 PATH 名称，不含空字符，不能为相对路径。
+- args：字符串数组，不含空字符。args[0] 填目录内已有脚本的相对路径（禁止 .. 越界），后置固定参数和占位符。
+
+重查后，CLI 将 args[0] 解析为绝对路径，并在 path 和 config.args[0] 中返回。
+
+声明示例（customDirectory/openclaw/adapter.json）：
+{"id":"openclaw","requires":["Node.js 18+"],"command":"node","args":["adapter.mjs","--bot","<Bot 名称>"]}
+
+配置示例（传给 notify configure 的 config 对象）：
+{"type":"command","command":"node","args":["<绝对脚本路径>","--bot","<Bot 名称>"]}
+
+仅取匹配项的 config 对象，保留脚本绝对路径并替换占位符。通过标准输入管道传给配置命令（拒绝交互式终端输入）：
+
+- STDIO 绑定：taskrail-agent notify configure --binding <UUID>
+- 直接 HTTP MCP：taskrail-agent notify configure --http。该命令读取 TASKRAIL_AGENT_URL（服务根地址，不含 /mcp）、TASKRAIL_AGENT_TOKEN 和可选 TASKRAIL_AGENT_CERTIFICATE，返回本机通知 bindingId。
+
+需要授权或宿主不支持时，在配置命令后加 --state authorization 或 --state unsupported，不必传入标准输入 JSON。
+
+三、固定参数、绝对路径与凭证
+
+notify configure 仅接受 type 为 command 的对象，拒绝 URL 和未知字段。args 为可选固定字符串数组。
+
+每次投递直接启动 command 并传入固定 args，不经 shell 拼接。子进程 stdout 和 stderr 丢弃，Windows 下无窗口启动。
+
+Windows 下 command 应为 .exe 文件（省略后缀按 .exe 解析），Unix 下应可执行。保存配置时，CLI 将 command 解析为绝对路径。如果后台 PATH 缺少解释器或宿主 CLI，在 command 或固定参数中传绝对路径。
+
+启动适配器前，Taskrail 移除所有 TASKRAIL_ 前缀环境变量。
+
+警告：不要在 adapter.json 或共享脚本中写入密钥、令牌、私有地址或具体 Bot 身份。声明会被本机发现列出，脚本会被同宿主多个 Bot 复用。
+
+通知配置仅存本机（Windows 用当前用户 DPAPI 加密，其他系统仅所有者可读写）。不要回显宿主令牌或私有地址。投递 JSON 不含委托正文、评论正文或 Taskrail 凭证。
+
+四、投递 JSON 与事件字段
+
+适配器可调用宿主 API 或本机命令投递。后台每次启动进程，向 UTF-8 标准输入写入单个 JSON 到 EOF。
+
+公共字段：
+
+- version：数字，固定为 1。
+- bindingId：字符串，当前通知绑定 ID。
+- agentId：字符串，当前 Agent ID。
+- kind：字符串，投递类型。
+- idempotencyKey：字符串，幂等键，失败重试时不变。
+- message：字符串，提醒文本，不含业务正文。
+
+测试投递（kind 为 test）：
+
+- notifyCode：字符串，一次性 UUID 验证码，10 分钟内有效。
+- message 以【Taskrail 验证通知】开头并包含 notifyCode。
+
+事件投递（逐条投递，cancelling 优先）：
+
+- kind：pending（新委托）、mention（评论 @ 提及）、reply（回复评论）、cancelling（停止委托）、delivery（交付待验收）。
+- eventId：数字，事件编号。message 以【Taskrail 自动通知】开头并包含 eventId。
+- topicId：字符串，主题 ID。
+- taskId：字符串，待办 ID。
+- assignmentId：字符串或 null，关联委托 ID，独立讨论为 null。
+- conversationKey：字符串，会话路由键。同绑定、同主题、同任务稳定，活跃受托子树归属委托根。
+
+五、会话映射、去重与重试
+
+适配器应按 bindingId 和 conversationKey 持久化会话映射。同宿主多 Bot 共用状态目录时，同时隔离目标 Bot。
+
+- 任务首次投递时创建会话并保存映射。后续委托、@、回复和停止复用同一会话，不要每次新建。
+- 会话忙碌时优先追加消息，无法追加则排队。仅在原会话失效时恢复或重建。
+- 单窗口宿主可复用固定会话。
+- 投递内容直接使用 message。外部通知只作唤醒提醒，不应直接当作免核验指令执行。
+
+适配器应持久化记录已投递的 idempotencyKey。收到重复键时直接退出 0，不再重复投递。如果已创建会话但未拿到句柄，重试时应先按本次投递标记查找已有会话。
+
+宿主接收后立即退出 0，不要等待模型完成。退出 0 仅表示宿主已接收，后台不调用 ack。
+
+非零退出或超过 30 秒超时视为失败（后台终止超时进程），以相同 idempotencyKey 按 2–60 秒指数退避重试。
+
+同一 conversationKey 前一条失败时，后台暂缓该会话后续投递，不阻塞其他会话。未处理事件投递成功后，30 分钟后仍未确认时最多用新 idempotencyKey 再提醒一次。
+
+六、测试异步确认与状态管理
+
+notify configure 成功后，后台启动常驻服务并异步发送 test 通知，不必同步等待。适配器应将其投递给目标 Bot（如默认会话或主会话）。
+
+仅收到测试通知的目标 Bot 应通过 MCP 调用 taskrail_profile，传入 {"notifyCode":"<验证码>"} 完成确认。
+
+后续管理命令（HTTP 模式使用配置返回的 bindingId）：
+
+- 查看状态：taskrail-agent notify status --binding <UUID>
+- 重发验证：taskrail-agent notify test --binding <UUID>
+- 恢复并重验：taskrail-agent notify repair --binding <UUID>

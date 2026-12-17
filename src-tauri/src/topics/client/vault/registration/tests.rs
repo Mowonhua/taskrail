@@ -300,16 +300,15 @@ async fn local_registration_exchanges_a_private_ticket_over_the_user_pipe() {
     let binding = output["bindingId"].as_str().unwrap();
     let configure = format!("taskrail-agent notify configure --binding {binding}");
     assert!(guide.contains("主动通知"));
-    assert!(guide.contains("taskrail-agent notify adapters"));
-    assert!(guide.contains("customDirectory") && guide.contains("adapter.json"));
-    assert!(guide.contains(r#""args":["adapter.mjs","--bot""#));
-    assert!(guide.contains(r#""--bot","<Bot 名称>""#));
+    assert!(guide.contains(output["agentId"].as_str().unwrap()));
+    assert!(guide.contains("taskrail-agent notify adapters --help"));
+    assert!(guide.contains(&configure));
+    assert!(guide.contains("--state authorization"));
+    assert!(guide.contains("--state unsupported"));
+    assert!(guide.contains("notifyCode"));
+    assert!(!guide.contains("adapter.json") && !guide.contains("conversationKey"));
+    assert!(!guide.contains("taskrail_inbox") && !guide.contains("taskrail_ack"));
     assert!(!guide.contains("Webhook") && !guide.contains("{{message}}"));
-    assert!(guide.contains(&format!("{configure} --state authorization")));
-    assert!(guide.contains(&format!("{configure} --state unsupported")));
-    assert!(guide.contains("notifyCode") && guide.contains("taskrail_ack"));
-    assert!(guide.contains(r#""type":"command""#) && guide.contains("自行编写"));
-    assert!(guide.contains("conversationKey") && guide.contains("eventId"));
     assert!(!guide.contains("--http"));
     let config =
         serde_json::to_string_pretty(&json!({"mcpServers":{"taskrail":output["mcp"]}})).unwrap();

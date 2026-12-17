@@ -1048,6 +1048,24 @@ fn discover_adapters(config: &Path) -> Value {
 fn custom_adapter_discovery_is_local_and_isolates_invalid_manifests() {
     use std::fs;
 
+    let help = cli()
+        .args(["notify", "adapters", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    for field in [
+        "customDirectory",
+        "adapter.json",
+        "args[0]",
+        "notifyCode",
+        "eventId",
+        "conversationKey",
+        "idempotencyKey",
+    ] {
+        assert!(help.contains(field), "适配器帮助缺少 {field}");
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("本机 配置");
     let empty = discover_adapters(&config);

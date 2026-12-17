@@ -5,70 +5,53 @@
   },
   "steps": [
     {
-      "text": "请仅为当前 Bot 接入 Taskrail Agent「{name}」。"
+      "text": "仅为当前 Bot 接入 Taskrail Agent（{name}），不要写入全局配置。"
     },
     {
       "only": "stdio",
-      "text": "在运行 Bot 的机器上注册该 Bot 专属的 STDIO MCP 服务。请确认 taskrail-agent 已安装且可执行。宿主可能需要批准启动或调用工具。"
+      "text": "1. 配置 MCP\n在运行 Bot 的机器上配置当前 Bot 专属的 STDIO MCP 服务。宿主可能需要批准启动或调用工具。"
+    },
+    {
+      "only": "registered",
+      "text": "命令行已完成配对。将以下绝对路径配置仅用于当前 Bot，下文命令继续使用同一 taskrail-agent 路径：",
+      "example": "{config}"
     },
     {
       "only": "manual",
-      "text": "启动命令",
+      "text": "确认 taskrail-agent 已安装且可执行，使用以下启动命令：",
       "example": "taskrail-agent mcp --binding {bindingId}"
     },
     {
       "only": "windows",
-      "text": "如果 Bot 与 Taskrail 在同一台 Windows 机器上且找不到命令，可将宿主配置的 command 改用这个绝对路径：{path}"
+      "text": "如果 Bot 与 Taskrail 在同一台 Windows 机器上且找不到 taskrail-agent，将宿主配置中的 command 改为：{path}"
     },
     {
       "only": "manual",
-      "text": "请在一次性配对码过期前，向这个 STDIO MCP 调用 taskrail_pair 并传入以下参数。配对码仅用于这次调用，请勿写入启动配置。",
+      "text": "不要将配对码写入启动配置。配对码过期前，调用 taskrail_pair，传入以下参数：",
       "example": "{pairing}"
     },
     {
-      "only": "registered",
-      "text": "已完成配对。请使用以下启动配置，勿写入全局配置。下文的 taskrail-agent 命令也请使用这里的可执行文件。",
-      "example": "{config}"
+      "only": "http",
+      "text": "1. 配置 MCP\n使用 Streamable HTTP 连接 {endpoint}。让宿主从当前 Bot 的私有存储读取登录凭证，设置请求头 Authorization: Bearer <AGENT_TOKEN>。如果缺少登录凭证，提示用户在宿主中单独填写。"
+    },
+    {
+      "text": "2. 核验身份\n调用 taskrail_profile，确认 kind 为 agent，且 id 为 {agentId}。如果身份不符，立即停止。"
+    },
+    {
+      "text": "3. 配置主动通知\n运行 taskrail-agent notify adapters 查询适配器列表。\n按宿主和 requires 核对依赖。优先选择匹配的官方适配器，其次复用本机可信的自定义适配器。\n如果无匹配项，探测宿主能力，按 taskrail-agent notify adapters --help 编写适配器后重新查询。"
     },
     {
       "only": "http",
-      "text": "使用 Streamable HTTP 连接 {endpoint}。请让宿主从当前 Bot 的私有密钥读取登录凭证并设置 Authorization: Bearer <AGENT_TOKEN>。如缺少凭证，请提示我在宿主中单独填写。"
+      "text": "在运行 Bot 的机器上设置环境变量。\nTASKRAIL_AGENT_URL 填服务根地址（不含 /mcp）。\nTASKRAIL_AGENT_TOKEN 填当前 Bot 的登录凭证。\n使用自签名证书时另设 TASKRAIL_AGENT_CERTIFICATE。"
     },
     {
-      "text": "调用 taskrail_profile 校验身份。返回的 kind 应为 agent，id 应与 agentId {agentId} 一致。身份不符时请停止。"
+      "text": "只取匹配项中的 config 对象。如果返回项带有 usage 说明，参照说明。用实际 Bot 名称替换占位符。将结果通过标准输入传给以下命令：\n{command}"
     },
     {
-      "only": "http",
-      "text": "请在 Bot 所在机器上使用 taskrail-agent，将服务根地址和当前 Bot 的私有凭证分别注入 TASKRAIL_AGENT_URL、TASKRAIL_AGENT_TOKEN。使用自签名证书时同时提供 TASKRAIL_AGENT_CERTIFICATE。"
+      "text": "后台异步发送测试通知，不必等待。仅收到测试通知的目标 Bot 应通过 MCP 调用 taskrail_profile，传入 {\"notifyCode\":\"<验证码>\"}。"
     },
     {
-      "text": "身份校验通过后，运行 taskrail-agent notify adapters 查询主动通知适配器。在 adapters 中按宿主和 requires 核对依赖，优先选择 source 为 official 的匹配项，其次复用本机可信的 custom 项。issues 列出未加载的目录和原因。同一宿主共用脚本，通过固定参数指定目标 Bot。每个 Bot 独立配置和验证。"
-    },
-    {
-      "text": "若没有可用项，先探测宿主能力，再自行编写适配器。将脚本和 adapter.json 放入返回的 customDirectory 下以宿主标识命名的子目录。id 必须与目录名一致，args[0] 填目录内脚本的相对路径。声明会被列出，勿写入密钥或具体 Bot 身份。保存后重新运行 taskrail-agent notify adapters。以下是 openclaw 目录的声明示例。",
-      "example": "{\"id\":\"openclaw\",\"requires\":[\"Node.js 18+\"],\"command\":\"node\",\"args\":[\"adapter.mjs\",\"--bot\",\"<Bot 名称>\"]}"
-    },
-    {
-      "text": "只取匹配项的 config 对象，保留返回的脚本绝对路径并替换占位符。切勿回显宿主令牌或私有地址。以 Orca 为例，将 args 中 --bot 后的值换成当前 Orca Bot 的真实名称，勿假定它与 Taskrail Agent 同名。如果后台 PATH 中没有 orca，在 args 末尾追加 --orca 和 Orca CLI 可执行文件绝对路径。验证通知发送至该 Bot 的 Home Chat。"
-    },
-    {
-      "text": "将配置 JSON 通过标准输入传给 {command}。command 填可执行文件绝对路径或 PATH 名称，args 为可选固定字符串数组，脚本路径用绝对路径，不经 shell 拼接。以下为 Orca 配置示例。",
-      "example": "{\"type\":\"command\",\"command\":\"node\",\"args\":[\"<绝对脚本路径>\",\"--bot\",\"<Bot 名称>\"]}"
-    },
-    {
-      "text": "适配器可调用宿主 API 或本机命令完成投递。每次投递直接启动该进程，向 UTF-8 标准输入写入单个 JSON 到 EOF，公共字段为 version（固定 1）、bindingId、agentId、kind、idempotencyKey、message。kind 为 test 时另带 notifyCode，转给本 Bot 通过 taskrail_profile 异步确认；其余按事件逐条投递（cancelling 停止事件优先），kind 为 pending、mention、reply、cancelling 或 delivery，另带数字 eventId、topicId、taskId、可空 assignmentId 与 conversationKey（同绑定同主题同任务稳定，活跃受托子树归委托根）。"
-    },
-    {
-      "text": "适配器须按 bindingId 与 conversationKey 持久化会话映射并按 idempotencyKey 去重：任务首次投递时创建会话并持久化绑定，后续委托、@、回复和停止均复用该会话，不要每次新建；忙时优先追加，否则排队；仅原会话失效时恢复或重建；单窗宿主可复用固定会话。投递内容使用 message（已含 eventId 提醒，无业务正文）。宿主接收成功即退出 0，不要等待模型完成；非零退出或超过 30 秒超时将以相同 idempotencyKey 重试。每条未处理事件 30 分钟后最多再提醒一次。"
-    },
-    {
-      "text": "配置后会自动启动常驻服务并异步发送测试通知。请继续处理其他工作，不要同步等待。只有收到测试通知的目标 Bot 才应通过已配置的 MCP 调用 taskrail_profile，传入 {\"notifyCode\":\"<通知中的验证码>\"}。"
-    },
-    {
-      "text": "收到含 eventId 的通知后，仅调用 taskrail_inbox 传入 {\"eventId\":数字}（不带分页参数）读取该事件，处理后调用 taskrail_ack 传入 {\"eventId\":数字} 精确确认，不能累计确认其他会话的事件；按顺序处理整个收件箱时可通过 taskrail_ack 传入 {\"through\":数字} 累计确认（eventId 与 through 二选一）；CLI 同名操作去掉 taskrail_ 前缀。"
-    },
-    {
-      "text": "需要用户授权时，执行 {command} --state authorization，并告知用户需要哪项授权。宿主不支持时，执行 {command} --state unsupported。这两种情况均可继续使用其他 Taskrail 功能。"
+      "text": "需要授权时，在上述命令后加 --state authorization 并说明所需权限。宿主不支持时，加 --state unsupported。两种情况均可继续使用其他 Taskrail 功能。"
     }
   ]
 }

@@ -30,9 +30,7 @@ pub(super) fn command() -> Command {
     Command::new("notify").about("为当前 Bot 配置和验证主动通知").subcommand_required(true)
         .subcommand(Command::new("adapters")
             .about("列出官方和本机自定义适配器、配置模板与自定义目录")
-            .after_help(r#"官方脚本随 CLI 更新。将自定义脚本和 adapter.json 放入返回的 customDirectory/<宿主标识>/ 后重新查询。
-声明示例 {"id":"openclaw","requires":["Node.js 18+"],"command":"node","args":["adapter.mjs","--bot","<Bot 名称>"]}
-id 与目录名一致，args 首项为目录内脚本的相对路径。核对来源和依赖，替换占位符后仅将 config 传给 notify configure。"#))
+            .after_help(include_str!("notify/adapters-help.txt")))
         .subcommand(Command::new("configure")
             .about("从标准输入读取命令配置 JSON，启动后台通知并异步验证")
             .after_help(r#"本地命令 {"type":"command","command":"node","args":["D:/bots/notify.js"]}，从 stdin 接收一条 JSON，30 秒内退出 0 表示已接收。"#)
