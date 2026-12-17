@@ -1,6 +1,7 @@
 import { translate } from '../i18n';
 import { EditorView } from '@codemirror/view';
 import { findClusterBreak, type TransactionSpec } from '@codemirror/state';
+import { taskIsComplete } from '../markdown';
 import { documentField, mapSoftBreaks, modeFacet, setSoftBreaks, softBreaksField } from './state';
 import { hiddenContentRanges } from './visibility';
 import { paragraphAt, paragraphLayout, replaceParagraphs, type Paragraph, type ParagraphLayout } from './paragraphs';
@@ -100,7 +101,23 @@ function remove(view: EditorView, layout: ParagraphLayout, index: number, direct
   const raw = state.doc.sliceString(paragraph.from, paragraph.to);
   if (direction === -1 && paragraph.kind === 'list' && paragraph.item &&
     (pos === paragraph.contentFrom || /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+\[ \][ \t]*$/.test(raw))) return unlist(view, layout, index);
-  if (paragraph.kind === 'empty') return submit(view, replaceParagraphs(state, index, index, [], direction === -1 ? 'before' : 'after', 'delete'));
+  if (paragraph.kind === 'empty') {
+    const spec = replaceParagraphs(state, index, index, [], direction === -1 ? 'before' : 'after', 'delete');
+    const group = direction === -1 && hiddenContentRanges(state).find(range =>
+      range.kind === 'completed-group' && range.to === paragraph.from);
+    if (group) {
+      const model = state.field(documentField);
+      for (let i = index - 1; i >= 0; i--) {
+        const { kind, item } = layout.paragraphs[i];
+        if (kind !== 'list' || !item || item.from >= group.from) continue;
+        if (item.from === group.itemFrom || (item.parentFrom === group.itemFrom && item.task && !taskIsComplete(model, item))) {
+          spec.selection = { anchor: item.firstLineTo };
+          break;
+        }
+      }
+    }
+    return submit(view, spec);
+  }
   const atBoundary = direction === -1 ? pos === paragraph.contentFrom : pos === paragraph.to;
   if (!atBoundary) {
     if (paragraph.kind !== 'text') return false;

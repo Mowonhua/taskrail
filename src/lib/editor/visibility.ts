@@ -3,7 +3,7 @@ import { EditorSelection, EditorState, Prec, Transaction, type Extension } from 
 import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view';
 import { completedChildGroups, getHiddenRanges, type DocumentModel } from '../markdown';
 import { documentField, expandedCompletedGroupsField, foldsField, modeFacet, sourceViewFacet } from './state';
-import { paragraphLayout } from './paragraphs';
+import { paragraphAt, paragraphLayout } from './paragraphs';
 import { fencedBlockEditing } from './fenced-block-editing';
 import { sourceScopeField } from './source-scope';
 
@@ -73,7 +73,7 @@ function visibleBoundary(state: EditorState, range: HiddenContentRange, directio
   const previous = state.doc.sliceString(Math.max(0,range.from-2),range.from);
   return range.from - (previous.endsWith('\r\n') ? 2 : previous.endsWith('\n') ? 1 : 0);
 }
-export function protectHiddenDelete(view: EditorView, direction: -1 | 1): boolean {
+export function protectHiddenDelete(view: EditorView, direction: -1 | 1, allowEmptyParagraph = false): boolean {
   if (view.composing || view.state.selection.ranges.some(range=>!range.empty)) return false;
   const hidden = hiddenContentRanges(view.state);
   let protectedSelection = false;
@@ -92,6 +92,11 @@ export function protectHiddenDelete(view: EditorView, direction: -1 | 1): boolea
       const backwardLimit = range.to + (separator.startsWith('\r\n') ? 2 : separator.startsWith('\n') ? 1 : 0);
       const touches = direction === -1 ? position > range.from && position <= backwardLimit : position >= Math.min(previous,range.from) && position < range.to;
       if (!touches) continue;
+      if (allowEmptyParagraph && !view.state.readOnly && range.kind === 'completed-group' && position === range.to
+        && view.state.selection.ranges.length === 1 && view.state.facet(modeFacet) === 'todo') {
+        const layout = paragraphLayout(view.state);
+        if (layout.paragraphs[paragraphAt(layout, position)]?.kind === 'empty') return selection;
+      }
       protectedSelection = true;
       return EditorSelection.cursor(direction === -1 || range.to === view.state.doc.length ? previous : range.to);
     }
@@ -131,7 +136,7 @@ export const contentVisibility: Extension = [
   fencedBlockEditing,
   EditorView.atomicRanges.of(view=>hiddenContentAtoms(view.state)),
   Prec.highest(keymap.of([
-    { key: 'Backspace', run: view=>protectHiddenDelete(view,-1), shift: view=>protectHiddenDelete(view,-1) },
+    { key: 'Backspace', run: view => protectHiddenDelete(view, -1, true), shift: view=>protectHiddenDelete(view,-1) },
     { key: 'Delete', run: view=>protectHiddenDelete(view,1) },
     { key: 'Mod-Backspace', run: view=>protectHiddenDelete(view,-1) },
     { key: 'Mod-Delete', run: view=>protectHiddenDelete(view,1) },

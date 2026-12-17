@@ -168,6 +168,25 @@ describe('隐藏正文的导航与删除', () => {
 });
 
 describe('折叠条目与下一行的分隔', () => {
+  it.each([
+    ['高并发', '\n  - [ ] 高并发\n    - [ ] 更深一层', '  '],
+    ['父任务', '', ''],
+  ])('完成组后空行退格回到「%s」末尾', (target, siblings, indent) => {
+    const before = '- [ ] 父任务' + siblings + '\n  - [x] 已完成\n    正文';
+    const after = '- [ ] 后一项';
+    const source = before + '\n\n' + indent + '\n\n' + after;
+    const cursor = before.length + 2 + indent.length;
+    const instance = editor(source);
+    instance.focusAt(cursor);
+    key(instance, 'Backspace');
+    expect(instance.text).toBe(before + '\n\n' + after);
+    expect(instance.state.selection.main.head).toBe(source.indexOf(target) + target.length);
+    expect(hiddenContentRanges(instance.state).some(range => range.kind === 'completed-group')).toBe(true);
+    expect(instance.undo()).toBe(true);
+    expect(instance.text).toBe(source);
+    expect(instance.state.selection.main.head).toBe(cursor);
+  });
+
   it('下一项行首 Backspace 不能把可见任务并入折叠正文', () => {
     const source = '- [ ] 父任务\n  折叠正文\n- [ ] 后一项';
     const instance = editor(source); const parent = instance.model.tasks[0];
