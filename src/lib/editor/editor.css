@@ -7,6 +7,7 @@
 /* CodeMirror 基础主题按生成的编辑器类名声明光标默认色（特异性高于单个 .cm-cursor），
    这里用同等深度的选择器覆盖，否则光标固定为黑色，在深色玻璃背景上无法分辨。 */
 .cm-editor .cm-scroller .cm-cursor { border-left-color: var(--accent); }
+.cm-editor .cm-scroller .cm-dropCursor { border-left: 2px solid var(--accent); margin-left: -1px; }
 .cm-selectionBackground, .cm-editor.cm-focused .cm-selectionBackground { background: var(--selection) !important; }
 .cm-placeholder { color: var(--muted); }
 /* CodeMirror 按行边框盒计算鼠标命中高度；标题间距必须计入盒内，外边距会使后续行的左键定位偏移。 */

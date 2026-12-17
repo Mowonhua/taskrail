@@ -1,6 +1,6 @@
 import { translate, locale } from '../i18n';
 import { Compartment, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
-import { EditorView, drawSelection, keymap, placeholder } from '@codemirror/view';
+import { EditorView, drawSelection, dropCursor, keymap, placeholder } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, redo, undo, isolateHistory, indentMore, indentLess } from '@codemirror/commands';
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from '@codemirror/language';
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
@@ -186,7 +186,12 @@ export class EditorController {
   }
 
   private modeExtensions(mode: ViewMode, sourceView: 'todo' | 'archive' = mode === 'archive' ? 'archive' : 'todo'): Extension[] {
-    return [modeFacet.of(mode), sourceViewFacet.of(sourceView), EditorState.readOnly.of(mode === 'archive'), EditorView.editable.of(mode !== 'archive')];
+    const editable = mode !== 'archive';
+    return [
+      modeFacet.of(mode), sourceViewFacet.of(sourceView),
+      EditorState.readOnly.of(!editable), EditorView.editable.of(editable),
+      editable && !this.options.nativeSelection ? dropCursor() : [],
+    ];
   }
   toggleSource(organize = true): void {
     this.setMode(this.state.facet(modeFacet) === 'source' ? this.state.facet(sourceViewFacet) : 'source', organize);
