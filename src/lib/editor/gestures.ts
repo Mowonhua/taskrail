@@ -68,11 +68,17 @@ class MarkerGestures {
     }
     if (update.transactions.some(transaction => transaction.reconfigured)) this.paragraphAnchor = null;
   }
+  private paragraphAnchorAt(event: MouseEvent): number | null {
+    const pending = this.paragraphAnchor;
+    // 缩放时 pointerdown 可带小数，紧随的 mousedown 可能只保留整数坐标。
+    if (!pending || Math.abs(pending.x - event.clientX) >= 1 || Math.abs(pending.y - event.clientY) >= 1) return null;
+    return pending.position;
+  }
   /** 只供紧随本次 pointerdown 的 mousedown 消费；拖选建立后由选区样式持有并映射锚点。 */
   takeParagraphAnchor(event: MouseEvent): number | null {
-    const pending = this.paragraphAnchor;
+    const position = this.paragraphAnchorAt(event);
     this.paragraphAnchor = null;
-    return pending && pending.x === event.clientX && pending.y === event.clientY ? pending.position : null;
+    return position;
   }
   contextPosition(event: MouseEvent, geometricPosition: number | null): number | null {
     const { state } = this.view;
@@ -96,8 +102,7 @@ class MarkerGestures {
   }
   /** CodeMirror 只监听 contentDOM；滚动容器留白必须转交同一鼠标起点，才能接续原生拖选。 */
   private forwardBottomMouseDown = (event: MouseEvent): void => {
-    const pending = this.paragraphAnchor;
-    if (event.target !== this.view.scrollDOM || !pending || pending.x !== event.clientX || pending.y !== event.clientY) return;
+    if (event.target !== this.view.scrollDOM || this.paragraphAnchorAt(event) === null) return;
     // 阻止原容器的默认选区覆盖转交结果；此时已进入 mousedown，不会截断后续鼠标移动。
     event.preventDefault();
     this.view.contentDOM.dispatchEvent(new MouseEvent('mousedown', event));

@@ -22,6 +22,24 @@ it('手机轻触底部留白创建可见编辑出口，不把输入送入隐藏�
   expect(instance.text.endsWith('# 归档\n\n- [x] 完成\n')).toBe(true);
 });
 
+it.each(['- [ ] 父任务', '- [ ] 父任务\n  - [x] 完成'])('鼠标坐标取整后仍可点回任务间的空行并退格：%j', before => {
+  const after = '- [ ] 后续';
+  const text = before + '\n\n  \n\n' + after;
+  editor(text);
+  instance.focusAt(text.length);
+  const line = instance.view.contentDOM.querySelector('[data-empty-paragraph-from]')!;
+  const options = { button: 0, buttons: 1, detail: 1, bubbles: true, cancelable: true };
+  const down = new MouseEvent('pointerdown', options);
+  Object.defineProperties(down, { clientX: { value: 100.8 }, clientY: { value: 40.6 } });
+  vi.spyOn(instance.view, 'posAndSideAtCoords').mockReturnValue({ pos: text.indexOf(after), assoc: 1 });
+  line.dispatchEvent(down);
+  line.dispatchEvent(new MouseEvent('mousedown', { ...options, clientX: 100, clientY: 40 }));
+  document.dispatchEvent(new MouseEvent('mouseup', { ...options, buttons: 0, clientX: 100, clientY: 40 }));
+  expect(instance.state.selection.main.head).toBe(before.length + 4);
+  instance.view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+  expect(instance.text).toBe(before + '\n\n' + after);
+});
+
 it('从已创建空行本身起拖可选择前文，不重复创建段落', () => {
   const text = '正文\n\n';
   editor(text);
