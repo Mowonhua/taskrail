@@ -37,19 +37,20 @@ document.querySelector('#verify')!.addEventListener('click', async () => {
   }
   document.querySelector<HTMLElement>('#editor')!.style.transform = '';
   const gapScenarios = [
-    { name: 'task-lines', text: '- [ ] 适配npx skills标准安装\n- [ ] 下一行内容' },
-    { name: 'nested-tasks', text: '- [ ] 适配npx skills标准安装\n  - [ ] 下一行内容\n  - [ ] 第三行内容' },
-    { name: 'wrapped-task', text: `- [ ] 适配npx skills标准安装${'内容较长的任务标题'.repeat(12)}\n- [ ] 下一行内容` },
-    { name: 'paragraphs', text: '普通正文第一行\n第二行内容\n第三行' },
-    { name: 'heading', text: '# 标题内容\n普通正文' },
-    { name: 'block-gap', text: '- [ ] 任务内容\n  > 引用正文' },
+    { name: 'three-tasks', start: '开放', text: '- [ ] 开放重命名和修改头像给cli\n- [ ] 委托列表支持展开折叠，默认折叠已结束的委托\n- [ ] 入门指引' },
+    { name: 'task-lines', start: 'skills', text: '- [ ] 适配npx skills标准安装\n- [ ] 下一行内容' },
+    { name: 'nested-tasks', start: 'skills', text: '- [ ] 适配npx skills标准安装\n  - [ ] 下一行内容\n  - [ ] 第三行内容' },
+    { name: 'wrapped-task', start: 'skills', text: `- [ ] 适配npx skills标准安装${'内容较长的任务标题'.repeat(12)}\n- [ ] 下一行内容` },
+    { name: 'paragraphs', start: '通', text: '普通正文第一行\n第二行内容\n第三行' },
+    { name: 'heading', start: '内容', text: '# 标题内容\n普通正文' },
+    { name: 'block-gap', start: '内容', text: '- [ ] 任务内容\n  > 引用正文' },
   ];
   for (const scenario of gapScenarios) for (const mode of ['todo', 'source'] as const) for (const reverse of [false, true]) for (const scale of [1, .8]) {
     document.querySelector<HTMLElement>('#editor')!.style.transform = `scale(${scale})`;
     editor.setMode(mode);
     const text = scenario.text;
     editor.setText(text, true);
-    const from = text.indexOf('skills') >= 0 ? text.indexOf('skills') : text.indexOf('内容') >= 0 ? text.indexOf('内容') : 1;
+    const from = text.indexOf(scenario.start);
     const to = text.length - 1;
     editor.view.dispatch({ selection: { anchor: reverse ? to : from, head: reverse ? from : to } });
     await settle();
@@ -65,9 +66,13 @@ document.querySelector('#verify')!.addEventListener('click', async () => {
       bottom = Math.max(bottom, bounds.bottom);
     }
     const markers = [...editor.view.dom.querySelectorAll('.fm-selectionLayer .cm-selectionBackground')].map(marker => marker.getBoundingClientRect());
-    const coversText = textBounds.every(text => markers.some(marker => marker.top <= text.top + .5 && marker.bottom >= text.bottom - .5 && marker.left < text.right && marker.right > text.left));
+    const coversText = textBounds.every(text => markers.some(marker => marker.top <= text.top + .5 && marker.bottom >= text.bottom - .5 && marker.left <= text.left + .5 && marker.right >= text.right - .5));
+    const fitsText = markers.every(marker => {
+      const row = textBounds.filter(text => text.top < marker.bottom - .5 && text.bottom > marker.top + .5);
+      return marker.left >= Math.min(...row.map(text => text.left)) - .5 && marker.right <= Math.max(...row.map(text => text.right)) + .5;
+    });
     results.push({ scenario: scenario.name, mode, reverse, scale, gapCount: gaps.length,
-      pass: gaps.length > 0 && coversText && !markers.some(marker => gaps.some(gap => marker.top < gap.bottom - .5 && marker.bottom > gap.top + .5)) && editor.text === text });
+      pass: gaps.length > 0 && coversText && fitsText && !markers.some(marker => gaps.some(gap => marker.top < gap.bottom - .5 && marker.bottom > gap.top + .5)) && editor.text === text });
   }
   document.querySelector<HTMLElement>('#editor')!.style.transform = '';
   for (const mode of ['todo', 'source'] as const) {
