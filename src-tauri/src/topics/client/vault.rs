@@ -1,5 +1,6 @@
 use super::{decode, Remote, Result, TopicError};
-use crate::topics::{AccountKind, Profile, SignedIn};
+use crate::topics::{AccountKind, Profile, SignedIn, LOCAL_ACTOR};
+use directory::Directory;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -8,6 +9,9 @@ use std::{
     sync::Mutex,
 };
 use tauri::{Manager, Webview};
+
+mod directory;
+pub(super) const EMBEDDED_URL: &str = "taskrail://embedded";
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -31,6 +35,8 @@ use unix::Vault;
 struct Snapshot {
     #[serde(default)]
     agent_services: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<Directory>,
     connections: Vec<ServiceConnection>,
     selected: String,
     enabled: HashSet<String>,
@@ -40,24 +46,40 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             agent_services: HashMap::new(),
+            directory: None,
             connections: Vec::new(),
-            selected: crate::topics::LOCAL_ACTOR.to_owned(),
+            selected: LOCAL_ACTOR.to_owned(),
             enabled: HashSet::new(),
         }
     }
 }
 
 impl Snapshot {
-    fn replace_connections(&mut self, connections: Vec<ServiceConnection>) {
-        let exists =
-            |id: &str| id == crate::topics::LOCAL_ACTOR || connections.iter().any(|c| c.id == id);
+    fn replace_connections(
+        &mut self,
+        connections: Vec<ServiceConnection>,
+        directory: Option<Directory>,
+    ) -> Result<()> {
+        let exists = |id: &str| id == LOCAL_ACTOR || connections.iter().any(|c| c.id == id);
         self.agent_services.retain(|_, scope| exists(scope));
         self.enabled.retain(|id| exists(id));
-        if !exists(&self.selected) {
-            self.selected = crate::topics::LOCAL_ACTOR.to_owned();
-            self.enabled.remove(&self.selected);
+        if let Some(directory) = directory {
+            self.directory = Some(directory);
+        } else {
+            let fallback = !self.selected.is_empty() && !exists(&self.selected);
+            if fallback {
+                self.selected = LOCAL_ACTOR.to_owned();
+                self.enabled.remove(LOCAL_ACTOR);
+            }
+            if let Some(directory) = &mut self.directory {
+                directory.reconcile(&connections, fallback)?;
+            }
+        }
+        if let Some(directory) = &self.directory {
+            self.selected = directory.validate(&connections)?.to_owned();
         }
         self.connections = connections;
+        Ok(())
     }
 }
 
@@ -91,9 +113,20 @@ pub(crate) struct ServiceConnection {
 }
 
 impl Remote {
+    fn validate_endpoint(&self) -> Result<()> {
+        if self.url == EMBEDDED_URL {
+            if self.certificate.is_some() {
+                return Err(invalid());
+            }
+        } else if self.url != self.service_url()?.origin().ascii_serialization() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn scope(&self, account: &str) -> Result<String> {
-        let origin = self.service_url()?.origin().ascii_serialization();
-        if self.url != origin || account.trim().is_empty() {
+        self.validate_endpoint()?;
+        if account.trim().is_empty() || (self.url == EMBEDDED_URL && account == LOCAL_ACTOR) {
             return Err(invalid());
         }
         serde_json::to_string(&(&self.url, &self.certificate, account)).map_err(|_| invalid())
@@ -142,16 +175,13 @@ pub(crate) struct PendingSessions(Mutex<HashMap<String, PendingSession>>);
 
 impl PendingSessions {
     pub(super) fn remember(&self, remote: Remote, signed: &Value) -> Result<()> {
-        let SignedIn {
-            service_key,
-            profile,
-            session,
-        } = decode(signed.clone())?;
-        if session.info.purpose != "session" || profile.kind != AccountKind::User {
+        let signed: SignedIn = decode(signed.clone())?;
+        let session = signed.session;
+        if session.info.purpose != "session" || signed.profile.kind != AccountKind::User {
             return Err(invalid());
         }
-        let scope = remote.scope(&profile.id)?;
-        let key = service_key.ok_or_else(invalid)?;
+        let scope = remote.scope(&signed.profile.id)?;
+        let key = signed.service_key.ok_or_else(invalid)?;
         let uuid = uuid::Uuid::parse_str(&key).map_err(|_| invalid())?;
         if uuid.is_nil() {
             return Err(invalid());
@@ -183,12 +213,21 @@ impl Vault {
             serde_json::from_slice(&bytes).map_err(|_| unavailable())?
         };
         validate(&snapshot.connections).map_err(|_| unavailable())?;
+        if let Some(directory) = &snapshot.directory {
+            let selected = directory
+                .validate(&snapshot.connections)
+                .map_err(|_| unavailable())?;
+            if selected != snapshot.selected {
+                return Err(unavailable());
+            }
+        }
         Ok(snapshot)
     }
 
     fn persist(&self, snapshot: &Snapshot) -> Result<()> {
-        if snapshot.agent_services.is_empty()
-            && snapshot.selected == crate::topics::LOCAL_ACTOR
+        if snapshot.directory.is_none()
+            && snapshot.agent_services.is_empty()
+            && snapshot.selected == LOCAL_ACTOR
             && snapshot.enabled.is_empty()
         {
             if snapshot.connections.is_empty() {
@@ -204,24 +243,27 @@ impl Vault {
         Ok(self.snapshot()?.connections)
     }
 
-    fn write(&self, pending: &PendingSessions, connections: Value) -> Result<()> {
+    fn write(
+        &self,
+        pending: &PendingSessions,
+        connections: Value,
+        directory: Option<Value>,
+    ) -> Result<RegistrationSetting> {
         let next: Vec<ServiceConnection> = decode(connections)?;
         validate(&next)?;
-        if next.is_empty() {
-            let mut issued = pending.0.lock().map_err(|_| unavailable())?;
-            match self.snapshot() {
-                Ok(mut snapshot) => {
-                    snapshot.replace_connections(next);
-                    self.persist(&snapshot)?;
-                }
-                Err(_) => self.clear()?,
-            }
-            issued.clear();
-            return Ok(());
-        }
-        let mut snapshot = self.snapshot()?;
-        let current = &snapshot.connections;
+        let directory = directory.map(Directory::parse).transpose()?;
+        let clear = next.is_empty() && directory.is_none();
         let mut issued = pending.0.lock().map_err(|_| unavailable())?;
+        let mut snapshot = match self.snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(_) if clear => {
+                self.clear()?;
+                issued.clear();
+                return Ok(Snapshot::default().setting());
+            }
+            Err(error) => return Err(error),
+        };
+        let current = &snapshot.connections;
         let mut accepted = Vec::new();
         for item in &next {
             let saved = current.iter().any(|old| {
@@ -242,18 +284,23 @@ impl Vault {
             {
                 return Err(invalid());
             }
-            snapshot.agent_services.retain(|_, scope| scope != &item.id);
-            snapshot
-                .agent_services
-                .insert(verified.service_id.clone(), item.id.clone());
+            if item.remote.url != EMBEDDED_URL {
+                snapshot.agent_services.retain(|_, scope| scope != &item.id);
+                snapshot
+                    .agent_services
+                    .insert(verified.service_id.clone(), item.id.clone());
+            }
             accepted.push(item.id.clone());
         }
-        snapshot.replace_connections(next);
+        snapshot.replace_connections(next, directory)?;
         self.persist(&snapshot)?;
+        if clear {
+            issued.clear();
+        }
         for id in accepted {
             issued.remove(&id);
         }
-        Ok(())
+        Ok(snapshot.setting())
     }
 }
 
@@ -284,7 +331,7 @@ pub(crate) fn agent_services() -> Result<HashMap<String, String>> {
     Ok(index.agent_services)
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RegistrationSetting {
     service_id: String,
@@ -295,7 +342,7 @@ impl Snapshot {
     fn setting(&self) -> RegistrationSetting {
         RegistrationSetting {
             service_id: self.selected.clone(),
-            enabled: self.enabled.contains(&self.selected),
+            enabled: !self.selected.is_empty() && self.enabled.contains(&self.selected),
         }
     }
 }
@@ -303,9 +350,7 @@ impl Snapshot {
 impl Vault {
     fn set_registration(&self, id: String, enabled: Option<bool>) -> Result<RegistrationSetting> {
         let mut snapshot = self.snapshot()?;
-        if id != crate::topics::LOCAL_ACTOR
-            && !snapshot.connections.iter().any(|item| item.id == id)
-        {
+        if id != LOCAL_ACTOR && !snapshot.connections.iter().any(|item| item.id == id) {
             return Err(invalid());
         }
         if let Some(allow) = enabled {
@@ -324,6 +369,9 @@ impl Vault {
                 snapshot.enabled.remove(&id);
             }
         } else {
+            if let Some(directory) = &mut snapshot.directory {
+                directory.select(&id, &snapshot.connections)?;
+            }
             snapshot.selected = id;
         }
         self.persist(&snapshot)?;
@@ -379,9 +427,18 @@ pub(crate) async fn read_topic_connections(webview: Webview) -> Result<Vec<Servi
 }
 
 #[tauri::command]
-pub(crate) async fn write_topic_connections(webview: Webview, connections: Value) -> Result<()> {
+pub(crate) async fn read_service_directory(webview: Webview) -> Result<Option<Directory>> {
+    access(webview, |vault, _| Ok(vault.snapshot()?.directory)).await
+}
+
+#[tauri::command]
+pub(crate) async fn write_topic_connections(
+    webview: Webview,
+    connections: Value,
+    directory: Option<Value>,
+) -> Result<RegistrationSetting> {
     access(webview, move |vault, pending| {
-        vault.write(pending, connections)
+        vault.write(pending, connections, directory)
     })
     .await
 }

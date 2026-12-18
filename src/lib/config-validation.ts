@@ -24,6 +24,9 @@ export function validateAppConfig(value: unknown): AppConfig | null {
   }
   if (value.activeProjectId !== null && value.activeProjectId !== undefined && typeof value.activeProjectId !== 'string') return fail();
   if (value.activeTopicId !== null && value.activeTopicId !== undefined && typeof value.activeTopicId !== 'string') return fail();
+  if (value.lastTopicByScope !== undefined && (!record(value.lastTopicByScope) ||
+    Object.entries(value.lastTopicByScope).some(([scope, id]) =>
+      !nonempty(id) || !(scope === 'local' ? !id.startsWith('r_') : /^r_[a-f0-9]{64}_$/.test(scope) && id.startsWith(scope))))) return fail();
   if (value.legacyMigrationDismissed !== undefined && typeof value.legacyMigrationDismissed !== 'boolean') return fail();
   for (const list of [value.topicOrder, value.pinnedTopicIds, value.importedLegacyKeys]) {
     if (list !== undefined && (!Array.isArray(list) || list.some(item => !nonempty(item)))) return fail();

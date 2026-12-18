@@ -3131,7 +3131,7 @@ describe('主界面多服务接线', () => {
           registrationService = 'local';
           registrationSettings.delete('local');
         }
-        return;
+        return { serviceId: registrationService, enabled: registrationSettings.has(registrationService) };
       }
       if (command === 'read_agent_registration' || command === 'set_agent_registration') {
         if (command === 'read_agent_registration' && rejectRegistrationRead) throw new Error('read failed');

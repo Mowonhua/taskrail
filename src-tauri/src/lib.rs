@@ -398,6 +398,7 @@ pub fn run() {
             #[cfg(windows)] cli_tools::cli_agent_path,
             topics::client::topic_rpc,
             topics::client::vault::read_topic_connections,
+            topics::client::vault::read_service_directory,
             topics::client::vault::write_topic_connections,
             topics::client::vault::read_agent_registration,
             topics::client::vault::set_agent_registration,

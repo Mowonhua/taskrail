@@ -1,3 +1,9 @@
+CREATE TABLE IF NOT EXISTS service_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    service_id TEXT NOT NULL,
+    registration TEXT NOT NULL DEFAULT 'invite' CHECK (registration IN ('closed','invite','open'))
+);
+
 CREATE TABLE IF NOT EXISTS topics (
     id TEXT PRIMARY KEY NOT NULL,
     owner_id TEXT NOT NULL,

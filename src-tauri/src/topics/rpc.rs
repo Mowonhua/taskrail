@@ -23,6 +23,7 @@ use std::sync::Arc;
     deny_unknown_fields
 )]
 pub(super) enum Rpc {
+    ServiceInfo {},
     Register {
         invite: String,
         name: String,
@@ -262,7 +263,6 @@ pub(super) enum Rpc {
 
 pub(super) enum Identity {
     Local,
-    #[cfg(any(test, not(target_os = "android")))]
     Session(String),
 }
 
@@ -312,7 +312,6 @@ impl Rpc {
         let run = |repo: &TopicRepository| {
             let access = match &identity {
                 Identity::Local => repo.local(),
-                #[cfg(any(test, not(target_os = "android")))]
                 Identity::Session(token) => repo.session(token),
             };
             self.execute(repo, access)
@@ -330,6 +329,16 @@ impl Rpc {
 
     pub(super) fn execute(self, repo: &TopicRepository, access: TopicAccess<'_>) -> Result<Value> {
         match self {
+            Self::ServiceInfo {} => Ok(repo.connect()?.query_row(
+                "SELECT service_id, registration FROM service_settings WHERE singleton = 1",
+                [],
+                |row| {
+                    Ok(serde_json::json!({
+                        "serviceId": row.get::<_, String>(0)?,
+                        "registration": row.get::<_, String>(1)?,
+                    }))
+                },
+            )?),
             Self::Register {
                 invite,
                 name,
@@ -540,6 +549,33 @@ mod tests {
         assert_eq!(data(Rpc::parse(revoke.clone()).unwrap()).unwrap(), revoke);
         let update = json!({"action":"update_topic","params":{"input":{"id":"t","name":"a","expectedRevision":1,"archived":false}}});
         assert_eq!(data(Rpc::parse(update.clone()).unwrap()).unwrap(), update);
+    }
+
+    #[test]
+    fn service_identity_survives_reopen_and_embedded_sessions_do_not_borrow_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let open =
+            || crate::topics::backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+        let store = open();
+        let describe = |store: &Arc<LocalStore>| {
+            Rpc::ServiceInfo {}
+                .embedded(store, Identity::Session(String::new()))
+                .unwrap()
+        };
+        let info = describe(&store);
+        assert!(uuid::Uuid::parse_str(info["serviceId"].as_str().unwrap()).is_ok());
+        let invite = store.repo.local().invite().unwrap();
+        let user = store
+            .repo
+            .register(&invite.token, "独立用户", "temporary-password", None)
+            .unwrap();
+        let profile = Rpc::Profile {}
+            .embedded(&store, Identity::Session(user.session.token))
+            .unwrap();
+        assert_eq!(profile["id"], user.profile.id);
+        assert_ne!(profile["id"], "local");
+        drop(store);
+        assert_eq!(info, describe(&open()));
     }
 
     #[test]

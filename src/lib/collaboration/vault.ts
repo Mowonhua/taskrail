@@ -1,10 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import { serviceScopeKey, type ServiceConnection } from './connections';
 import { translate } from '../i18n';
+import type { ServiceDirectory } from './directory';
+
+export interface RegistrationSetting {
+  serviceId: string;
+  enabled: boolean;
+}
 
 export class ConnectionVault {
   private writable = false;
-  private queue = Promise.resolve();
+  private queue: Promise<unknown> = Promise.resolve();
 
   async read(): Promise<ServiceConnection[]> {
     this.writable = false;
@@ -18,13 +24,21 @@ export class ConnectionVault {
     return list;
   }
 
-  async write(list: readonly ServiceConnection[]): Promise<boolean> {
+  async readDirectory(): Promise<ServiceDirectory | null> {
+    this.writable = false;
+    const directory = await invoke<ServiceDirectory | null>('read_service_directory');
+    this.writable = true;
+    return directory;
+  }
+
+  async write(list: readonly ServiceConnection[], directory?: ServiceDirectory): Promise<RegistrationSetting | false> {
     if (!this.writable) return false;
     const connections = list.filter(item => item.kind === 'remote' && item.profile.kind === 'user')
       .map(item => ({ ...item, remote: { ...item.remote }, profile: { ...item.profile } }));
-    this.queue = this.queue.catch(() => {}).then(() => invoke<void>('write_topic_connections', { connections }));
-    await this.queue;
-    return true;
+    const args = directory ? { connections, directory: structuredClone(directory) } : { connections };
+    const result = this.queue.catch(() => {}).then(() => invoke<RegistrationSetting>('write_topic_connections', args));
+    this.queue = result;
+    return result;
   }
 
   async settled(): Promise<void> {

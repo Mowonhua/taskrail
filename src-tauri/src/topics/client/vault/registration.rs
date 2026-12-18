@@ -1,4 +1,4 @@
-use super::{invalid, unavailable, Snapshot, Vault};
+use super::{invalid, unavailable, Snapshot, Vault, EMBEDDED_URL};
 use crate::{
     agent_tools::{ToolError, ToolResult},
     registration_ipc,
@@ -16,16 +16,29 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
+enum Destination {
+    Local(Option<String>),
+    Remote(String, Remote),
+}
+
 impl Snapshot {
-    fn target(self) -> Result<Option<(String, Remote)>> {
-        if !self.enabled.contains(&self.selected) {
+    fn target(self) -> Result<Destination> {
+        if self.selected.is_empty() || !self.enabled.contains(&self.selected) {
             return Err(TopicError::new(
                 "REGISTRATION_DISABLED",
                 "当前服务未允许 Agent 自动注册。请在 Taskrail 的「设置 → 服务」中开启。",
             ));
         }
         if self.selected == LOCAL_ACTOR {
-            return Ok(None);
+            return Ok(Destination::Local(None));
+        }
+        let connection = self
+            .connections
+            .into_iter()
+            .find(|item| item.id == self.selected)
+            .ok_or_else(invalid)?;
+        if connection.remote.url == EMBEDDED_URL {
+            return Ok(Destination::Local(Some(connection.token()?.to_owned())));
         }
         let id = self
             .agent_services
@@ -35,11 +48,7 @@ impl Snapshot {
             .ok_or_else(|| {
                 TopicError::new("SERVICE_UNAVAILABLE", "请在当前服务重新登录后注册 Agent。")
             })?;
-        self.connections
-            .into_iter()
-            .find(|item| item.id == self.selected)
-            .map(|item| Some((id, item.remote)))
-            .ok_or_else(invalid)
+        Ok(Destination::Remote(id, connection.remote))
     }
 }
 
@@ -59,17 +68,22 @@ enum Request {
 }
 
 enum Target {
-    Local { store: Arc<LocalStore>, url: String },
+    Local {
+        store: Arc<LocalStore>,
+        url: String,
+        token: Option<String>,
+    },
     Remote(String, Remote),
 }
 
 impl Target {
     async fn execute(&self, rpc: Rpc) -> ToolResult {
         match self {
-            Self::Local { store, .. } => {
+            Self::Local { store, token, .. } => {
                 let store = store.clone();
+                let identity = token.clone().map_or(Identity::Local, Identity::Session);
                 Ok(
-                    tokio::task::spawn_blocking(move || rpc.embedded(&store, Identity::Local))
+                    tokio::task::spawn_blocking(move || rpc.embedded(&store, identity))
                         .await
                         .map_err(|_| unavailable())??,
                 )
@@ -77,25 +91,23 @@ impl Target {
             Self::Remote(_, remote) => {
                 remote_rpc(json!(remote), json!(rpc))
                     .await
-                    .map_err(|error| {
-                        match error.code.as_str() {
-                            "NAME_TAKEN" => ToolError::new(
-                                "NAME_TAKEN",
-                                "名称已被使用，请选择新名称或使用已有绑定。",
-                            ),
-                            "UNAUTHORIZED" => ToolError::new(
-                                "UNAUTHORIZED",
-                                "当前服务的登录已失效，请在 Taskrail 重新登录。",
-                            ),
-                            "TOPIC_FORBIDDEN" => ToolError::forbidden(),
-                            "TOPIC_INVALID" => {
-                                ToolError::new("TOPIC_INVALID", "请检查 Agent 名称和服务版本。")
-                            }
-                            _ => ToolError::new(
-                                "REGISTRATION_FAILED",
-                                "当前服务请求失败，请检查连接并在 Agent 列表确认创建结果。",
-                            ),
+                    .map_err(|error| match error.code.as_str() {
+                        "NAME_TAKEN" => ToolError::new(
+                            "NAME_TAKEN",
+                            "名称已被使用，请选择新名称或使用已有绑定。",
+                        ),
+                        "UNAUTHORIZED" => ToolError::new(
+                            "UNAUTHORIZED",
+                            "当前服务的登录已失效，请在 Taskrail 重新登录。",
+                        ),
+                        "TOPIC_FORBIDDEN" => ToolError::forbidden(),
+                        "TOPIC_INVALID" => {
+                            ToolError::new("TOPIC_INVALID", "请检查 Agent 名称和服务版本。")
                         }
+                        _ => ToolError::new(
+                            "REGISTRATION_FAILED",
+                            "当前服务请求失败，请检查连接并在 Agent 列表确认创建结果。",
+                        ),
                     })
             }
         }
@@ -163,7 +175,7 @@ async fn handle(app: AppHandle, input: Value) -> ToolResult {
         }
     };
     let desktop = app.clone();
-    let (service_id, remote) = tokio::task::spawn_blocking(move || {
+    let (service_id, destination) = tokio::task::spawn_blocking(move || {
         let state = desktop.state::<FileState>();
         let _guard = state.gate.lock().map_err(|_| unavailable())?;
         let snapshot = Vault::open(&desktop)?.snapshot()?;
@@ -171,11 +183,12 @@ async fn handle(app: AppHandle, input: Value) -> ToolResult {
     })
     .await
     .map_err(|_| unavailable())??;
-    let target = match remote {
-        Some((id, remote)) => Target::Remote(id, remote),
-        None => Target::Local {
+    let target = match destination {
+        Destination::Remote(id, remote) => Target::Remote(id, remote),
+        Destination::Local(token) => Target::Local {
             store: app.state::<Result<Arc<LocalStore>>>().inner().clone()?,
             url: local_endpoint(&app).await?,
+            token,
         },
     };
     let result = target.register(name).await?;

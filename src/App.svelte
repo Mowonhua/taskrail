@@ -609,9 +609,12 @@
     };
   }
 
+  function topicScope(id: string): string {
+    return id.startsWith('r_') ? id.slice(0, id.lastIndexOf('_') + 1) : LOCAL_CONNECTION_ID;
+  }
+
   function libraryFor(id: string): ServiceTopics | undefined {
-    if (!id.startsWith('r_')) return undefined;
-    return libraries.get(id.slice(0, id.lastIndexOf('_') + 1));
+    return libraries.get(topicScope(id));
   }
 
   function inCurrentService(id: string): boolean {
@@ -1279,6 +1282,10 @@
     active.state = editor.state;
     active.ui = editor.getUIState();
     if (active.saver.isPersisted || active.saver.hasLocalChanges) {
+      if (!active.topic.archived) {
+        config.lastTopicByScope ??= {};
+        config.lastTopicByScope[topicScope(active.topic.id)] = active.topic.id;
+      }
       config.projectViews[active.topic.id] = active.topic.id.startsWith('r_')
         ? remoteView(active.ui, getDocumentModel(active.state), getTaskAnchors(active.state), active.topic.revision, false)
         : active.ui;
@@ -2769,8 +2776,9 @@
           scheduleConfig();
         }
         checkGuideSetup();
-        const resumeId = config.activeTopicId ?? undefined;
-        const initialTopic = availableTopics.find(item => item.id === config.activeTopicId) ?? availableTopics[0];
+        const scope = currentLibrary?.prefix ?? LOCAL_CONNECTION_ID;
+        const resumeId = config.lastTopicByScope?.[scope] ?? config.activeTopicId ?? undefined;
+        const initialTopic = availableTopics.find(item => item.id === resumeId) ?? availableTopics[0];
         try {
           if (initialTopic) await openTopic(initialTopic);
           else await openBlankDraft();

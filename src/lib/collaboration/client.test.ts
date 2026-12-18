@@ -7,6 +7,7 @@ import {
 import { ConnectionVault } from './vault';
 import { ServiceTopics } from '../session/service-topics';
 import { createRemoteConnection, serviceScopeKey } from './connections';
+import { restoreDirectory, selectService } from './directory';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 
@@ -21,6 +22,21 @@ describe('原生连接快照', () => {
       profile: { id, kind: 'user', name: '测试', avatar: null },
       session: { id: 's', purpose: 'session', token, expires: 2_000_000_000 },
     });
+
+  it('旧快照按端点合并多个账户，保留所选身份及没有会话的服务', () => {
+    const alice = connection('alice', 'token-a');
+    const bob = connection('bob', 'token-b');
+    const directory = restoreDirectory(null, [alice, bob], bob.id);
+    expect(directory.entries).toHaveLength(2);
+    expect(directory.entries[1].account).toBe(bob.id);
+    expect(directory.current).toBe(directory.entries[1].id);
+    const empty = selectService(directory, { id: crypto.randomUUID(), url: 'https://two.test', label: '空服务' });
+    const restored = restoreDirectory(empty, [alice], bob.id);
+    expect(restored.current).toBe(empty.current);
+    expect(restored.entries[2].account).toBeUndefined();
+    expect(restored.entries[1].account).toBe(alice.id);
+    expect(JSON.stringify(restored)).not.toContain('token-');
+  });
 
   it('读取失败禁止以空快照覆盖凭据，成功后按调用顺序写回不可变快照', async () => {
     const vault = new ConnectionVault();

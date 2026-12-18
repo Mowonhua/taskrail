@@ -3,6 +3,7 @@ import type { PairingPayload, Profile, RemoteService, SignedIn } from './client'
 import { TopicError } from '../topics/errors';
 
 export const LOCAL_CONNECTION_ID = 'local';
+export const EMBEDDED_URL = 'taskrail://embedded';
 const MAX_PAIRING_LENGTH = 24 * 1024;
 const MAX_CERTIFICATE_LENGTH = 16 * 1024;
 const MAX_AVATAR_BYTES = 192 * 1024;
@@ -68,13 +69,15 @@ export function validateCertificate(raw?: string | null): string | undefined {
 }
 
 export function serviceDisplayLabel(url: string): string {
+  if (url === EMBEDDED_URL) return translate('本机内嵌');
   return new URL(normalizeServiceUrl(url)).host;
 }
 
 export function serviceScopeKey(remote: RemoteService | null, accountId: string): ServiceScopeKey {
   if (!accountId.trim()) throw new TopicError('UNAUTHORIZED', translate('请重新登录。'));
   if (!remote && accountId === LOCAL_CONNECTION_ID) return LOCAL_CONNECTION_ID;
-  return JSON.stringify([remote ? normalizeServiceUrl(remote.url) : null, remote?.certificate?.trim() || null, accountId]);
+  const origin = remote?.url === EMBEDDED_URL ? EMBEDDED_URL : remote ? normalizeServiceUrl(remote.url) : null;
+  return JSON.stringify([origin, remote?.certificate?.trim() || null, accountId]);
 }
 
 export function createLocalConnection(profile: Profile, label = translate('本机内嵌')): ServiceConnection {
@@ -95,7 +98,7 @@ export function createRemoteConnection(
   if (signedIn.profile.kind !== 'user' || !signedIn.session.token?.trim()) {
     throw new TopicError('UNAUTHORIZED', translate('请重新登录。'));
   }
-  const url = normalizeServiceUrl(remote.url);
+  const url = remote.url === EMBEDDED_URL ? EMBEDDED_URL : normalizeServiceUrl(remote.url);
   const certificate = validateCertificate(remote.certificate);
   const scopedRemote: RemoteService = {
     url,

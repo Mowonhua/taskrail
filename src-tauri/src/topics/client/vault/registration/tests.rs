@@ -50,7 +50,7 @@ async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
             "sessionId":signed.session.info.id, "sessionExpires":signed.session.info.expires,
         }));
     }
-    vault.write(&pending, json!(connections)).unwrap();
+    vault.write(&pending, json!(connections), None).unwrap();
     let alice = connections[0]["id"].as_str().unwrap().to_owned();
     let bob = connections[1]["id"].as_str().unwrap().to_owned();
     assert!(!vault.set_registration(alice.clone(), None).unwrap().enabled);
@@ -60,7 +60,9 @@ async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
     assert_eq!(captured.setting().service_id, alice);
     assert!(!vault.set_registration(bob.clone(), None).unwrap().enabled);
     assert!(vault.set_registration(alice.clone(), Some(true)).is_err());
-    let (id, remote) = captured.target().unwrap().unwrap();
+    let Destination::Remote(id, remote) = captured.target().unwrap() else {
+        panic!("应使用远端账户");
+    };
     let target = Target::Remote(id, remote);
     let ticket = target.register("Scout".into()).await.unwrap();
     assert_eq!(ticket["serviceId"].as_str().unwrap().len(), 64);
@@ -111,7 +113,9 @@ async fn desktop_scope_is_persistent_and_never_falls_back_on_remote_failure() {
     );
     assert!(store.repo.local().agents().unwrap().is_empty());
     assert!(vault.set_registration(alice, None).unwrap().enabled);
-    vault.write(&pending, json!([connections[1]])).unwrap();
+    vault
+        .write(&pending, json!([connections[1]]), None)
+        .unwrap();
     let reset = vault.snapshot().unwrap();
     assert_eq!(reset.selected, "local");
     assert!(!reset.setting().enabled);
@@ -145,7 +149,7 @@ async fn remote_binding_tracks_authenticated_service_without_desktop() {
             "id":id, "kind":"remote", "label":"Alice", "profile":signed.profile,
             "remote":{"url":url,"token":signed.session.token},
             "sessionId":signed.session.info.id, "sessionExpires":signed.session.info.expires,
-        }])).unwrap();
+        }]), None).unwrap();
         id
     };
     let mut first = Service::default();
@@ -153,7 +157,10 @@ async fn remote_binding_tracks_authenticated_service_without_desktop() {
     let scope = connect(&first);
     vault.set_registration(scope.clone(), None).unwrap();
     vault.set_registration(scope, Some(true)).unwrap();
-    let (service_id, remote) = vault.snapshot().unwrap().target().unwrap().unwrap();
+    let Destination::Remote(service_id, remote) = vault.snapshot().unwrap().target().unwrap()
+    else {
+        panic!("应使用远端账户");
+    };
     let ticket = Target::Remote(service_id, remote)
         .register("Scout".into())
         .await
@@ -174,13 +181,74 @@ async fn remote_binding_tracks_authenticated_service_without_desktop() {
         let profile = json!({"action":"profile","params":{}});
         assert_eq!(agent.call(profile.clone()).await.unwrap()["id"], ticket["agentId"]);
         verify_record(root, &ticket);
-        vault.write(&pending, json!([])).unwrap();
+        vault.write(&pending, json!([]), None).unwrap();
         assert_eq!(agent.call(profile).await.unwrap_err().code, "SERVICE_UNAVAILABLE");
         assert!(matches!(BoundAgent::open_at(id, root).await, Err(e) if e.code == "SERVICE_UNAVAILABLE"));
         connect(&second);
         let resumed = BoundAgent::open_at(id, root).await.unwrap();
         assert!(resumed.unregister().await.unwrap().1);
     }).await;
+}
+
+#[tokio::test]
+async fn embedded_registration_uses_the_selected_user_session_and_loopback_address() {
+    let dir = tempdir().unwrap();
+    let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+    let vault = Vault::at(dir.path().into());
+    let pending = PendingSessions::default();
+    let endpoint = json!({"url":EMBEDDED_URL});
+    let owner_code = store.repo.local().pairing_code().unwrap();
+    let owner = store.repo.pair(&owner_code.token).unwrap();
+    assert!(pending
+        .remember(
+            serde_json::from_value(endpoint.clone()).unwrap(),
+            &json!(owner)
+        )
+        .is_err());
+
+    let invitation = store.repo.local().invite().unwrap();
+    let signed = store
+        .repo
+        .register(&invitation.token, "Alice", "test password", None)
+        .unwrap();
+    pending
+        .remember(serde_json::from_value(endpoint).unwrap(), &json!(signed))
+        .unwrap();
+    let id = json!([EMBEDDED_URL, null, signed.profile.id]).to_string();
+    let connections = json!([{
+        "id":id, "kind":"remote", "label":"Alice", "profile":signed.profile,
+        "remote":{"url":EMBEDDED_URL,"token":signed.session.token},
+        "sessionId":signed.session.info.id, "sessionExpires":signed.session.info.expires,
+    }]);
+    let directory = json!({"current":"local", "entries":[
+        {"id":"local", "label":"本机", "url":EMBEDDED_URL, "account":id}
+    ]});
+    let setting = vault.write(&pending, connections, Some(directory)).unwrap();
+    assert_eq!(setting.service_id, id);
+    assert!(!setting.enabled);
+    vault.set_registration(id, Some(true)).unwrap();
+    let Destination::Local(token) = vault.snapshot().unwrap().target().unwrap() else {
+        panic!("应使用本机会话");
+    };
+    let mut service = Service::default();
+    service.start(store.clone(), false).await.unwrap();
+    let url = service.loopback_url().unwrap();
+    let target = Target::Local {
+        store: store.clone(),
+        url: url.clone(),
+        token,
+    };
+    let ticket = target.register("Scout".into()).await.unwrap();
+    assert_eq!(ticket["serviceId"], LOCAL_ACTOR);
+    assert_eq!(ticket["url"], url);
+    let user = store.repo.session(&signed.session.token);
+    assert!(user.agents().unwrap()[0].rights.can_manage);
+    assert!(store.repo.local().agents().unwrap().is_empty());
+    user.logout().unwrap();
+    assert_eq!(
+        target.register("Forbidden".into()).await.unwrap_err().code,
+        "UNAUTHORIZED"
+    );
 }
 
 #[tokio::test]
@@ -194,6 +262,7 @@ async fn paired_binding_follows_desktop_restart_and_releases_name() {
     let original = Target::Local {
         store: store.clone(),
         url: first.loopback_url().unwrap(),
+        token: None,
     };
     let ticket = original.register("小岚".into()).await.unwrap();
     let id = ticket["bindingId"].as_str().unwrap();
@@ -249,7 +318,11 @@ async fn paired_binding_follows_desktop_restart_and_releases_name() {
             let (removed, cleaned) = reopened.unregister().await.unwrap();
             assert_eq!(removed, ticket["agentId"]);
             assert!(cleaned);
-            let target = Target::Local { store, url };
+            let target = Target::Local {
+                store,
+                url,
+                token: None,
+            };
             let next = target.register("小岚".into()).await.unwrap();
             assert_ne!(next["agentId"], ticket["agentId"]);
             finish(next, "taskrail-agent", dir.path()).await.unwrap();
@@ -271,6 +344,7 @@ async fn local_registration_exchanges_a_private_ticket_over_the_user_pipe() {
     let target = Arc::new(Target::Local {
         store: store.clone(),
         url,
+        token: None,
     });
     let listener = tokio::spawn(async move {
         registration_ipc::serve_at(&endpoint, move |input| {

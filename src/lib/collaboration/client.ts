@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { normalizePairing, normalizeServiceUrl, validateCertificate } from './connections';
+import { EMBEDDED_URL, normalizePairing, normalizeServiceUrl, validateCertificate } from './connections';
 import { translate } from '../i18n';
 import { normalizeTopicError, TopicError } from '../topics/errors';
 import type { GrantedSave, LiveDocument } from '../live/protocol';
@@ -138,7 +138,7 @@ function assertNativeRuntime(): void {
 
 export function sanitizeRemote(remote?: RemoteService | null): RemoteService | null {
   if (remote == null) return null;
-  const url = normalizeServiceUrl(remote.url);
+  const url = remote.url === EMBEDDED_URL ? EMBEDDED_URL : normalizeServiceUrl(remote.url);
   const certificate = validateCertificate(remote.certificate);
   return {
     url,

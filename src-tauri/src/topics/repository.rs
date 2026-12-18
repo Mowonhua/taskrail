@@ -56,6 +56,10 @@ impl TopicRepository {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute(
+            "INSERT OR IGNORE INTO service_settings(singleton, service_id) VALUES (1, ?1)",
+            [uuid::Uuid::new_v4().to_string()],
+        )?;
         tx.execute_batch(include_str!("assignments.sql"))?;
         tx.execute_batch(include_str!("discussion.sql"))?;
         super::reading::purge(&tx)?;

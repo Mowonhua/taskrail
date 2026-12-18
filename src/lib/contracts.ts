@@ -34,6 +34,7 @@ export interface AppConfig {
   onboarding?: import('./onboarding').GuideProgress;
   projects: Project[]; activeProjectId: string | null; preferences: Preferences; projectViews: Record<string, ProjectView>;
   activeTopicId?: string | null;
+  lastTopicByScope?: Record<string, string>;
   topicOrder?: string[];
   pinnedTopicIds?: string[];
   /** 已完成迁入的旧版文件规范键；保留原始 projects 与 inspiration 以便随时续迁。 */
