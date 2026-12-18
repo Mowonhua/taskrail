@@ -300,7 +300,7 @@
     const current = activeConnection;
     if (!target || !current) return;
     void runTask(async signal => {
-      const url = nextUrl ?? target.url;
+      const url = nextUrl ?? pairing?.url ?? target.url;
       const credential = nextUrl && pairing ? pairing.credential : await createPairingCode(current.remote);
       if (signal.aborted) return;
       const text = encodePairingPayload({ url, certificate: target.certificate, code: credential.token });

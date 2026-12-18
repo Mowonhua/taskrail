@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
+import QRCode from 'qrcode';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { clipboard } from '../clipboard';
 import { AgentPanel, ServicePanel, SharePanel, serviceScopeKey, type Profile, type RemoteService } from './index';
@@ -123,7 +124,8 @@ describe('服务与连接', () => {
 
   it('手动开启局域网后二维码只包含 HTTPS 地址、证书和一次性配对码', async () => {
     replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
-    replies.start_topic_service = { running: true, lan: true, urls: [pair.url, 'http://127.0.0.1'], certificate: pair.certificate };
+    const alternate = 'https://192.168.52.1:8421';
+    replies.start_topic_service = { running: true, lan: true, urls: [pair.url, alternate, 'http://127.0.0.1'], certificate: pair.certificate };
     replies.pairing_code = { ...session, purpose: 'pair', token: pair.code };
     replies.stop_topic_service = { running: false, lan: false, urls: [] };
     component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
@@ -154,6 +156,20 @@ describe('服务与连接', () => {
     await vi.waitFor(() => expect(button('复制配对信息').disabled).toBe(false));
     expect(target.querySelector('.toast')).toBeNull();
     expect(clipboard.writeText).toHaveBeenCalledWith(JSON.stringify(pair));
+    const address = target.querySelector<HTMLSelectElement>('dialog select')!;
+    expect(address.value).toBe(pair.url);
+    address.value = alternate;
+    flushSync(() => address.dispatchEvent(new Event('change', { bubbles: true })));
+    await vi.waitFor(() => expect(button('刷新二维码').disabled).toBe(false));
+    expect(QRCode.toDataURL).toHaveBeenLastCalledWith(JSON.stringify({ ...pair, url: alternate }), expect.anything());
+    replies.pairing_code = { ...session, purpose: 'pair', token: 'renewed' };
+    click('刷新二维码');
+    await vi.waitFor(() => expect(button('复制配对信息').disabled).toBe(false));
+    const refreshed = JSON.stringify({ ...pair, url: alternate, code: 'renewed' });
+    expect(QRCode.toDataURL).toHaveBeenLastCalledWith(refreshed, expect.anything());
+    click('复制配对信息');
+    await vi.waitFor(() => expect(button('复制配对信息').disabled).toBe(false));
+    expect(clipboard.writeText).toHaveBeenLastCalledWith(refreshed);
     vi.mocked(clipboard.writeText).mockRejectedValueOnce(new Error('剪贴板暂不可用'));
     click('复制配对信息');
     await vi.waitFor(() => expect(target.querySelector('dialog .toast > span')?.textContent).toBe('剪贴板暂不可用'));

@@ -30,6 +30,35 @@ fn lan_ip(ip: IpAddr) -> bool {
     matches!(ip, IpAddr::V4(v4) if v4.is_private() || v4.is_link_local())
 }
 
+#[cfg(windows)]
+fn default_route_ip(interfaces: &[if_addrs::Interface]) -> Option<IpAddr> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::GetBestInterface;
+
+    let mut index = 0;
+    if unsafe { GetBestInterface(0, &mut index) } != 0 {
+        return None;
+    }
+    interfaces
+        .iter()
+        .find(|interface| interface.index == Some(index) && lan_ip(interface.ip()))
+        .map(if_addrs::Interface::ip)
+}
+
+#[cfg(not(windows))]
+fn default_route_ip(_: &[if_addrs::Interface]) -> Option<IpAddr> {
+    // UDP connect 只让系统选择出站地址，不向文档保留地址发送数据。
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+fn order_pairing_addresses(ips: &mut [IpAddr], preferred: Option<IpAddr>) {
+    ips.sort_by_key(|ip| {
+        let link_local = matches!(ip, IpAddr::V4(v4) if v4.is_link_local());
+        (Some(*ip) != preferred, link_local)
+    });
+}
+
 fn unavailable(_: std::io::Error) -> TopicError {
     TopicError::new("TOPIC_LISTEN", "无法监听主题服务地址。")
 }
@@ -80,10 +109,8 @@ impl Service {
             if let Some(cert) = &listener.certificate {
                 info.lan = true;
                 info.certificate = Some(cert.clone());
-                info.urls.insert(0, listener.url.clone());
-            } else {
-                info.urls.push(listener.url.clone());
             }
+            info.urls.push(listener.url.clone());
         }
         info
     }
@@ -99,10 +126,10 @@ impl Service {
             self.close(true).await;
         } else if !self.info().lan {
             let (ips, tls) = spawn_blocking(move || {
-                let mut ips: Vec<_> = if_addrs::get_if_addrs()
-                    .map_err(unavailable)?
-                    .into_iter()
-                    .map(|i| i.ip())
+                let interfaces = if_addrs::get_if_addrs().map_err(unavailable)?;
+                let mut ips: Vec<_> = interfaces
+                    .iter()
+                    .map(if_addrs::Interface::ip)
                     .filter(|ip| lan_ip(*ip))
                     .collect();
                 ips.sort_unstable();
@@ -110,7 +137,9 @@ impl Service {
                 if ips.is_empty() {
                     return Err(TopicError::new("TOPIC_LISTEN", "没有可用的局域网地址。"));
                 }
+                // 证书按有序地址集合复用，默认路由变化不能改变证书。
                 let tls = tls::identity(&store.repo, &ips)?;
+                order_pairing_addresses(&mut ips, default_route_ip(&interfaces));
                 Ok((ips, tls))
             })
             .await
@@ -119,7 +148,7 @@ impl Service {
             for ip in ips {
                 listeners.push(Listener::bind(ip, backend.clone(), Some(&tls)).await?);
             }
-            self.listeners.extend(listeners);
+            self.listeners.splice(..0, listeners);
         }
         Ok(self.info())
     }
@@ -182,4 +211,19 @@ pub async fn run_standalone(
         result = server => result.map_err(unavailable),
         result = tokio::signal::ctrl_c() => result.map_err(TopicError::storage),
     }
+}
+
+#[test]
+fn pairing_prefers_the_default_route_among_listening_addresses() {
+    let wifi = IpAddr::from([192, 168, 31, 10]);
+    let vm = IpAddr::from([192, 168, 131, 1]);
+    let link = IpAddr::from([169, 254, 1, 2]);
+    let wsl = IpAddr::from([172, 30, 32, 1]);
+    let mut ips = [link, wsl, wifi, vm];
+    order_pairing_addresses(&mut ips, Some(wifi));
+    assert_eq!(ips, [wifi, wsl, vm, link]);
+
+    let mut ips = [link, wsl, vm];
+    order_pairing_addresses(&mut ips, Some(wifi));
+    assert_eq!(ips, [wsl, vm, link]);
 }
