@@ -17,16 +17,16 @@ try {
         url.search = new URLSearchParams({ theme, mode });
         if (mobile) url.searchParams.set('mobile', '');
         await page.goto(url.href);
-        await dialog.getByRole('button', { name: '配对设备', exact: true }).click();
-        const pairing = dialog.getByRole('textbox', { name: '配对信息' });
+        await dialog.getByRole('button', { name: '添加服务', exact: true }).click();
+        const pairing = dialog.getByRole('textbox', { name: '服务信息' });
         assert(await pairing.evaluate(input => {
           const pane = input.closest('.tr-subpage');
           return input.offsetWidth === pane.clientWidth && pane.scrollWidth === pane.clientWidth;
-        }), `${theme}/${mode} 配对输入框应占满二级页面内容宽度且不横向溢出`);
+        }), `${theme}/${mode} 服务输入框应占满二级页面内容宽度且不横向溢出`);
         if (mobile) {
           assert.equal(await dialog.getByText('编辑资料', { exact: true }).count(), 0);
           await dialog.getByRole('button', { name: '扫描二维码' }).click();
-          assert.equal(await dialog.getByRole('alert').innerText(), '局域网权限已拒绝，请在系统设置中允许后重试');
+          assert.equal(await dialog.locator('.toast[role=status]').innerText(), '局域网权限已拒绝，请在系统设置中允许后重试');
           await dialog.getByRole('button', { name: '返回' }).click();
           await dialog.locator('.tr-connections .icon-button').first().click();
           assert(await dialog.evaluate(node => {
@@ -36,19 +36,19 @@ try {
           }), `${theme}/${mode} 手机滚动条不得占据布局宽度`);
         } else {
           await page.keyboard.press('Escape');
-          await dialog.getByRole('button', { name: '生成配对二维码' }).click();
-          const code = dialog.getByRole('button', { name: '放大配对二维码', exact: true });
+          await dialog.getByRole('button', { name: '服务二维码' }).click();
+          const code = dialog.getByRole('button', { name: '放大二维码', exact: true });
           const image = code.locator('img');
           await image.waitFor();
           assert.equal((await image.boundingBox()).width, 320);
-          const zoom = dialog.getByRole('button', { name: '关闭放大的配对二维码' });
+          const zoom = dialog.getByRole('button', { name: '关闭放大的二维码' });
           for (const close of ['Escape', 'click']) {
             await code.click();
             assert.equal(await zoom.locator('img').getAttribute('src'), await image.getAttribute('src'));
             if (close === 'Escape') await page.keyboard.press('Escape');
             else await zoom.click();
             assert.equal(await zoom.count(), 0);
-            assert(await image.isVisible(), '关闭放大层后配对面板保持打开');
+            assert(await image.isVisible(), '关闭放大层后连接面板保持打开');
           }
           if (mode === 'light') await page.mouse.click(10, 10);
           else await page.keyboard.press('Escape');

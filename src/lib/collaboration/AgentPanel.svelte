@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getAbortSignal, untrack, type Snippet } from 'svelte';
+  import { getAbortSignal, untrack } from 'svelte';
   import Toast from '../Toast.svelte';
   import AgentPermission from './AgentPermission.svelte';
   import ProjectIcon from '../ProjectIcon.svelte';
@@ -35,7 +35,6 @@
 
   export interface Props {
     remote: RemoteService | null;
-    servicePicker?: Snippet;
     serviceKey?: string;
     registeredAgentId?: string;
     native?: boolean;
@@ -45,7 +44,6 @@
 
   let {
     remote,
-    servicePicker,
     serviceKey = '',
     registeredAgentId,
     native: enabled = true,
@@ -573,7 +571,6 @@
     {#if !native}
       <p class="tr-collab-note" role="status">{$t('Agent 管理仅在原生应用中可用。')}</p>
     {:else}
-      {@render servicePicker?.()}
       {#if listFailed || (selectedAgent?.rights.canManage && !grantsLoading && !grantList)}
         <button type="button" class="tr-collab-btn" disabled={working || loading}
           onclick={() => runTask(signal => loadAgentList(signal, selectedAgentId ?? undefined))}>

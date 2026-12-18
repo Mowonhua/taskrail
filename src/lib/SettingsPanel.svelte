@@ -61,6 +61,9 @@
     { id: 'system', label: $t('系统'), icon: 'lucide:settings-2' },
   ]);
   let selected = $state<string>(untrack(() => startPage));
+  export function openAccount() {
+    selected = 'account';
+  }
   const page = $derived(pages.find(item => item.id === (['updates', 'cli', 'skill'].includes(selected) ? 'system' : selected)) ?? pages[0]);
 
   function navigate(event: KeyboardEvent, index: number) {

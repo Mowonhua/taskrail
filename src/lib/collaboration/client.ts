@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { EMBEDDED_URL, normalizePairing, normalizeServiceUrl, validateCertificate } from './connections';
+import { EMBEDDED_URL, normalizeServicePayload, normalizeServiceUrl, validateCertificate } from './connections';
 import { translate } from '../i18n';
 import { normalizeTopicError, TopicError } from '../topics/errors';
 import type { GrantedSave, LiveDocument } from '../live/protocol';
@@ -96,20 +96,22 @@ export interface ServiceInfo {
   certificate?: string;
 }
 
-export interface PairingPayload {
+export interface ServicePayload {
   url: string;
   certificate?: string;
-  code: string;
+  invite?: string;
 }
 
 export type TopicRpcAction =
   | 'register'
   | 'login'
-  | 'pair'
+  | 'service_info'
+  | 'account_info'
+  | 'set_registration_policy'
+  | 'set_local_password'
   | 'profile'
   | 'update_profile'
   | 'invite'
-  | 'pairing_code'
   | 'credentials'
   | 'revoke'
   | 'logout'
@@ -268,17 +270,20 @@ function publicEndpoint({ url, certificate }: RemoteService): RemoteService {
 }
 
 export async function describeService(target: RemoteService): Promise<ServiceDescription> {
-  const remote = target.certificate?.startsWith('sha256:')
-    ? { url: normalizeServiceUrl(target.url), certificate: target.certificate }
-    : sanitizeRemote(publicEndpoint(target));
+  const remote: RemoteService = target.url === EMBEDDED_URL
+    ? { url: EMBEDDED_URL }
+    : normalizeServicePayload(publicEndpoint(target));
   const info = await serviceCommand<ServiceDescription>('topic_rpc', {
     request: { action: 'service_info', params: {} }, remote,
   });
-  if (!info?.serviceId || !['closed', 'invite', 'open'].includes(info.registration) ||
-      (target.certificate && !info.verifiedCertificate)) {
+  if (typeof info?.serviceId !== 'string' || !info.serviceId.trim() ||
+      info.serviceId === 'local' || info.serviceId.startsWith('legacy:') ||
+      !['closed', 'invite', 'open'].includes(info.registration) ||
+      (info.verifiedCertificate != null && typeof info.verifiedCertificate !== 'string') ||
+      (remote.certificate && !info.verifiedCertificate?.trim())) {
     throw new TopicError('TOPIC_PROTOCOL', translate('主题服务响应无效。'));
   }
-  return info;
+  return { ...info, verifiedCertificate: validateCertificate(info.verifiedCertificate) };
 }
 
 export function fetchAccountInfo(remote: RemoteService | null): Promise<AccountInfo> {
@@ -314,11 +319,6 @@ export function loginAccount(
   return rpc<SignedIn>('login', { name: params.name.trim(), password: params.password }, publicEndpoint(remote));
 }
 
-export async function pairDevice(code: string, remote: RemoteService): Promise<SignedIn & { verifiedCertificate?: string | null }> {
-  const { code: token, ...target } = normalizePairing({ ...remote, code });
-  return serviceCommand('topic_rpc', { request: { action: 'pair', params: { code: token } }, remote: target });
-}
-
 export function fetchProfile(remote?: RemoteService | null): Promise<Profile> {
   return rpc<Profile>('profile', {}, remote);
 }
@@ -335,10 +335,6 @@ export function updateProfile(
 
 export function createInvite(remote?: RemoteService | null): Promise<Credential> {
   return rpc<Credential>('invite', {}, remote);
-}
-
-export function createPairingCode(remote?: RemoteService | null): Promise<Credential> {
-  return rpc<Credential>('pairing_code', {}, remote);
 }
 
 export function listCredentials(remote?: RemoteService | null): Promise<CredentialInfo[]> {

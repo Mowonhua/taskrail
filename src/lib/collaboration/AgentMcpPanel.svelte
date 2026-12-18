@@ -15,7 +15,7 @@
     revokeAgentSession, rotateAgentSession,
     type AgentBinding, type AgentPairing, type Profile, type RemoteService, type SignedIn,
   } from './client';
-  import { normalizeServiceUrl, validateCertificate } from './connections';
+  import { EMBEDDED_URL, normalizeServiceUrl, validateCertificate } from './connections';
 
   type Transport = 'stdio' | 'http';
   type Endpoint = { url: string; certificate?: string };
@@ -110,7 +110,7 @@
   }
 
   async function readEndpoint(target: RemoteService | null): Promise<Endpoint | null> {
-    if (target) return { url: normalizeServiceUrl(target.url), certificate: validateCertificate(target.certificate) };
+    if (target && target.url !== EMBEDDED_URL) return { url: normalizeServiceUrl(target.url), certificate: validateCertificate(target.certificate) };
     const service = await getTopicServiceInfo();
     if (!service.running || !service.urls[0]) return null;
     return { url: normalizeServiceUrl(service.urls[0]), certificate: validateCertificate(service.certificate) };
@@ -468,7 +468,7 @@
           : timedOut ? $t('上次的指引已失效，请复制新指引发给目标 Bot。')
           : $t('请将指引发给目标 Bot。一次性凭证在复制后 10 分钟内有效。')}
       </p>
-      {#if !remote && endpoint?.url.startsWith('http:')}
+      {#if (!remote || remote.url === EMBEDDED_URL) && endpoint?.url.startsWith('http:')}
         <p class="tr-collab-note">{$t('此地址仅供同一台机器上的 Bot 使用。其他设备请用「局域网」模式。')}</p>
       {/if}
     {/if}

@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
-  getTopicServiceInfo, loginAccount, pairDevice, registerAccount, RemoteTopicPort, rpc,
+  describeService, getTopicServiceInfo, loginAccount, registerAccount, RemoteTopicPort, rpc,
   startTopicService, stopTopicService,
 } from './client';
 import { ConnectionVault } from './vault';
 import { ServiceTopics } from '../session/service-topics';
-import { createRemoteConnection, serviceScopeKey } from './connections';
+import { createRemoteConnection, decodeServicePayload, encodeServicePayload, serviceScopeKey } from './connections';
 import { restoreDirectory, selectService } from './directory';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
@@ -125,18 +125,37 @@ describe('协作服务 IPC', () => {
     ].map(request => ['topic_rpc', { request, remote: initial }]));
   });
 
-  it('配对和登录只向所选地址发送对应凭据', async () => {
+  it('服务信息只保留地址、证书和可选邀请码，拒绝旧配对码与损坏的指纹', async () => {
+    const service = { url: 'https://one.test', invite: 'invite' };
+    const input = { ...service, code: 'old', token: 'secret' };
+    expect(JSON.parse(await encodeServicePayload(input))).toEqual(service);
+    expect(decodeServicePayload(JSON.stringify({ ...service, token: 'old' }))).toEqual(service);
+    expect(() => decodeServicePayload(JSON.stringify(input))).toThrow();
+    expect(() => decodeServicePayload(JSON.stringify({ ...service, invite: 45 }))).toThrow();
+    expect(() => decodeServicePayload(JSON.stringify({ ...service, certificate: 'sha256:AA==' }))).toThrow();
+    await expect(describeService({ ...service, certificate: 'sha256:AA==' })).rejects.toMatchObject({ code: 'TOPIC_INVALID' });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('服务探测、注册和登录不发送旧会话或附带的邀请码', async () => {
     const endpoint = { url: 'https://one.test', certificate: 'YQ==' };
     const remote = { ...endpoint, token: 'old' };
     const login = { name: '小满', password: 'long password' };
-    await pairDevice('pair', remote);
+    const info = { serviceId: crypto.randomUUID(), registration: 'invite', verifiedCertificate: 'YQ==' };
+    vi.mocked(invoke).mockResolvedValueOnce(info);
+    const input = { ...remote, invite: 'secret' };
+    await expect(describeService(input)).resolves.toEqual(info);
     await loginAccount(login, remote);
     await registerAccount({ ...login, invite: 'code' }, remote);
     expect(vi.mocked(invoke).mock.calls).toEqual([
-      { action: 'pair', params: { code: 'pair' } },
+      { action: 'service_info', params: {} },
       { action: 'login', params: login },
       { action: 'register', params: { ...login, invite: 'code' } },
     ].map(request => ['topic_rpc', { request, remote: endpoint }]));
+    vi.mocked(invoke).mockResolvedValueOnce({ ...info, verifiedCertificate: null });
+    await expect(describeService(remote)).rejects.toMatchObject({ code: 'TOPIC_PROTOCOL' });
+    vi.mocked(invoke).mockResolvedValueOnce({ ...info, serviceId: 'legacy:one' });
+    await expect(describeService(remote)).rejects.toMatchObject({ code: 'TOPIC_PROTOCOL' });
     vi.mocked(invoke).mockClear();
     for (const url of ['http://one.test', 'https://a:b@one.test', 'https://one.test/a', 'https://one.test?token=x']) {
       await expect(rpc('profile', {}, { ...remote, url })).rejects.toMatchObject({ code: 'TOPIC_INVALID' });

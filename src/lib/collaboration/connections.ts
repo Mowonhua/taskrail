@@ -1,10 +1,10 @@
 import { translate } from '../i18n';
-import type { PairingPayload, Profile, RemoteService, SignedIn } from './client';
+import type { ServicePayload, Profile, RemoteService, SignedIn } from './client';
 import { TopicError } from '../topics/errors';
 
 export const LOCAL_CONNECTION_ID = 'local';
 export const EMBEDDED_URL = 'taskrail://embedded';
-const MAX_PAIRING_LENGTH = 24 * 1024;
+const MAX_SERVICE_PAYLOAD_LENGTH = 24 * 1024;
 const MAX_CERTIFICATE_LENGTH = 16 * 1024;
 const MAX_AVATAR_BYTES = 192 * 1024;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -137,55 +137,58 @@ export function applyConnectionChange(
   return list.filter(item => item !== current);
 }
 
-export function normalizePairing(payload: PairingPayload): PairingPayload {
+export function normalizeServicePayload(payload: ServicePayload): ServicePayload {
   const url = normalizeServiceUrl(payload.url);
-  const code = payload.code.trim();
-  if (!code || code.length > 512 || /[\u0000-\u001f\u007f]/.test(code)) {
-    throw new TopicError('TOPIC_INVALID', translate('配对码无效。'));
-  }
   const pin = payload.certificate?.trim();
+  let certificate: string | undefined;
   if (pin?.startsWith('sha256:')) {
     if (!url.startsWith('https:') || !/^sha256:[A-Za-z0-9+/]{43}=$/.test(pin)) {
-      throw new TopicError('TOPIC_INVALID', translate('配对信息中的证书格式无效。'));
+      throw new TopicError('TOPIC_INVALID', translate('服务信息中的证书格式无效。'));
     }
-    return { url, certificate: pin, code };
+    certificate = pin;
+  } else {
+    certificate = validateCertificate(pin);
   }
-  const certificate = validateCertificate(pin);
-  return certificate ? { url, certificate, code } : { url, code };
+  const invite = payload.invite?.trim();
+  if (payload.invite !== undefined && (!invite || invite.length > 512 || /[\u0000-\u001f\u007f]/.test(invite))) {
+    throw new TopicError('TOPIC_INVALID', translate('邀请码无效。'));
+  }
+  return { url, ...(certificate ? { certificate } : {}), ...(invite ? { invite } : {}) };
 }
 
-export async function encodePairingPayload(payload: PairingPayload): Promise<string> {
-  const pairing = normalizePairing(payload);
-  if (pairing.certificate && !pairing.certificate.startsWith('sha256:')) {
-    const der = Uint8Array.from(atob(pairing.certificate), char => char.charCodeAt(0));
+export async function encodeServicePayload(payload: ServicePayload): Promise<string> {
+  const service = normalizeServicePayload(payload);
+  if (service.certificate && !service.certificate.startsWith('sha256:')) {
+    const der = Uint8Array.from(atob(service.certificate), char => char.charCodeAt(0));
     const digest = await crypto.subtle.digest('SHA-256', der);
-    pairing.certificate = 'sha256:' + btoa(String.fromCharCode(...new Uint8Array(digest)));
+    service.certificate = 'sha256:' + btoa(String.fromCharCode(...new Uint8Array(digest)));
   }
-  return JSON.stringify(pairing);
+  return JSON.stringify(service);
 }
 
-export function decodePairingPayload(text: string): PairingPayload {
+export function decodeServicePayload(text: string): ServicePayload {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > MAX_PAIRING_LENGTH) {
-    throw new TopicError('TOPIC_INVALID', translate('配对信息无效或过长。'));
+  if (!trimmed || trimmed.length > MAX_SERVICE_PAYLOAD_LENGTH) {
+    throw new TopicError('TOPIC_INVALID', translate('服务信息无效或过长。'));
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    throw new TopicError('TOPIC_INVALID', translate('配对信息不是有效的 JSON。'));
+    throw new TopicError('TOPIC_INVALID', translate('服务信息不是有效的 JSON。'));
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new TopicError('TOPIC_INVALID', translate('配对信息格式无效。'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || 'code' in parsed) {
+    throw new TopicError('TOPIC_INVALID', translate('服务信息格式无效。'));
   }
-  const record = parsed as Record<string, unknown>;
-  if (typeof record.url !== 'string' || typeof record.code !== 'string') {
-    throw new TopicError('TOPIC_INVALID', translate('配对信息缺少服务地址或配对码。'));
+  const { url, certificate, invite } = parsed as Record<string, unknown>;
+  if (typeof url !== 'string') throw new TopicError('TOPIC_INVALID', translate('请输入服务地址。'));
+  if (certificate != null && typeof certificate !== 'string') {
+    throw new TopicError('TOPIC_INVALID', translate('服务信息中的证书格式无效。'));
   }
-  if (record.certificate !== undefined && record.certificate !== null && typeof record.certificate !== 'string') {
-    throw new TopicError('TOPIC_INVALID', translate('配对信息中的证书格式无效。'));
+  if (invite !== undefined && typeof invite !== 'string') {
+    throw new TopicError('TOPIC_INVALID', translate('邀请码无效。'));
   }
-  return normalizePairing({ url: record.url, code: record.code, certificate: record.certificate ?? undefined });
+  return normalizeServicePayload({ url, certificate: certificate ?? undefined, invite });
 }
 
 export function filterLanUrls(urls: readonly string[]): string[] {

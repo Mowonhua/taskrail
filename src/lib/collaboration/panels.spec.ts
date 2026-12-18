@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
+import { createRemoteConnection, EMBEDDED_URL } from './connections';
+import { embeddedService, selectService, type ServiceDirectory } from './directory';
 import QRCode from 'qrcode';
 import { webcrypto } from 'node:crypto';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -21,7 +23,7 @@ const other = { url: 'https://two.test', token: 'other' };
 const session = { id: 's', token: 'session', purpose: 'session', expires: 1900000000 };
 const topic = { topicId: 't', topicName: '速记', topicServiceKey: serviceScopeKey(remote, owner.id) };
 const grant = { profile: agent, hasValidCredential: true, rights: { canManage: true, canUse: true } };
-const pair = { url: remote.url, certificate: 'sha256:ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=', code: 'once' };
+const pair = { url: remote.url, certificate: 'sha256:ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=' };
 const unbound = { state: 'none', bindingId: null, expires: null };
 const httpBinding = { ...unbound, state: 'http' };
 const bindingId = '313a1a23-4567-4890-8123-456789123456';
@@ -103,9 +105,31 @@ function displayed(text: string): Promise<void> {
 }
 
 describe('服务与连接', () => {
+  const service = { id: bindingId, url: remote.url, label: '工作室', certificate: remote.certificate };
+  const alice = createRemoteConnection(remote, { profile: owner, session });
+  const bob = createRemoteConnection(remote, { profile: guest, session: { ...session, token: 'bob' } });
+  const unrelated = createRemoteConnection(other, { profile: owner, session: { ...session, token: other.token } });
+  const home = { current: 'local', entries: [embeddedService()] };
+  const directory = selectService(home, service);
+  const invite = 'input[placeholder*="邀请码"]';
+  const name = '.tr-auth-form input[placeholder="输入姓名"]';
+  const password = '.tr-auth-form input[type=password]';
+
+  function serviceProps() {
+    return {
+      desktop: false, localProfile: local, directory: home, activeConnectionId: 'local', connections: [],
+      onUseService: vi.fn(), onRemoveService: vi.fn(), onUseConnection: vi.fn(), onConnectionsChange: vi.fn(),
+    };
+  }
+
+  beforeEach(() => {
+    replies.service_info = { serviceId: bindingId, registration: 'invite', verifiedCertificate: remote.certificate };
+    replies.account_info = { owner: true, hasPassword: false };
+  });
+
   it('预览不伪造本机账户', () => {
     vi.mocked(isTauri).mockReturnValue(false);
-    component = mount(ServicePanel, { target });
+    component = mount(ServicePanel, { target, props: serviceProps() });
     flushSync();
     expect(target.textContent).not.toContain('本机用户');
     expect(invoke).not.toHaveBeenCalled();
@@ -114,7 +138,7 @@ describe('服务与连接', () => {
   it('本机服务仅在状态查询失败时显示重试', async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error('查询失败'));
     replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
-    component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
+    component = mount(ServicePanel, { target, props: { ...serviceProps(), desktop: true } });
     flushSync();
     expect(findButton('重试')).toBeUndefined();
     await vi.waitFor(() => button('重试'));
@@ -125,25 +149,24 @@ describe('服务与连接', () => {
     expect(findButton('重试')).toBeUndefined();
   });
 
-  it('局域网二维码与复制内容只含 HTTPS 地址、证书指纹和一次性配对码', async () => {
+  it('局域网二维码与复制内容只含 HTTPS 地址、证书指纹', async () => {
     vi.stubGlobal('crypto', webcrypto);
     replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
     const alternate = 'https://192.168.52.1:8421';
     replies.start_topic_service = { running: true, lan: true, urls: [pair.url, alternate, 'http://127.0.0.1'], certificate: remote.certificate };
-    replies.pairing_code = { ...session, purpose: 'pair', token: pair.code };
     replies.stop_topic_service = { running: false, lan: false, urls: [] };
-    component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
+    component = mount(ServicePanel, { target, props: { ...serviceProps(), desktop: true } });
     const selectedMode = (label: string) => vi.waitFor(() => {
-      const selected = target.querySelectorAll('.tr-service-modes [aria-pressed="true"]');
+      const selected = target.querySelectorAll('.tr-service-modes[aria-label="本机服务"] [aria-pressed="true"]');
       expect(selected).toHaveLength(1);
       expect(selected[0].textContent?.trim()).toBe(label);
     });
     await selectedMode('仅本机');
-    expect(findButton('生成配对二维码')).toBeUndefined();
+    expect(findButton('服务二维码')).toBeUndefined();
     click('局域网');
     await selectedMode('局域网');
     expect(invoke).toHaveBeenCalledWith('start_topic_service', { lan: true });
-    await displayed('生成配对二维码');
+    await displayed('服务二维码');
     expect(target.textContent).not.toContain(pair.url);
     flushSync(() => target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click());
     expect(target.textContent).toContain(pair.url);
@@ -152,30 +175,29 @@ describe('服务与连接', () => {
     expect(target.querySelector('.toast')).toBeNull();
     expect(clipboard.writeText).toHaveBeenCalledWith(pair.url);
     click('复制证书');
-    await vi.waitFor(() => expect(button('生成配对二维码').disabled).toBe(false));
+    await vi.waitFor(() => expect(button('服务二维码').disabled).toBe(false));
     expect(clipboard.writeText).toHaveBeenCalledWith(remote.certificate);
-    click('生成配对二维码');
-    await displayed('复制配对信息');
-    click('复制配对信息');
-    await vi.waitFor(() => expect(button('复制配对信息').disabled).toBe(false));
+    click('服务二维码');
+    await vi.waitFor(() => expect(button('复制服务信息').disabled).toBe(false));
+    click('复制服务信息');
+    await vi.waitFor(() => expect(button('复制服务信息').disabled).toBe(false));
     expect(target.querySelector('.toast')).toBeNull();
     expect(clipboard.writeText).toHaveBeenCalledWith(JSON.stringify(pair));
     const address = target.querySelector<HTMLSelectElement>('dialog select')!;
     expect(address.value).toBe(pair.url);
     address.value = alternate;
     flushSync(() => address.dispatchEvent(new Event('change', { bubbles: true })));
-    await vi.waitFor(() => expect(button('刷新二维码').disabled).toBe(false));
-    expect(QRCode.toDataURL).toHaveBeenLastCalledWith(JSON.stringify({ ...pair, url: alternate }), expect.anything());
-    replies.pairing_code = { ...session, purpose: 'pair', token: 'renewed' };
-    click('刷新二维码');
-    await vi.waitFor(() => expect(button('复制配对信息').disabled).toBe(false));
-    const refreshed = JSON.stringify({ ...pair, url: alternate, code: 'renewed' });
+    const refreshed = JSON.stringify({ ...pair, url: alternate });
+    await vi.waitFor(() => expect(button('复制服务信息').disabled).toBe(false));
     expect(QRCode.toDataURL).toHaveBeenLastCalledWith(refreshed, expect.anything());
-    click('复制配对信息');
-    await vi.waitFor(() => expect(button('复制配对信息').disabled).toBe(false));
+    click('复制服务信息');
+    await vi.waitFor(() => expect(button('复制服务信息').disabled).toBe(false));
     expect(clipboard.writeText).toHaveBeenLastCalledWith(refreshed);
+    flushSync(() => target.querySelector<HTMLButtonElement>('[aria-label="放大二维码"]')!.click());
+    expect(target.querySelector('.tr-collab-qr-zoom img')).not.toBeNull();
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-collab-qr-zoom')!.click());
     vi.mocked(clipboard.writeText).mockRejectedValueOnce(new Error('剪贴板暂不可用'));
-    click('复制配对信息');
+    click('复制服务信息');
     await vi.waitFor(() => expect(target.querySelector('dialog .toast > span')?.textContent).toBe('剪贴板暂不可用'));
     flushSync(() => target.querySelector<HTMLButtonElement>('dialog .toast button')!.click());
     expect(target.querySelector('.toast')).toBeNull();
@@ -192,64 +214,120 @@ describe('服务与连接', () => {
     expect(invoke).toHaveBeenCalledWith('start_topic_service', { lan: false });
   });
 
-  it('扫码和粘贴并列连接，切换与断开不上传主题，注销只撤销所选会话', async () => {
-    const onSignedIn = vi.fn(), onLogout = vi.fn(), onDisconnect = vi.fn(), onSelectConnection = vi.fn();
-    replies['plugin:taskrail-mobile|scan'] = { content: JSON.stringify(pair) };
-    replies.pair = { profile: owner, session, verifiedCertificate: remote.certificate };
-    component = mount(ServicePanel, { target, props: {
-      desktop: false, localProfile: local, onSignedIn, onLogout, onDisconnect, onSelectConnection,
-    } });
+  it('扫码和粘贴只提交通过探测的服务，邀请码单独传递，手填支持备注', async () => {
+    const props = serviceProps();
+    replies['plugin:taskrail-mobile|scan'] = { content: JSON.stringify({ ...pair, invite: 'once' }) };
+    component = mount(ServicePanel, { target, props });
     flushSync();
-    click('配对设备');
+    click('添加服务');
     click('扫描二维码');
-    await displayed('one.test');
+    await vi.waitFor(() => expect(props.onUseService).toHaveBeenCalledOnce());
     expect(invoke).toHaveBeenCalledWith('plugin:taskrail-mobile|prepare');
-    expect(onSignedIn.mock.calls[0][0].connection.remote).toEqual(remote);
+    expect(requests.at(-1)).toEqual({ action: 'service_info', params: {}, remote: pair });
+    expect(props.onUseService).toHaveBeenCalledWith({ ...service, label: 'one.test' }, 'once');
     expect(target.querySelector('.tr-subpage')).toBeNull();
-    click('配对设备');
-    fill('textarea', JSON.stringify({ url: other.url, code: 'second' }));
-    replies.pair = { profile: owner, session: { ...session, token: other.token } };
+    click('添加服务');
+    fill('textarea', JSON.stringify({ url: other.url, code: 'old' }));
     click('连接');
-    await displayed('two.test');
-    expect(target.textContent).toContain('one.test');
-    click('切换');
-    expect(onSelectConnection.mock.lastCall?.[0].remote).toBeNull();
-    expect(target.querySelector('.tr-service-actions')).toBeNull();
-    target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click();
-    flushSync();
-    click('断开');
-    expect(onDisconnect.mock.calls[0][0].remote).toEqual(remote);
-    expect(findButton('退出登录')).toBeUndefined();
-    await unmount(component);
-    const remaining = onSignedIn.mock.calls[1][0].connection;
+    await displayed('服务信息格式无效');
+    expect(props.onUseService).toHaveBeenCalledOnce();
+    replies.service_info = { serviceId: replacementId, registration: 'open' };
+    fill('textarea', JSON.stringify({ url: other.url }));
+    click('连接');
+    await vi.waitFor(() => expect(props.onUseService).toHaveBeenCalledTimes(2));
+    expect(props.onUseService).toHaveBeenLastCalledWith({ id: replacementId, url: other.url, label: 'two.test' }, undefined);
+    click('添加服务');
+    fill('input[type=url]', 'https://TWO.test/');
+    fill('.tr-collab-field input[type=text]', '  新服务  ');
+    click('连接');
+    await vi.waitFor(() => expect(props.onUseService).toHaveBeenCalledTimes(3));
+    expect(props.onUseService).toHaveBeenLastCalledWith({ id: replacementId, url: other.url, label: '新服务' }, undefined);
+    expect(props.onConnectionsChange).not.toHaveBeenCalled();
+  });
+
+  it('已有服务换址需确认，同端点拒绝其他服务标识，失败保留表单', async () => {
+    const props = serviceProps();
+    const existing = { ...service, account: alice.id };
     component = mount(ServicePanel, { target, props: {
-      page: 'account', localProfile: local, connections: [remaining], onLogout,
+      ...props, directory: selectService(home, existing), activeConnectionId: alice.id, connections: [alice],
     } });
     flushSync();
-    expect(target.textContent).not.toContain('配对设备');
-    click('切换');
-    expect(target.querySelector('.tr-current-account')?.textContent).toContain('two.test');
-    click('退出登录');
-    expect(onLogout).not.toHaveBeenCalled();
+    click('添加服务');
+    fill('textarea', JSON.stringify({ url: other.url, invite: 'once' }));
+    replies.service_info = { serviceId: bindingId, registration: 'invite' };
+    click('连接');
+    await displayed('确认更换');
+    expect(props.onUseService).not.toHaveBeenCalled();
     click('取消');
-    expect(target.querySelector('dialog')).toBeNull();
+    click('连接');
+    await displayed('确认更换');
+    props.onUseService.mockRejectedValueOnce(new Error('保存失败'));
+    click('确认更换');
+    await displayed('保存失败');
+    expect(props.onUseService).toHaveBeenCalledWith({ ...existing, url: other.url, certificate: undefined }, 'once');
+    click('取消');
+    expect(target.querySelector('textarea')?.value).toContain('once');
+    replies.service_info = { serviceId: replacementId, registration: 'invite', verifiedCertificate: remote.certificate };
+    fill('textarea', JSON.stringify(pair));
+    click('连接');
+    await displayed('此地址的服务标识与已保存的记录不符。');
+    expect(props.onUseService).toHaveBeenCalledOnce();
+  });
+
+  it('目录每个服务只显示一次，切换、编辑和移除通过父组件提交', async () => {
+    const props = serviceProps();
+    const entry = { ...service, account: bob.id };
+    component = mount(ServicePanel, { target, props: {
+      ...props, directory: { ...home, entries: [...home.entries, entry] }, connections: [alice, bob],
+    } });
+    flushSync();
+    expect(target.querySelectorAll('.tr-connections .tr-collab-row')).toHaveLength(2);
+    expect(target.textContent).not.toContain(owner.name);
+    click('切换');
+    expect(props.onUseService).toHaveBeenCalledWith(entry);
+    await vi.waitFor(() => expect(button('切换').disabled).toBe(false));
+    expect(target.querySelector('.tr-collab-row-active')?.textContent).toContain('本机内嵌');
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click());
+    click('编辑备注');
+    fill('dialog input', '新版');
+    click('保存');
+    await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
+    expect(props.onUseService).toHaveBeenLastCalledWith({ ...entry, label: '新版' });
+    click('移除服务');
+    expect(props.onRemoveService).not.toHaveBeenCalled();
+    click('确认移除');
+    expect(props.onRemoveService).toHaveBeenCalledWith(entry);
+  });
+
+  it('仅列出同端点账户，切换只通过父组件，退出登录只撤销当前会话', async () => {
+    const props = serviceProps();
+    replies.account_info = { owner: false, hasPassword: true };
+    component = mount(ServicePanel, { target, props: {
+      ...props, page: 'account', directory, activeConnectionId: alice.id, connections: [alice, bob, unrelated],
+    } });
+    flushSync();
+    expect(target.querySelector('.tr-current-account')?.textContent).toContain('工作室');
+    expect(target.textContent).not.toContain('本机用户');
+    expect(target.querySelectorAll('.tr-account-list [role=listitem]')).toHaveLength(1);
+    click('切换');
+    expect(props.onUseConnection).toHaveBeenCalledWith(bob);
+    await vi.waitFor(() => expect(button('退出登录').disabled).toBe(false));
+    expect(findButton('签发邀请码')).toBeUndefined();
+    click('退出登录');
+    click('取消');
     const pressBackdrop = () => flushSync(() => {
       target.querySelector('dialog[open]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
     click('退出登录');
     pressBackdrop();
     expect(target.querySelector('dialog')).toBeNull();
-    expect(onLogout).not.toHaveBeenCalled();
+    expect(props.onConnectionsChange).not.toHaveBeenCalled();
     click('退出登录');
     click('确认退出');
     pressBackdrop();
     expect(button('确认退出').disabled).toBe(true);
-    await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
-    expect(requests).toEqual([
-      { action: 'pair', params: { code: 'once' }, remote: { url: pair.url, certificate: pair.certificate } },
-      { action: 'pair', params: { code: 'second' }, remote: { url: other.url } },
-      { action: 'logout', params: {}, remote: other },
-    ]);
+    await vi.waitFor(() => expect(props.onConnectionsChange).toHaveBeenCalledWith({ type: 'logout', connection: alice }));
+    expect(requests.at(-1)).toEqual({ action: 'logout', params: {}, remote });
   });
 
   it('修改本机资料并签发独立邀请，撤销后清除邀请码', async () => {
@@ -259,7 +337,7 @@ describe('服务与连接', () => {
     replies.update_profile = updated;
     replies.credentials = [];
     replies.invite = invitation;
-    component = mount(ServicePanel, { target, props: { page: 'account', desktop: false, localProfile: local, onProfileUpdated } });
+    component = mount(ServicePanel, { target, props: { ...serviceProps(), page: 'account', onProfileUpdated } });
     flushSync();
     click('编辑资料');
     fill('input[maxlength="64"]', updated.name);
@@ -304,7 +382,7 @@ describe('服务与连接', () => {
     await vi.waitFor(() => expect(onProfileUpdated).toHaveBeenCalledOnce());
     expect(target.querySelector('.toast')).toBeNull();
     expect(onProfileUpdated).toHaveBeenCalledWith({ remote: null, connectionId: 'local', profile: updated });
-    expect(requests[0]).toEqual({ action: 'update_profile', params: { name: updated.name, avatar: updated.avatar }, remote: null });
+    expect(requests.at(-1)).toEqual({ action: 'update_profile', params: { name: updated.name, avatar: updated.avatar }, remote: null });
     button('签发邀请码').closest('details')!.querySelector('summary')!.click();
     await vi.waitFor(() => expect(requests.at(-1)?.action).toBe('credentials'));
     replies.credentials = [invitation];
@@ -324,38 +402,174 @@ describe('服务与连接', () => {
     expect(requests.at(-2)).toEqual({ action: 'revoke', params: { id: 'inv' }, remote: null });
   });
 
-  it('受邀注册清除上个地址的密码和邀请码，撤销当前会话后回到本机', async () => {
-    const onLogout = vi.fn();
-    replies.register = { profile: owner, session };
-    replies.credentials = [session];
-    component = mount(ServicePanel, { target, props: { page: 'account', localProfile: local, desktop: false, onLogout } });
-    flushSync();
-    click('添加账户');
+  it('带邀请码时自动打开注册，按当前服务提交，切换模式清空密码', async () => {
+    const props = serviceProps();
+    replies.register = { profile: guest, session };
+    component = mount(ServicePanel, { target, props: {
+      ...props, page: 'account', directory, activeConnectionId: alice.id, connections: [alice], initialInvite: 'once',
+    } });
+    await displayed('受邀注册');
+    expect(target.querySelector<HTMLInputElement>(invite)?.value).toBe('once');
+    expect(target.querySelector('input[type=url]')).toBeNull();
+    fill(password, 'old password');
+    click('登录账号');
     button('登录账号').dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     expect(document.activeElement).toBe(button('受邀注册'));
-    expect(button('登录账号').getAttribute('aria-selected')).toBe('true');
+    expect(target.querySelector<HTMLInputElement>(password)?.value).toBe('');
     click('受邀注册');
-    const invite = 'input[placeholder*="邀请码"]';
-    fill('input[type=url]', other.url);
-    fill(invite, 'old');
-    fill('input[type=password]', 'old password');
-    fill('input[type=url]', remote.url);
-    expect(target.querySelector<HTMLInputElement>(invite)?.value).toBe('');
-    expect(target.querySelector<HTMLInputElement>('input[type=password]')?.value).toBe('');
-    fill(invite, 'invite');
-    fill('input[placeholder="输入姓名"]', owner.name);
-    fill('input[type=password]', 'long password');
+    fill(invite, 'new');
+    fill(name, guest.name);
+    fill(password, 'long password');
     click('注册并登录');
-    await displayed('one.test');
-    expect(requests[0]).toEqual({ action: 'register', params: { invite: 'invite', name: owner.name, password: 'long password' }, remote: { url: remote.url } });
+    await vi.waitFor(() => expect(props.onConnectionsChange).toHaveBeenCalledOnce());
+    expect(requests.at(-1)).toEqual({
+      action: 'register', params: { invite: 'new', name: guest.name, password: 'long password' },
+      remote: { url: remote.url, certificate: remote.certificate },
+    });
+    expect(props.onConnectionsChange).toHaveBeenCalledWith({ type: 'sign-in', connection: expect.objectContaining({ remote, profile: guest }) });
+  });
+
+  it('从禁止注册的服务切换到受邀服务时，自动填入邀请码且不沿用旧密码', async () => {
+    const selected = fromStore(writable<ServiceDirectory>(home));
+    const invitation = fromStore(writable(''));
+    replies.service_info = { serviceId: replacementId, registration: 'closed' };
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', activeConnectionId: '',
+      get directory() { return selected.current; },
+      get initialInvite() { return invitation.current; },
+    } });
+    await displayed('登录');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fill(password, 'old password');
+    replies.service_info = { serviceId: bindingId, registration: 'invite', verifiedCertificate: remote.certificate };
+    flushSync(() => {
+      selected.current = directory;
+      invitation.current = 'once';
+    });
+    await displayed('受邀注册');
+    expect(target.querySelector<HTMLInputElement>(invite)?.value).toBe('once');
+    expect(target.querySelector<HTMLInputElement>(password)?.value).toBe('');
+  });
+
+  it('未登录时直接登录，切换空服务忽略旧请求且按新策略隐藏注册', async () => {
+    const props = serviceProps();
+    const selected = fromStore(writable<ServiceDirectory>(directory));
+    let resolveLogin!: (value: unknown) => void;
+    replies.login = () => new Promise(resolve => { resolveLogin = resolve; });
+    component = mount(ServicePanel, { target, props: {
+      ...props, page: 'account', activeConnectionId: '', get directory() { return selected.current; },
+    } });
+    await displayed('受邀注册');
+    fill(name, owner.name);
+    fill(password, 'long password');
+    click('登录');
+    expect(requests.at(-1)).toEqual({
+      action: 'login', params: { name: owner.name, password: 'long password' },
+      remote: { url: remote.url, certificate: remote.certificate },
+    });
+    replies.service_info = { serviceId: replacementId, registration: 'closed' };
+    flushSync(() => selected.current = selectService(directory, { id: replacementId, url: other.url, label: '工作' }));
+    resolveLogin({ profile: owner, session });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(props.onConnectionsChange).not.toHaveBeenCalled();
+    expect(target.querySelector<HTMLInputElement>(password)?.value).toBe('');
+    expect(target.querySelector<HTMLInputElement>(name)?.value).toBe('');
+    expect(findButton('受邀注册')).toBeUndefined();
+    expect(findButton('注册账户')).toBeUndefined();
+    expect(button('登录').disabled).toBe(false);
+  });
+
+  it('开放注册无需邀请码，内嵌普通账户使用独立会话，可切回主人或撤销当前会话', async () => {
+    const props = serviceProps();
+    const endpoint = { url: EMBEDDED_URL };
+    const member = createRemoteConnection(endpoint, { profile: guest, session });
+    replies.service_info = { serviceId: bindingId, registration: 'open' };
+    replies.register = { profile: guest, session };
+    replies.credentials = [session];
+    component = mount(ServicePanel, { target, props: { ...props, page: 'account' } });
+    flushSync();
+    click('添加账户');
+    await displayed('注册账户');
+    click('注册账户');
+    expect(target.querySelector(invite)).toBeNull();
+    fill(name, guest.name);
+    fill(password, 'long password');
+    click('注册并登录');
+    await vi.waitFor(() => expect(props.onConnectionsChange).toHaveBeenCalledWith({ type: 'sign-in', connection: member }));
+    expect(requests.at(-1)).toEqual({
+      action: 'register', params: { name: guest.name, password: 'long password', invite: '' }, remote: endpoint,
+    });
+    await unmount(component);
+    replies.account_info = { owner: false, hasPassword: true };
+    component = mount(ServicePanel, { target, props: {
+      ...props, page: 'account', activeConnectionId: member.id, connections: [member],
+    } });
+    flushSync();
+    expect(target.querySelector('.tr-account-list')?.textContent).toContain(local.name);
     const sessions = Array.from(target.querySelectorAll('summary')).find(node => node.textContent?.includes('设备会话'))!;
     sessions.click();
     await displayed('当前设备');
+    expect(findButton('重设密码')).toBeUndefined();
     click('撤销凭证');
     click('确认撤销');
-    await vi.waitFor(() => expect(onLogout).toHaveBeenCalledOnce());
-    expect(requests.at(-1)).toMatchObject({ action: 'revoke', params: { id: session.id } });
-    expect(target.textContent).not.toContain('one.test');
+    await vi.waitFor(() => expect(props.onConnectionsChange).toHaveBeenCalledWith({ type: 'logout', connection: member }));
+    expect(requests.at(-1)).toEqual({ action: 'revoke', params: { id: session.id }, remote: member.remote });
+  });
+
+  it('本机主人可设置密码，失败保留表单并清空密码', async () => {
+    component = mount(ServicePanel, { target, props: { ...serviceProps(), page: 'account' } });
+    await displayed('设置密码');
+    click('设置密码');
+    replies.set_local_password = () => { throw new Error('密码未保存'); };
+    fill(password, 'long password');
+    click('保存');
+    await displayed('密码未保存');
+    expect(target.querySelector<HTMLInputElement>(password)?.value).toBe('');
+    replies.set_local_password = null;
+    fill(password, 'another password');
+    click('保存');
+    await displayed('重设密码');
+    expect(requests.at(-1)).toEqual({ action: 'set_local_password', params: { password: 'another password' }, remote: null });
+  });
+
+  it('当前服务所有者可切换注册策略，未登录禁用 Agent 自动注册', async () => {
+    const props = serviceProps();
+    component = mount(ServicePanel, { target, props: {
+      ...props, directory, activeConnectionId: alice.id, connections: [alice],
+    } });
+    await displayed('注册策略');
+    click('开放注册');
+    await vi.waitFor(() => expect(button('开放注册').getAttribute('aria-pressed')).toBe('true'));
+    expect(requests.at(-1)).toEqual({ action: 'set_registration_policy', params: { registration: 'open' }, remote });
+    await unmount(component);
+    replies.topic_service_info = { running: false, lan: false, urls: [] };
+    component = mount(ServicePanel, { target, props: {
+      ...props, desktop: true, directory, activeConnectionId: '', agentRegistrationEnabled: true, onSetAgentRegistration: vi.fn(),
+    } });
+    await displayed('仅本机');
+    expect(findButton('开放注册')).toBeUndefined();
+    expect(target.querySelector('#agent-auto-registration')).toMatchObject({ checked: false, disabled: true });
+  });
+
+  it('远端邀请二维码与单独复制的邀请码一致，不包含账户凭据', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    const invitation = { ...session, id: 'inv', purpose: 'invite', token: 'once' };
+    replies.invite = invitation;
+    replies.credentials = [invitation];
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', directory, activeConnectionId: alice.id, connections: [alice],
+    } });
+    await displayed('签发邀请码');
+    click('签发邀请码');
+    await vi.waitFor(() => expect(button('复制邀请信息').disabled).toBe(false));
+    click('复制邀请信息');
+    const text = JSON.stringify({ ...pair, invite: 'once' });
+    expect(QRCode.toDataURL).toHaveBeenCalledWith(text, expect.anything());
+    expect(clipboard.writeText).toHaveBeenCalledWith(text);
+    await vi.waitFor(() => expect(button('复制邀请码并关闭').disabled).toBe(false));
+    click('复制邀请码并关闭');
+    await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
+    expect(clipboard.writeText).toHaveBeenLastCalledWith('once');
   });
 });
 

@@ -167,6 +167,7 @@ export async function migrateCanvasAssets(
 }
 
 interface ImportTopicOptions {
+  newTopicId?: () => string;
   topics: TopicPort;
   canvasAssets: CanvasAssetPort;
   assetsFor?: (id: string) => CanvasAssetPort;
@@ -188,7 +189,7 @@ async function importTopic(
   transfer: (path: string, target: CanvasAssetPort) => Promise<string>,
 ): Promise<TopicDocument> {
   const { topics, canvasAssets, assetsFor } = options;
-  const id = crypto.randomUUID();
+  const id = options.newTopicId?.() ?? crypto.randomUUID();
   const input = { id, name: options.name.trim(), icon: options.icon };
   const path = topicResourcePath(options.topicsDir, id);
   let empty: TopicDocument | undefined;
