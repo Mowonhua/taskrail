@@ -33,6 +33,13 @@ export function validateReleaseVersions(versions, tag, androidVersion = versions
   const { target, version, prerelease } = parseReleaseTag(tag);
   if (target !== 'android' && version !== windowsVersion) throw new Error(`标签 ${tag} 与 Windows 版本 ${windowsVersion} 不一致`);
   if (target !== 'windows' && version !== androidVersion) throw new Error(`标签 ${tag} 与 Android 版本 ${androidVersion} 不一致`);
+  if (releaseArtifacts(version, target).apkName) {
+    const [major, minor, patch] = android.core.map(Number);
+    if (major > 20 || minor > 99 || patch > 999) throw new Error('版本超出 Android 构建号可编码范围');
+    if (prerelease && !/^(alpha|beta|rc)(\.(0|[1-9]\d?))?$/.test(android.prerelease.join('.'))) {
+      throw new Error('Android 预发布版本须使用 alpha、beta 或 rc，可附加 .0 至 .99');
+    }
+  }
   return { version, prerelease };
 }
 

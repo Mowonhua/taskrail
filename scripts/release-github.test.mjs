@@ -10,6 +10,7 @@ import { releaseFixture } from './release-fixture.mjs';
 async function githubFixture(context, {
   published = false, failChannel = false, existingChannel = false, version = '0.1.0-alpha.1',
   changeAsset, onPublish, download, target = 'both', history = target === 'both' ? [] : ['v0.9.0'],
+  current = { 'preview.json': '0.1.0-alpha.0' },
 } = {}) {
   const fixture = releaseFixture(version, target);
   const tag = target === 'both' ? `v${version}` : `${target}-v${version}`;
@@ -19,7 +20,8 @@ async function githubFixture(context, {
   const events = [];
   const remote = new Map();
   const prerelease = version.includes('-');
-  let promoted;
+  const promoted = {};
+  const publishedAt = '2026-09-12T11:00:00Z';
   function assetFor(name, bytes) {
     const id = remote.size + 1;
     const asset = {
@@ -31,7 +33,7 @@ async function githubFixture(context, {
     changeAsset?.(asset, remote.get(id));
     return asset;
   }
-  let release = published ? { id: 1, tag_name: tag, draft: false, prerelease, upload_url: 'https://uploads.github.com/release{?name}', assets: [] } : null;
+  let release = published ? { id: 1, tag_name: tag, draft: false, prerelease, body: '线上原说明', published_at: publishedAt, upload_url: 'https://uploads.github.com/release{?name}', assets: [] } : null;
   if (published) {
     for (const [name, bytes] of fixture.files) release.assets.push(assetFor(name, bytes));
   }
@@ -76,22 +78,26 @@ async function githubFixture(context, {
     if (path.includes('/releases/assets/')) return new Response(remote.get(Number(path.split('/').at(-1))));
     if (path.endsWith('/releases/1') && method === 'GET') return json(release);
     if (path.endsWith('/releases/1') && method === 'PATCH') {
-      Object.assign(release, body);
+      Object.assign(release, body, { published_at: publishedAt });
       onPublish?.(release);
       return json(release);
     }
     if (path.endsWith('/git/ref/heads/updates')) return existingChannel ? json({ object: { sha: 'base' } }) : json({}, 404);
     if (path.endsWith('/git/commits/base')) return json({ tree: { sha: 'base-tree' } });
-    if (path.endsWith('/contents/stable.json')) { assert.equal(parsed.searchParams.get('ref'), 'base'); return json({}, 404); }
-    if (path.endsWith('/contents/preview.json')) {
+    if (path.includes('/contents/')) {
       assert.equal(parsed.searchParams.get('ref'), 'base');
-      return json({ content: Buffer.from(JSON.stringify({ version: '0.1.0-alpha.0' })).toString('base64') });
+      const file = path.split('/contents/')[1];
+      const version = current[file];
+      if (!version) return json({}, 404);
+      return json({ content: Buffer.from(JSON.stringify({ version })).toString('base64') });
     }
     if (path.endsWith('/git/trees')) {
       if (failChannel) return json({}, 500);
-      assert.deepEqual(body.tree.map((item) => item.path), prerelease ? ['preview.json'] : ['stable.json', 'preview.json']);
-      promoted = JSON.parse(body.tree[0].content);
-      assert.equal(promoted.version, fixture.version);
+      for (const item of body.tree) {
+        assert.equal(promoted[item.path], undefined);
+        promoted[item.path] = JSON.parse(item.content);
+        assert.equal(promoted[item.path].version, fixture.version);
+      }
       if (existingChannel) assert.equal(body.base_tree, 'base-tree');
       return json({ sha: 'tree' }, 201);
     }
@@ -100,17 +106,26 @@ async function githubFixture(context, {
     if (path.endsWith('/git/refs') && method === 'POST') return json({ ref: body.ref }, 201);
     throw new Error(`未预期的请求 ${method} ${path}`);
   };
-  return { ...fixture, directory, request, events, release: () => release, promoted: () => promoted };
+  return { ...fixture, directory, request, events, release: () => release, promoted: () => promoted['stable.json'] ?? promoted['preview.json'], channelsWritten: promoted };
 }
 
 test('Android 独立发布和重跑只验证 APK，不访问桌面频道', async context => {
   for (const published of [false, true]) {
-    const fake = await githubFixture(context, { target: 'android', version: '0.9.1', published });
+    const fake = await githubFixture(context, { target: 'android', version: '0.9.1', published, existingChannel: true });
     const result = await publishRelease({ ...fake, tag: 'android-v0.9.1', token: 'test' });
     assert.deepEqual(new Set(fake.release().assets.map(asset => asset.name)), new Set(['Taskrail-0.9.1-arm64.apk', 'SHA256SUMS']));
     if (!published) assert.equal(fake.release().body, fake.notes);
-    assert.deepEqual(result.channels, []);
-    assert.ok(!fake.events.some(event => event.includes('/git/')));
+    assert.deepEqual(result.channels, ['android/stable', 'android/preview']);
+    assert.ok(!fake.events.some(event => /\/contents\/(stable|preview)\.json/.test(event)));
+    assert.deepEqual(fake.channelsWritten['android/stable.json'], fake.channelsWritten['android/preview.json']);
+    const manifest = fake.channelsWritten['android/stable.json'];
+    assert.equal(manifest.notes, published ? '线上原说明' : fake.notes);
+    assert.equal(manifest.pub_date, fake.release().published_at);
+    const apk = fake.files.get('Taskrail-0.9.1-arm64.apk');
+    assert.deepEqual(manifest.platforms['android-aarch64'], {
+      url: 'https://github.com/Mowonhua/taskrail/releases/download/android-v0.9.1/Taskrail-0.9.1-arm64.apk',
+      size: apk.length, sha256: createHash('sha256').update(apk).digest('hex'),
+    });
     assert.deepEqual(fake.events.filter(event => event.includes('/releases/download/')), [
       'GET /Mowonhua/taskrail/releases/download/android-v0.9.1/Taskrail-0.9.1-arm64.apk',
     ]);
@@ -120,14 +135,14 @@ test('Android 独立发布和重跑只验证 APK，不访问桌面频道', async
 test('Windows 独立发布和重跑保留桌面频道且不需要 APK', async context => {
   for (const published of [false, true]) {
     const history = ['android-v0.9.1', 'android-v0.9.2', 'v0.9.0'];
-    const fake = await githubFixture(context, { target: 'windows', version: '0.9.1', published, history });
+    const fake = await githubFixture(context, { target: 'windows', version: '0.9.1', published, history, existingChannel: true });
     const result = await publishRelease({ ...fake, tag: 'windows-v0.9.1', token: 'test' });
     assert.equal(fake.promoted().platforms['windows-x86_64'].url,
       'https://github.com/Mowonhua/taskrail/releases/download/windows-v0.9.1/Taskrail_0.9.1_x64-setup.exe');
     assert.deepEqual(new Set(fake.release().assets.map(asset => asset.name)), new Set([fake.installerName, fake.installerName + '.sig', 'latest.json', 'SHA256SUMS']));
     assert.deepEqual(result.channels, ['stable', 'preview']);
     assert.deepEqual(fake.promoted(), fake.manifest);
-    assert.ok(!fake.events.some(event => event.includes('.apk')));
+    assert.ok(!fake.events.some(event => event.includes('.apk') || event.includes('/contents/android/')));
   }
 });
 
@@ -140,9 +155,55 @@ test('新补丁必须有双端基线，不能回退或复用同平台版本，�
   }
   const joint = await githubFixture(context, { version: '0.9.2', history: ['windows-v0.9.2'] });
   await assert.rejects(publishRelease({ ...joint, tag: 'v0.9.2', token: 'test' }), /未高于/);
-  const retry = await githubFixture(context, { ...options, published: true, history: ['android-v0.9.3'] });
-  await publishRelease({ ...retry, tag: 'android-v0.9.2', token: 'test' });
+  const retry = await githubFixture(context, {
+    ...options, published: true, history: ['android-v0.9.3'], existingChannel: true,
+    current: { 'android/stable.json': '0.9.3', 'android/preview.json': '0.9.3' },
+  });
+  const result = await publishRelease({ ...retry, tag: 'android-v0.9.2', token: 'test' });
+  assert.deepEqual(result.channels, []);
   assert.ok(!retry.events.some(event => event.startsWith('POST ')));
+});
+
+test('双端按各自频道比较版本，全部安装包可下载后只推进一次分支', async context => {
+  const fake = await githubFixture(context, {
+    version: '0.9.2', existingChannel: true,
+    current: {
+      'stable.json': '0.9.1', 'preview.json': '0.10.0-rc.1',
+      'android/stable.json': '0.9.1', 'android/preview.json': '0.9.2-beta.2',
+    },
+  });
+  const result = await publishRelease({ ...fake, tag: 'v0.9.2', token: 'test' });
+  assert.deepEqual(result.channels, ['stable', 'android/stable', 'android/preview']);
+  assert.equal(fake.channelsWritten['preview.json'], undefined);
+  assert.deepEqual(fake.channelsWritten['stable.json'], fake.manifest);
+  assert.equal(fake.channelsWritten['android/stable.json'].platforms['android-aarch64'].url,
+    'https://github.com/Mowonhua/taskrail/releases/download/v0.9.2/Taskrail-0.9.2-arm64.apk');
+  for (const path of ['/git/trees', '/git/commits', '/git/refs/heads/updates']) {
+    assert.equal(fake.events.filter(event => event.endsWith(path)).length, 1);
+  }
+  const probe = fake.events.findIndex(event => event.endsWith('.apk'));
+  assert.ok(probe > 0 && probe < fake.events.findIndex(event => event.includes('/git/')));
+});
+
+test('双端预发布只推进两份 preview，Android 补发复用已公开 APK 的校验和', async context => {
+  const beta = await githubFixture(context, { version: '0.9.2-beta.1' });
+  const result = await publishRelease({ ...beta, tag: 'v0.9.2-beta.1', token: 'test' });
+  assert.deepEqual(result.channels, ['preview', 'android/preview']);
+  const fake = await githubFixture(context, {
+    target: 'android', version: '0.9.2', published: true,
+    changeAsset(asset) { if (asset.name.endsWith('.apk')) delete asset.digest; },
+  });
+  const name = 'Taskrail-0.9.2-arm64.apk';
+  const original = fake.files.get(name);
+  const rebuilt = Buffer.from('different rebuilt APK');
+  const sum = createHash('sha256').update(rebuilt).digest('hex');
+  await writeFile(join(fake.directory, name), rebuilt);
+  await writeFile(join(fake.directory, 'SHA256SUMS'), `${sum}  ${name}\n`);
+  await publishRelease({ ...fake, tag: 'android-v0.9.2', token: 'test' });
+  const entry = fake.channelsWritten['android/stable.json'].platforms['android-aarch64'];
+  assert.equal(entry.sha256, createHash('sha256').update(original).digest('hex'));
+  assert.equal(entry.size, original.length);
+  assert.ok(!fake.events.some(event => /^(POST|PATCH|DELETE).*releases/.test(event)));
 });
 
 test('首次发布先验证草稿资源，再公开 Release，最后创建频道', async (context) => {
@@ -190,7 +251,8 @@ test('已有频道以同一 commit 为基准读取与提交，只允许非强制
 test('包含 Android 的版本匿名检查两个安装包，重跑只读取三份小文件', async (context) => {
   for (const published of [false, true]) {
     const fake = await githubFixture(context, { version: '0.9.0', published });
-    await publishRelease({ ...fake, tag: `v${fake.version}`, token: 'test' });
+    const result = await publishRelease({ ...fake, tag: `v${fake.version}`, token: 'test' });
+    assert.deepEqual(result.channels, ['stable', 'preview', 'android/stable', 'android/preview']);
     assert.equal(fake.release().assets.length, 5);
     const reads = fake.events.filter(event => event.includes('/releases/assets/'));
     assert.deepEqual(reads.map(event => event.split('/').at(-1)), published ? ['2', '3', '5'] : []);

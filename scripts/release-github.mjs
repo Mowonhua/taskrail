@@ -104,7 +104,8 @@ async function readPublishedManifest(api, assets, repository, version, target) {
     digests.set(name, digest);
     if (!isPackage) files.set(name, bytes);
   }
-  return verifyReleaseMetadata(files, digests, repository, version, target);
+  const manifest = verifyReleaseMetadata(files, digests, repository, version, target);
+  return { manifest, apkHash: digests.get(apkName) };
 }
 
 async function checkPublicDownload(request, url, asset) {
@@ -130,17 +131,22 @@ async function checkPublicDownload(request, url, asset) {
   }
 }
 
-async function promoteChannels(api, manifest, tag) {
+async function promoteChannels(api, manifests, tag) {
   const ref = await api('/git/ref/heads/updates', { optional: true });
   const commit = ref ? await api(`/git/commits/${ref.object.sha}`) : null;
-  const current = {};
-  if (ref) {
-    for (const channel of ['stable', 'preview']) {
-      const file = await api(`/contents/${channel}.json?ref=${ref.object.sha}`, { optional: true });
-      if (file) current[channel] = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
+  const updates = {};
+  for (const [prefix, manifest] of Object.entries(manifests)) {
+    const current = {};
+    if (ref) {
+      for (const channel of ['stable', 'preview']) {
+        const file = await api(`/contents/${prefix}${channel}.json?ref=${ref.object.sha}`, { optional: true });
+        if (file) current[channel] = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
+      }
+    }
+    for (const [channel, value] of Object.entries(selectChannelUpdates(current, manifest))) {
+      updates[prefix + channel] = value;
     }
   }
-  const updates = selectChannelUpdates(current, manifest);
   if (Object.keys(updates).length === 0) return [];
   const tree = await api('/git/trees', {
     method: 'POST',
@@ -198,6 +204,8 @@ export async function publishRelease({ repository, tag, directory, token, reques
   }
   checkRelease(false);
   const assets = indexAssets(release, artifacts);
+  const { installerName, apkName } = artifacts;
+  let apkHash;
   if (verified) {
     for (const [name, asset] of assets) {
       const draft = verified.get(name);
@@ -205,19 +213,32 @@ export async function publishRelease({ repository, tag, directory, token, reques
         throw new Error(`公开后资源发生变化：${name}`);
       }
     }
+    if (apkName) apkHash = verified.get(apkName).digest.slice('sha256:'.length);
   } else {
-    manifest = await readPublishedManifest(api, assets, repository, version, target);
+    ({ manifest, apkHash } = await readPublishedManifest(api, assets, repository, version, target));
   }
-  const { installerName, apkName } = artifacts;
-  if (installerName) await checkPublicDownload(request, manifest.platforms['windows-x86_64'].url, assets.get(installerName));
+  const manifests = {};
+  if (installerName) {
+    await checkPublicDownload(request, manifest.platforms['windows-x86_64'].url, assets.get(installerName));
+    manifests[''] = manifest;
+  }
   if (apkName) {
     const apk = assets.get(apkName);
     if (apk.browser_download_url?.replace(/%2B/gi, '+') !== `https://github.com/${repository}/releases/download/${tag}/${apkName}`) {
       throw new Error('Android 安装包下载地址与发布资源不一致');
     }
     await checkPublicDownload(request, apk.browser_download_url, apk);
+    if (!release.body?.trim() || !Number.isFinite(Date.parse(release.published_at)) || !apkHash) {
+      throw new Error('Android 更新清单缺少已发布的说明、日期或摘要');
+    }
+    manifests['android/'] = {
+      version, notes: release.body, pub_date: release.published_at,
+      platforms: {
+        'android-aarch64': { url: apk.browser_download_url, size: apk.size, sha256: apkHash },
+      },
+    };
   }
-  const channels = manifest ? await promoteChannels(api, manifest, tag) : [];
+  const channels = await promoteChannels(api, manifests, tag);
   return { url: `https://github.com/${repository}/releases/tag/${tag}`, prerelease, channels };
 }
 

@@ -22,6 +22,14 @@ test('平台补丁可以同号或异号，不能单独开启新的主次版本',
   assert.throws(() => validateReleaseVersions(desktop, 'mac-v0.9.3'), /标签/);
 });
 
+test('生成 APK 前验证构建号范围，Windows 单发不受 Android 阶段约束', () => {
+  for (const version of ['0.9.2-beta.100', '0.9.2-nightly', '0.9.1000', '0.100.0', '21.0.0']) {
+    assert.throws(() => validateReleaseVersions({ npm: version }, 'v' + version), /Android/);
+  }
+  assert.ok(validateReleaseVersions({ npm: '0.9.2-beta.99' }, 'android-v0.9.2-beta.99').prerelease);
+  assert.ok(validateReleaseVersions({ npm: '0.9.2-nightly' }, 'windows-v0.9.2-nightly', '0.9.1').prerelease);
+});
+
 test('SemVer 使用数值预发布排序，正式版高于同版本预发布，忽略构建元数据', () => {
   const ascending = ['0.1.0-alpha', '0.1.0-alpha.1', '0.1.0-alpha.2', '0.1.0-alpha.10', '0.1.0-beta', '0.1.0-rc.1', '0.1.0', '0.1.1', '1.0.0'];
   for (let i = 1; i < ascending.length; i += 1) assert.ok(compareVersions(ascending[i - 1], ascending[i]) < 0);

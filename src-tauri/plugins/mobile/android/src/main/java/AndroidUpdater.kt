@@ -10,7 +10,6 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
-import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -23,52 +22,9 @@ private const val retryDelayMillis = 600L
 /** 解析 206 响应 `Content-Range` 起始偏移的匹配式。 */
 private val contentRangePattern = Regex("""bytes (\d+)-""")
 
-internal data class AndroidUpdateCandidate(val version: String, val body: String, val url: String, val size: Long)
-
 private class DownloadSession(val file: File) {
     var received = 0L
     var etag: String? = null
-}
-
-internal object AndroidUpdateRules {
-    private val stableTag = Regex("""(?:android-)?v(\d+\.\d+\.\d+)""")
-
-    private fun version(value: String): List<Long>? {
-        val match = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$").matchEntire(value) ?: return null
-        return match.groupValues.drop(1).map { it.toLongOrNull() ?: return null }
-    }
-
-    fun isNewer(candidate: String, current: String): Boolean {
-        val next = version(candidate) ?: return false
-        val installed = version(current) ?: return false
-        for (index in next.indices) {
-            if (next[index] != installed[index]) return next[index] > installed[index]
-        }
-        return false
-    }
-
-    fun selectRelease(releases: String, current: String): AndroidUpdateCandidate? {
-        val entries = JSONArray(releases)
-        var selected: AndroidUpdateCandidate? = null
-        for (index in 0 until entries.length()) {
-            val release = entries.getJSONObject(index)
-            val tag = release.optString("tag_name")
-            val version = stableTag.matchEntire(tag)?.groupValues?.get(1) ?: continue
-            if (release.optBoolean("draft") || release.optBoolean("prerelease") || !isNewer(version, current)) continue
-            if (selected != null && !isNewer(version, selected.version)) continue
-            val assets = release.optJSONArray("assets") ?: continue
-            for (assetIndex in 0 until assets.length()) {
-                val asset = assets.getJSONObject(assetIndex)
-                val name = asset.optString("name").lowercase()
-                val url = asset.optString("browser_download_url")
-                if (!name.endsWith(".apk") || !(name.contains("arm64") || name.contains("aarch64"))) continue
-                if (!url.startsWith("https://github.com/Mowonhua/taskrail/releases/download/$tag/") || asset.optLong("size") <= 0) continue
-                selected = AndroidUpdateCandidate(version, release.optString("body"), url, asset.getLong("size"))
-                break
-            }
-        }
-        return selected
-    }
 }
 
 internal class AndroidUpdater(private val activity: Activity, private val progress: (JSObject) -> Unit) {
@@ -87,7 +43,7 @@ internal class AndroidUpdater(private val activity: Activity, private val progre
     fun check(invoke: Invoke) {
         run(invoke) { token ->
             val current = installed().versionName ?: error("无法读取当前版本")
-            val json = request("https://api.github.com/repos/Mowonhua/taskrail/releases?per_page=30", token) { response, status ->
+            val json = request(AndroidUpdateRules.channelUrl(current), token) { response, status ->
                 check(status == 200) { "更新服务器返回 HTTP $status" }
                 response.inputStream.bufferedReader().use { reader ->
                     val body = StringBuilder()
@@ -102,7 +58,7 @@ internal class AndroidUpdater(private val activity: Activity, private val progre
                     body.toString()
                 }
             }
-            val release = AndroidUpdateRules.selectRelease(json, current)
+            val release = AndroidUpdateRules.readManifest(json, current)
             finish(token, invoke) {
                 downloaded?.takeUnless { it in handedOff }?.delete()
                 downloaded = null
@@ -121,7 +77,7 @@ internal class AndroidUpdater(private val activity: Activity, private val progre
             val file = File.createTempFile("update-", ".apk", cache)
             try {
                 val size = downloadTo(file, release, token, invoke)
-                validate(file, release)
+                validate(file, release, token)
                 finish(token, invoke, { file.delete() }) {
                     downloaded?.takeUnless { it in handedOff }?.delete()
                     downloaded = file
@@ -193,26 +149,29 @@ internal class AndroidUpdater(private val activity: Activity, private val progre
         }
     }
     @Synchronized fun install(invoke: Invoke) {
-        if (pending != null) { invoke.reject("更新操作正在进行"); return }
-        val file = downloaded
-        val release = candidate
-        if (file == null || release == null) { invoke.reject("请先下载更新"); return }
-        try {
-            validate(file, release)
-            if (!activity.packageManager.canRequestPackageInstalls()) {
-                activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
-                invoke.resolve(JSObject().apply { put("status", "permission-required") })
-                return
-            }
-            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.updates", file)
-            activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
-            handedOff.add(file)
-            invoke.resolve(JSObject().apply { put("status", "installer-opened") })
-        } catch (error: Exception) { invoke.reject(error.message ?: "无法打开安装器") }
+        val file = downloaded ?: return invoke.reject("请先下载更新")
+        val release = candidate ?: return invoke.reject("请先下载更新")
+        run(invoke) { token ->
+            validate(file, release, token)
+            finish(token, invoke) { openInstaller(invoke, file) }
+        }
     }
+
+    private fun openInstaller(invoke: Invoke, file: File) {
+        if (!activity.packageManager.canRequestPackageInstalls()) {
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+            invoke.resolve(JSObject().apply { put("status", "permission-required") })
+            return
+        }
+        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.updates", file)
+        activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        })
+        handedOff.add(file)
+        invoke.resolve(JSObject().apply { put("status", "installer-opened") })
+    }
+
     @Synchronized fun close() {
         generation += 1
         connection?.disconnect()
@@ -291,7 +250,7 @@ internal class AndroidUpdater(private val activity: Activity, private val progre
                 response.readTimeout = 30_000
                 response.instanceFollowRedirects = false
                 response.setRequestProperty("User-Agent", "Taskrail-Android")
-                response.setRequestProperty("Accept", if (url.host == "api.github.com") "application/vnd.github+json" else "application/octet-stream")
+                response.setRequestProperty("Accept", if (url.host == "raw.githubusercontent.com") "application/json" else "application/octet-stream")
                 prepare(response)
                 val status = response.responseCode
                 if (status in listOf(301, 302, 303, 307, 308)) {
@@ -324,8 +283,8 @@ internal class AndroidUpdater(private val activity: Activity, private val progre
     }
 
     @Suppress("DEPRECATION")
-    private fun validate(file: File, release: AndroidUpdateCandidate) {
-        check(file.isFile && file.length() == release.size) { "安装包文件无效" }
+    private fun validate(file: File, release: AndroidUpdateCandidate, token: Long) {
+        release.verifyFile(file) { ensureCurrent(token) }
         val archive = activity.packageManager.getPackageArchiveInfo(file.absolutePath, signatureFlags()) ?: error("无法读取安装包")
         val current = installed()
         check(archive.packageName == activity.packageName) { "安装包应用标识不匹配" }

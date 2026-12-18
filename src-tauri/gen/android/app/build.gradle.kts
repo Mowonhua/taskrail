@@ -14,6 +14,22 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Tauri 默认忽略预发布标识，同一补丁的测试包会无法升级到正式版。
+fun taskrailVersionCode(version: String): Int {
+    val match = Regex("""(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)(?:\.(0|[1-9]\d?))?)?(?:\+[\w.-]+)?""")
+        .matchEntire(version) ?: error("Android 预发布版本须使用 alpha、beta 或 rc，可附加 .0 至 .99")
+    val (major, minor, patch) = match.groupValues.slice(1..3).map { it.toInt() }
+    require(major <= 20 && minor <= 99 && patch <= 999) { "版本超出 Android 构建号可编码范围" }
+    val stage = when (match.groupValues[4]) {
+        "alpha" -> 0
+        "beta" -> 200
+        "rc" -> 400
+        else -> 999
+    }
+    val iteration = match.groupValues[5].toIntOrNull()?.plus(1) ?: 0
+    return major * 100_000_000 + minor * 1_000_000 + patch * 1_000 + stage + iteration
+}
+
 android {
     compileSdk = 37
     namespace = "app.taskrail.mobile"
@@ -22,8 +38,9 @@ android {
         applicationId = "app.taskrail.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        val version = tauriProperties.getProperty("tauri.android.versionName", "0.0.0")
+        versionName = version
+        versionCode = taskrailVersionCode(version)
     }
     // TASKRAIL_SIGNING：密钥与密码只从仓库外的文件读取。
     val taskrailKeystore = System.getenv("TASKRAIL_ANDROID_KEYSTORE")
