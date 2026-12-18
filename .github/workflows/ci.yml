@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    outputs:
+      target:
+        value: ${{ jobs.plan.outputs.target }}
     inputs:
       full:
         type: boolean
@@ -27,6 +30,8 @@ jobs:
       contents: read
       actions: read
     outputs:
+      target: ${{ steps.version.outputs.target }}
+      android: ${{ steps.scope.outputs.android }}
       frontend: ${{ steps.scope.outputs.frontend }}
       rust: ${{ steps.scope.outputs.rust }}
       mobile: ${{ steps.scope.outputs.mobile }}
@@ -40,22 +45,32 @@ jobs:
           node-version: 22
       - run: node scripts/check-docs.mjs
       - run: node --test scripts/ci-scope.test.mjs
+      - name: Select release platforms
+        id: version
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: node scripts/release.mjs validate
       - name: Select checks
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           FULL_CHECK: ${{ inputs.full }}
+          RELEASE_TARGET: ${{ steps.version.outputs.target }}
         run: node scripts/ci-scope.mjs
       - name: Validate release versions
-        if: steps.scope.outputs.release == 'true'
+        if: steps.scope.outputs.release == 'true' && !steps.version.outputs.target
         run: node scripts/release.mjs validate
       - name: Test release boundaries
         if: steps.scope.outputs.release == 'true'
         run: node --test scripts/release-policy.test.mjs scripts/release.test.mjs scripts/release-github.test.mjs
 
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    uses: ./.github/workflows/android.yml
+
   check:
-    name: Windows checks
+    name: ${{ needs.plan.outputs.rust == 'true' && 'Windows checks' || 'Frontend checks' }}
     needs: plan
     if: needs.plan.outputs.frontend == 'true' || needs.plan.outputs.rust == 'true'
     runs-on: windows-latest

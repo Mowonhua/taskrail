@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-const full = { release: true, frontend: true, rust: true, mobile: true };
-const light = { release: false, frontend: false, rust: false, mobile: false };
+const full = { release: true, frontend: true, rust: true, mobile: true, android: true };
+const light = { release: false, frontend: false, rust: false, mobile: false, android: false };
 
 const lightweightScripts = new Set([
   'scripts/check-docs.mjs',
@@ -21,6 +21,23 @@ const releaseScripts = new Set([
   'scripts/release-fixture.mjs',
 ]);
 
+const androidFiles = new Set([
+  'scripts/build-android.ps1',
+  'scripts/configure-android.mjs',
+  'scripts/gradle-mirror.init.gradle',
+  'src-tauri/tauri.android.conf.json',
+  'src-tauri/capabilities/android.json',
+  'src-tauri/src/topics/client/vault/android.rs',
+]);
+
+const windowsFiles = new Set([
+  'scripts/check-windows-cli.ps1',
+  'src-tauri/installer/cli.nsh',
+  'src-tauri/icons/icon.ico',
+  'src/lib/updater/tauri.ts',
+  'src/lib/updater/tauri.test.ts',
+]);
+
 const sharedFiles = new Set([
   'src/lib/contracts.ts',
   'src/lib/assignments/types.ts',
@@ -35,7 +52,6 @@ const sharedFiles = new Set([
   'src/lib/canvas/assets.ts',
   'src-tauri/src/lib.rs',
   'src-tauri/src/topics/client.rs',
-  'src-tauri/src/topics/client/vault/android.rs',
   'src-tauri/src/topics/commands.rs',
   'src-tauri/src/topics/rpc.rs',
   'src-tauri/src/topics/mod.rs',
@@ -54,6 +70,20 @@ export function classify(files, log) {
     if (isDocumentation(file) || lightweightScripts.has(file)) continue;
     if (releaseScripts.has(file)) {
       checks.release = true;
+      continue;
+    }
+    if (androidFiles.has(file) || file.startsWith('src-tauri/gen/android/') || file.startsWith('src-tauri/plugins/mobile/')) {
+      checks.android = true;
+      continue;
+    }
+    if (windowsFiles.has(file)) {
+      checks.frontend = true;
+      checks.rust = true;
+      continue;
+    }
+    if (/^src\/lib\/(?:files|updater)\/android(?:\.test)?\.ts$/.test(file)) {
+      checks.frontend = true;
+      checks.mobile = true;
       continue;
     }
     if (sharedFiles.has(file) || file.startsWith('src/lib/files/') || file.startsWith('src/lib/updater/') ||
@@ -87,6 +117,11 @@ function runs(workflow, query) {
 
 export function plan(env, listRuns = runs, gitCommand = git) {
   const { GITHUB_SHA: head, GITHUB_EVENT_NAME: event, GITHUB_REF: ref, PR_BASE, FULL_CHECK } = env;
+  if (event === 'push' && ref?.startsWith('refs/tags/') && env.RELEASE_TARGET) {
+    // Release 在检查通过后直接构建所选平台，避免再构建一次 Android 调试包。
+    const target = env.RELEASE_TARGET;
+    return { ...full, rust: target !== 'android', mobile: target !== 'windows', android: false };
+  }
   if (FULL_CHECK === 'true' || ref?.startsWith('refs/tags/') || event === 'workflow_dispatch') return full;
   let base;
   if (event === 'pull_request') {
@@ -97,7 +132,7 @@ export function plan(env, listRuns = runs, gitCommand = git) {
     if (gitCommand('tag', '--points-at', head).split('\n').includes(tag)) {
       const release = listRuns('release', `head_sha=${head}`).find(run => run.head_branch === tag);
       if (release && (['queued', 'in_progress'].includes(release.status) || release.conclusion === 'success')) {
-        console.log(`同一提交由 Release 执行完整检查：${release.html_url}`);
+        console.log(`同一提交由 Release 执行所选平台检查：${release.html_url}`);
         return light;
       }
     }

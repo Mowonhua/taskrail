@@ -26,7 +26,7 @@
 
 ## 开始使用
 
-下载 [GitHub Releases](https://github.com/Mowonhua/taskrail/releases) 最新发行版。
+在 [GitHub Releases](https://github.com/Mowonhua/taskrail/releases) 选择包含对应平台安装包的最新版本下载。
 
 或者在 Windows 上从源码运行桌面端，需先准备 Node.js、npm、Rust、MSVC C++ 构建工具和 WebView2，并在仓库根目录执行以下命令。
 

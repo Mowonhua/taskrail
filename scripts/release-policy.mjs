@@ -42,12 +42,17 @@ export function compareVersions(left, right) {
   return 0;
 }
 
-export function releaseArtifacts(version) {
+export function releaseArtifacts(version, target = 'both') {
   parseVersion(version);
-  const installerName = `Taskrail_${version}_x64-setup.exe`;
-  const signatureName = `${installerName}.sig`;
-  const apkName = compareVersions(version, '0.7.1-0') >= 0 ? `Taskrail-${version}-arm64.apk` : null;
-  return { installerName, signatureName, apkName, names: [installerName, signatureName, 'latest.json', ...(apkName ? [apkName] : [])] };
+  if (!['both', 'android', 'windows'].includes(target)) throw new Error('发布平台无效');
+  const installerName = target === 'android' ? null : `Taskrail_${version}_x64-setup.exe`;
+  const signatureName = installerName ? `${installerName}.sig` : null;
+  // v0.7.1 之前的历史发布没有 APK。
+  const includeAndroid = target === 'android' || (target === 'both' && compareVersions(version, '0.7.1-0') >= 0);
+  const apkName = includeAndroid ? `Taskrail-${version}-arm64.apk` : null;
+  const names = installerName ? [installerName, signatureName, 'latest.json'] : [];
+  if (apkName) names.push(apkName);
+  return { installerName, signatureName, apkName, names };
 }
 
 export function createUpdateManifest({ repository, version, installerName, signature, notes, publishedAt }) {
@@ -73,15 +78,15 @@ export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-export function verifyReleaseFiles(files, repository, version) {
-  const { names } = releaseArtifacts(version);
+export function verifyReleaseFiles(files, repository, version, target = 'both') {
+  const { names } = releaseArtifacts(version, target);
   if (files.size !== names.length + 1 || [...names, 'SHA256SUMS'].some((name) => !files.get(name)?.length)) throw new Error('发布资源缺失或包含意外文件');
   const digests = new Map(names.map(name => [name, sha256(files.get(name))]));
-  return verifyReleaseMetadata(files, digests, repository, version);
+  return verifyReleaseMetadata(files, digests, repository, version, target);
 }
 
-export function verifyReleaseMetadata(files, digests, repository, version) {
-  const { installerName, signatureName, names } = releaseArtifacts(version);
+export function verifyReleaseMetadata(files, digests, repository, version, target = 'both') {
+  const { installerName, signatureName, names } = releaseArtifacts(version, target);
   const rows = files.get('SHA256SUMS').toString('utf8').trim().split(/\r?\n/);
   if (rows.length !== names.length) throw new Error('资源摘要数量不正确');
   const checksums = new Map(rows.map((row) => {
@@ -92,6 +97,7 @@ export function verifyReleaseMetadata(files, digests, repository, version) {
   for (const name of names) {
     if (!digests.has(name) || checksums.get(name) !== digests.get(name)) throw new Error(`资源摘要不匹配：${name}`);
   }
+  if (!installerName) return null;
   const manifest = JSON.parse(files.get('latest.json').toString('utf8'));
   if (manifest.version !== version) throw new Error('更新清单版本与标签不一致');
   const expected = createUpdateManifest({ repository, version, installerName, signature: files.get(signatureName).toString('utf8'), notes: manifest.notes, publishedAt: manifest.pub_date });

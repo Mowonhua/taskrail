@@ -9,9 +9,9 @@ import { releaseFixture } from './release-fixture.mjs';
 
 async function githubFixture(context, {
   published = false, failChannel = false, existingChannel = false, version = '0.1.0-alpha.1',
-  changeAsset, onPublish, download,
+  changeAsset, onPublish, download, target = 'both',
 } = {}) {
-  const fixture = releaseFixture(version);
+  const fixture = releaseFixture(version, target);
   const directory = await mkdtemp(join(tmpdir(), 'taskrail-github-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   await Promise.all([...fixture.files].map(([name, bytes]) => writeFile(join(directory, name), bytes)));
@@ -94,6 +94,31 @@ async function githubFixture(context, {
   };
   return { ...fixture, directory, request, events, release: () => release, promoted: () => promoted };
 }
+
+test('Android 独立发布和重跑只验证 APK，不访问桌面频道', async context => {
+  for (const published of [false, true]) {
+    const fake = await githubFixture(context, { target: 'android', version: '0.9.1', published });
+    const result = await publishRelease({ ...fake, tag: 'v0.9.1', token: 'test' });
+    assert.deepEqual(new Set(fake.release().assets.map(asset => asset.name)), new Set(['Taskrail-0.9.1-arm64.apk', 'SHA256SUMS']));
+    if (!published) assert.equal(fake.release().body, fake.notes);
+    assert.deepEqual(result.channels, []);
+    assert.ok(!fake.events.some(event => event.includes('/git/')));
+    assert.deepEqual(fake.events.filter(event => event.includes('/releases/download/')), [
+      'GET /Mowonhua/taskrail/releases/download/v0.9.1/Taskrail-0.9.1-arm64.apk',
+    ]);
+  }
+});
+
+test('Windows 独立发布和重跑保留桌面频道且不需要 APK', async context => {
+  for (const published of [false, true]) {
+    const fake = await githubFixture(context, { target: 'windows', version: '0.9.2', published });
+    const result = await publishRelease({ ...fake, tag: 'v0.9.2', token: 'test' });
+    assert.deepEqual(new Set(fake.release().assets.map(asset => asset.name)), new Set([fake.installerName, fake.installerName + '.sig', 'latest.json', 'SHA256SUMS']));
+    assert.deepEqual(result.channels, ['stable', 'preview']);
+    assert.deepEqual(fake.promoted(), fake.manifest);
+    assert.ok(!fake.events.some(event => event.includes('.apk')));
+  }
+});
 
 test('首次发布先验证草稿资源，再公开 Release，最后创建频道', async (context) => {
   const fake = await githubFixture(context);

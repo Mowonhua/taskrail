@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { classify, plan } from './ci-scope.mjs';
 
-const light = { release: false, frontend: false, rust: false, mobile: false };
-const full = { release: true, frontend: true, rust: true, mobile: true };
+const light = { release: false, frontend: false, rust: false, mobile: false, android: false };
+const full = { release: true, frontend: true, rust: true, mobile: true, android: true };
 const push = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: 'head' };
 
 test('普通文档、展示图片和轻量检查自身无需构建，打包资源与未知路径不能豁免', () => {
@@ -36,9 +36,21 @@ test('混合提交合并各自检查，移动界面不能漏跑前端', () => {
   assert.deepEqual(classify([desktop]), { ...light, frontend: true });
   assert.deepEqual(classify([rust]), { ...light, rust: true });
   assert.deepEqual(classify([desktop, rust]), { ...light, frontend: true, rust: true });
+  assert.deepEqual(classify(['src/lib/updater/tauri.ts', 'src-tauri/installer/cli.nsh']), { ...light, frontend: true, rust: true });
   assert.deepEqual(classify(['src/app.css']), { ...light, frontend: true, mobile: true });
-  assert.deepEqual(classify(['src/App.svelte', rust]), { ...full, release: false });
-  assert.deepEqual(classify(['src-tauri/plugins/mobile/src/lib.rs']), full);
+  assert.deepEqual(classify(['src/App.svelte', rust]), { ...full, release: false, android: false });
+});
+
+test('Android 原生改动只构建调试包，混合提交保留独立的平台检查', () => {
+  const activity = 'src-tauri/gen/android/app/src/main/java/app/taskrail/mobile/MainActivity.kt';
+  const native = { ...light, android: true };
+  for (const path of [activity, 'src-tauri/plugins/mobile/src/lib.rs', 'src-tauri/plugins/mobile/android/src/main/java/AndroidUpdater.kt',
+    'src-tauri/src/topics/client/vault/android.rs', 'src-tauri/tauri.android.conf.json', 'scripts/build-android.ps1']) {
+    assert.deepEqual(classify([path]), native, path);
+  }
+  assert.deepEqual(classify([activity, 'src/lib/updater/android.ts']), { ...native, frontend: true, mobile: true });
+  assert.deepEqual(classify([activity, 'src-tauri/src/desktop_update.rs']), { ...native, rust: true });
+  assert.deepEqual(classify([activity, 'src/lib/contracts.ts']), full);
 });
 
 test('连续推送覆盖上次成功以来的全部路径，PR 则使用目标分支版本', () => {
@@ -53,7 +65,7 @@ test('连续推送覆盖上次成功以来的全部路径，PR 则使用目标�
   assert.deepEqual(plan(push, () => [], diff), full);
 });
 
-test('仅同版本 Release 可接管 main，标签、手动和复用调用始终全检', () => {
+test('仅同版本 Release 可接管 main，未指定平台的标签、手动和复用调用全检', () => {
   const tag = 'v' + JSON.parse(readFileSync('package.json', 'utf8')).version;
   const run = { head_branch: tag, status: 'in_progress', html_url: 'https://example.org/release' };
   const tagged = release => plan(push, workflow => workflow === 'release' ? [release] : [], () => tag);
@@ -63,4 +75,11 @@ test('仅同版本 Release 可接管 main，标签、手动和复用调用始终
   assert.deepEqual(plan({ ...push, GITHUB_REF: 'refs/tags/' + tag }, assert.fail), full);
   assert.deepEqual(plan({ ...push, GITHUB_EVENT_NAME: 'workflow_dispatch' }, assert.fail), full);
   assert.deepEqual(plan({ ...push, FULL_CHECK: 'true' }, assert.fail), full);
+});
+
+test('标签按目标平台检查，正式构建不重复生成 Android 调试包', () => {
+  const release = { ...push, GITHUB_REF: 'refs/tags/v1.0.0', FULL_CHECK: 'true' };
+  assert.deepEqual(plan({ ...release, RELEASE_TARGET: 'android' }), { ...full, rust: false, android: false });
+  assert.deepEqual(plan({ ...release, RELEASE_TARGET: 'windows' }), { ...full, mobile: false, android: false });
+  assert.deepEqual(plan({ ...release, RELEASE_TARGET: 'both' }), { ...full, android: false });
 });

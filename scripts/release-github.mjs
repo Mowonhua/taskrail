@@ -1,6 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readReleasePlan } from './release.mjs';
 import { releaseArtifacts, selectChannelUpdates, sha256, validateReleaseVersions, verifyReleaseFiles, verifyReleaseMetadata } from './release-policy.mjs';
 
 
@@ -27,8 +28,8 @@ function githubApi(repository, token, request) {
   };
 }
 
-function indexAssets(release, version) {
-  const expected = new Set([...releaseArtifacts(version).names, 'SHA256SUMS']);
+function indexAssets(release, artifacts) {
+  const expected = new Set([...artifacts.names, 'SHA256SUMS']);
   const assets = new Map();
   for (const asset of release.assets) {
     if (!expected.delete(asset.name) || asset.state !== 'uploaded' ||
@@ -63,8 +64,8 @@ async function verifyDraft(api, assets, localFiles) {
 }
 
 // 同一版本重新构建时签名和发布时间可能变化，频道必须引用原发布清单。
-async function readPublishedManifest(api, assets, repository, version) {
-  const { installerName, apkName } = releaseArtifacts(version);
+async function readPublishedManifest(api, assets, repository, version, target) {
+  const { installerName, apkName } = releaseArtifacts(version, target);
   const files = new Map();
   const digests = new Map();
   for (const [name, asset] of assets) {
@@ -79,7 +80,7 @@ async function readPublishedManifest(api, assets, repository, version) {
     digests.set(name, digest);
     if (!isPackage) files.set(name, bytes);
   }
-  return verifyReleaseMetadata(files, digests, repository, version);
+  return verifyReleaseMetadata(files, digests, repository, version, target);
 }
 
 async function checkPublicDownload(request, url, asset) {
@@ -138,16 +139,20 @@ async function promoteChannels(api, manifest) {
 }
 
 
-export async function publishRelease({ repository, tag, directory, token, request = fetch }) {
+export async function publishRelease({ repository, tag, directory, token, request = fetch, target = 'both', notes }) {
   if (!token) throw new Error('缺少 GITHUB_TOKEN');
   if (!tag?.startsWith('v')) throw new Error('发布标签必须以 v 开头');
   const { version, prerelease } = validateReleaseVersions({ npm: tag.slice(1) }, tag);
   const localFiles = new Map(await Promise.all((await readdir(directory)).map(async (name) => [name, await readFile(join(directory, name))])));
-  let manifest = verifyReleaseFiles(localFiles, repository, version);
+  const artifacts = releaseArtifacts(version, target);
+  let manifest = verifyReleaseFiles(localFiles, repository, version, target);
+  const body = manifest?.notes ?? notes;
+  if (typeof body !== 'string' || !body.trim()) throw new Error('缺少发布说明');
+  const name = target === 'both' ? `Taskrail ${tag}` : `Taskrail ${tag} (${target === 'android' ? 'Android' : 'Windows'})`;
   const api = githubApi(repository, token, request);
   let release = await api(`/releases/tags/${encodeURIComponent(tag)}`, { optional: true });
   if (!release) {
-    release = await api('/releases', { method: 'POST', body: { tag_name: tag, name: `Taskrail ${tag}`, body: manifest.notes, draft: true, prerelease, make_latest: 'false' } });
+    release = await api('/releases', { method: 'POST', body: { tag_name: tag, name, body, draft: true, prerelease, make_latest: 'false' } });
   }
   const releaseId = release.id;
   function checkRelease(expectedDraft) {
@@ -163,11 +168,11 @@ export async function publishRelease({ repository, tag, directory, token, reques
     for (const [name, bytes] of localFiles) await api(`${uploadUrl}?name=${encodeURIComponent(name)}`, { method: 'POST', body: bytes });
     release = await api(`/releases/${release.id}`);
     checkRelease(true);
-    verified = await verifyDraft(api, indexAssets(release, version), localFiles);
-    release = await api(`/releases/${release.id}`, { method: 'PATCH', body: { draft: false, prerelease, make_latest: prerelease ? 'false' : 'legacy', body: manifest.notes } });
+    verified = await verifyDraft(api, indexAssets(release, artifacts), localFiles);
+    release = await api(`/releases/${release.id}`, { method: 'PATCH', body: { name, draft: false, prerelease, make_latest: prerelease ? 'false' : 'legacy', body } });
   }
   checkRelease(false);
-  const assets = indexAssets(release, version);
+  const assets = indexAssets(release, artifacts);
   if (verified) {
     for (const [name, asset] of assets) {
       const draft = verified.get(name);
@@ -176,10 +181,10 @@ export async function publishRelease({ repository, tag, directory, token, reques
       }
     }
   } else {
-    manifest = await readPublishedManifest(api, assets, repository, version);
+    manifest = await readPublishedManifest(api, assets, repository, version, target);
   }
-  const { installerName, apkName } = releaseArtifacts(version);
-  await checkPublicDownload(request, manifest.platforms['windows-x86_64'].url, assets.get(installerName));
+  const { installerName, apkName } = artifacts;
+  if (installerName) await checkPublicDownload(request, manifest.platforms['windows-x86_64'].url, assets.get(installerName));
   if (apkName) {
     const apk = assets.get(apkName);
     if (apk.browser_download_url?.replace(/%2B/gi, '+') !== `https://github.com/${repository}/releases/download/${tag}/${apkName}`) {
@@ -187,7 +192,7 @@ export async function publishRelease({ repository, tag, directory, token, reques
     }
     await checkPublicDownload(request, apk.browser_download_url, apk);
   }
-  const channels = await promoteChannels(api, manifest);
+  const channels = manifest ? await promoteChannels(api, manifest) : [];
   return { url: `https://github.com/${repository}/releases/tag/${tag}`, prerelease, channels };
 }
 
@@ -196,7 +201,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     const { GITHUB_REPOSITORY: repository, GITHUB_REF_NAME: tag, RELEASE_DIR: directory, GITHUB_TOKEN: token } = process.env;
     if (!repository || !tag || !directory) throw new Error('需要 GITHUB_REPOSITORY、GITHUB_REF_NAME 和 RELEASE_DIR');
-    console.log(JSON.stringify(await publishRelease({ repository, tag, directory: resolve(directory), token }), null, 2));
+    const { target, notes } = await readReleasePlan(process.cwd(), tag);
+    console.log(JSON.stringify(await publishRelease({ repository, tag, target, notes, directory: resolve(directory), token }), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
