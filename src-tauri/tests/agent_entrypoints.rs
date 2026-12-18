@@ -1080,8 +1080,14 @@ fn custom_adapter_discovery_is_local_and_isolates_invalid_manifests() {
     let config = dir.path().join("本机 配置");
     let empty = discover_adapters(&config);
     let root = Path::new(empty["customDirectory"].as_str().unwrap());
-    assert_eq!(root, config.join("notify/custom-adapters"));
-    assert!(root.is_dir());
+    assert!(root.is_absolute() && root.is_dir());
+    assert_eq!(
+        root.canonicalize().unwrap(),
+        config
+            .join("notify/custom-adapters")
+            .canonicalize()
+            .unwrap()
+    );
     assert_eq!(empty["issues"], json!([]));
     let marker = dir.path().join("executed");
     let script = format!("require('fs').writeFileSync({}, 'ran')", json!(marker));
@@ -1150,7 +1156,14 @@ fn official_orca_adapter_is_shared_and_routes_by_bot_and_binding() {
     let adapter = &listing["adapters"][0];
     assert_eq!(adapter["id"], "orca");
     let path = Path::new(adapter["path"].as_str().unwrap());
-    assert!(path.is_absolute() && path.starts_with(dir.path()));
+    assert!(path.is_absolute());
+    assert_eq!(
+        path.canonicalize().unwrap(),
+        dir.path()
+            .join("通知 配置/notify/adapters/orca.mjs")
+            .canonicalize()
+            .unwrap()
+    );
     assert_eq!(
         adapter["config"],
         json!({"type":"command","command":"node","args":[path,"--bot","<Bot 名称>"]})
