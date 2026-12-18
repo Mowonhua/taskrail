@@ -69,9 +69,19 @@ export function createUpdateManifest({ repository, version, installerName, signa
   };
 }
 
+export function sha256(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
 export function verifyReleaseFiles(files, repository, version) {
-  const { installerName, signatureName, names } = releaseArtifacts(version);
+  const { names } = releaseArtifacts(version);
   if (files.size !== names.length + 1 || [...names, 'SHA256SUMS'].some((name) => !files.get(name)?.length)) throw new Error('发布资源缺失或包含意外文件');
+  const digests = new Map(names.map(name => [name, sha256(files.get(name))]));
+  return verifyReleaseMetadata(files, digests, repository, version);
+}
+
+export function verifyReleaseMetadata(files, digests, repository, version) {
+  const { installerName, signatureName, names } = releaseArtifacts(version);
   const rows = files.get('SHA256SUMS').toString('utf8').trim().split(/\r?\n/);
   if (rows.length !== names.length) throw new Error('资源摘要数量不正确');
   const checksums = new Map(rows.map((row) => {
@@ -80,7 +90,7 @@ export function verifyReleaseFiles(files, repository, version) {
     return [match[2], match[1]];
   }));
   for (const name of names) {
-    if (checksums.get(name) !== createHash('sha256').update(files.get(name)).digest('hex')) throw new Error(`资源摘要不匹配：${name}`);
+    if (!digests.has(name) || checksums.get(name) !== digests.get(name)) throw new Error(`资源摘要不匹配：${name}`);
   }
   const manifest = JSON.parse(files.get('latest.json').toString('utf8'));
   if (manifest.version !== version) throw new Error('更新清单版本与标签不一致');

@@ -1,7 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { selectChannelUpdates, validateReleaseVersions, verifyReleaseFiles } from './release-policy.mjs';
+import { releaseArtifacts, selectChannelUpdates, sha256, validateReleaseVersions, verifyReleaseFiles, verifyReleaseMetadata } from './release-policy.mjs';
 
 
 /** 将 GitHub 的 JSON、资源上传及二进制下载收敛到可注入的 HTTP 边界。仅显式允许的 404 代表不存在。 */
@@ -27,13 +27,82 @@ function githubApi(repository, token, request) {
   };
 }
 
-async function downloadReleaseFiles(api, release) {
-  const files = new Map();
+function indexAssets(release, version) {
+  const expected = new Set([...releaseArtifacts(version).names, 'SHA256SUMS']);
+  const assets = new Map();
   for (const asset of release.assets) {
-    if (files.has(asset.name) || asset.state !== 'uploaded') throw new Error('Release 资源重名或尚未上传完成');
-    files.set(asset.name, await api(asset.url, { binary: true }));
+    if (!expected.delete(asset.name) || asset.state !== 'uploaded' ||
+        !Number.isSafeInteger(asset.id) || asset.id <= 0 || !Number.isSafeInteger(asset.size) || asset.size <= 0) {
+      throw new Error(`Release 资源重名、异常或未上传完成：${asset.name}`);
+    }
+    if (asset.digest != null && !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) {
+      throw new Error(`GitHub 资源摘要格式错误：${asset.name}`);
+    }
+    assets.set(asset.name, asset);
   }
-  return files;
+  if (expected.size) throw new Error(`Release 资源缺失：${[...expected].join('、')}`);
+  return assets;
+}
+
+async function readAsset(api, asset) {
+  const bytes = await api(`/releases/assets/${asset.id}`, { binary: true });
+  if (bytes.length !== asset.size) throw new Error(`资源大小不匹配：${asset.name}`);
+  return bytes;
+}
+
+async function verifyDraft(api, assets, localFiles) {
+  const verified = new Map();
+  for (const [name, asset] of assets) {
+    const bytes = localFiles.get(name);
+    if (asset.size !== bytes.length) throw new Error(`草稿资源大小不匹配：${name}`);
+    const digest = asset.digest ?? `sha256:${sha256(await readAsset(api, asset))}`;
+    if (digest !== `sha256:${sha256(bytes)}`) throw new Error(`草稿资源摘要不匹配：${name}`);
+    verified.set(name, { id: asset.id, size: asset.size, digest });
+  }
+  return verified;
+}
+
+// 同一版本重新构建时签名和发布时间可能变化，频道必须引用原发布清单。
+async function readPublishedManifest(api, assets, repository, version) {
+  const { installerName, apkName } = releaseArtifacts(version);
+  const files = new Map();
+  const digests = new Map();
+  for (const [name, asset] of assets) {
+    const isPackage = name === installerName || name === apkName;
+    if (isPackage && asset.digest) {
+      digests.set(name, asset.digest.slice('sha256:'.length));
+      continue;
+    }
+    const bytes = await readAsset(api, asset);
+    const digest = sha256(bytes);
+    if (asset.digest && asset.digest !== `sha256:${digest}`) throw new Error(`已发布资源摘要不匹配：${name}`);
+    digests.set(name, digest);
+    if (!isPackage) files.set(name, bytes);
+  }
+  return verifyReleaseMetadata(files, digests, repository, version);
+}
+
+async function checkPublicDownload(request, url, asset) {
+  const response = await request(url, {
+    headers: { Range: 'bytes=0-0', 'Accept-Encoding': 'identity' },
+    credentials: 'omit',
+    signal: AbortSignal.timeout(30_000),
+  });
+  const reader = response.body?.getReader();
+  try {
+    const length = response.headers.get('content-length');
+    const partial = response.status === 206 && (length === null || length === '1') &&
+      response.headers.get('content-range') === `bytes 0-0/${asset.size}`;
+    // 部分下载节点忽略 Range 并返回 200，核对整包长度后只读首块，随即取消后续传输。
+    const whole = response.status === 200 && length === String(asset.size);
+    const html = response.headers.get('content-type')?.toLowerCase().startsWith('text/html');
+    const first = (partial || whole) && !html && reader ? await reader.read() : null;
+    if (!first?.value?.length || (partial && first.value.length !== 1)) {
+      throw new Error(`安装包匿名下载检查失败：${asset.name}（HTTP ${response.status}）`);
+    }
+  } finally {
+    await reader?.cancel();
+  }
 }
 
 async function promoteChannels(api, manifest) {
@@ -74,22 +143,50 @@ export async function publishRelease({ repository, tag, directory, token, reques
   if (!tag?.startsWith('v')) throw new Error('发布标签必须以 v 开头');
   const { version, prerelease } = validateReleaseVersions({ npm: tag.slice(1) }, tag);
   const localFiles = new Map(await Promise.all((await readdir(directory)).map(async (name) => [name, await readFile(join(directory, name))])));
-  const localManifest = verifyReleaseFiles(localFiles, repository, version);
+  let manifest = verifyReleaseFiles(localFiles, repository, version);
   const api = githubApi(repository, token, request);
   let release = await api(`/releases/tags/${encodeURIComponent(tag)}`, { optional: true });
   if (!release) {
-    release = await api('/releases', { method: 'POST', body: { tag_name: tag, name: `Taskrail ${tag}`, body: localManifest.notes, draft: true, prerelease, make_latest: 'false' } });
+    release = await api('/releases', { method: 'POST', body: { tag_name: tag, name: `Taskrail ${tag}`, body: manifest.notes, draft: true, prerelease, make_latest: 'false' } });
   }
-  if (release.tag_name !== tag || release.prerelease !== prerelease) throw new Error('已有 Release 的标签或预发布状态与当前版本不一致');
+  const releaseId = release.id;
+  function checkRelease(expectedDraft) {
+    if (release.id !== releaseId || release.tag_name !== tag || release.prerelease !== prerelease || release.draft !== expectedDraft) {
+      throw new Error('Release 的标识、标签或发布状态与预期不一致');
+    }
+  }
+  let verified;
   if (release.draft) {
+    checkRelease(true);
     for (const asset of release.assets) await api(`/releases/assets/${asset.id}`, { method: 'DELETE' });
     const uploadUrl = release.upload_url.replace(/\{.*$/, '');
     for (const [name, bytes] of localFiles) await api(`${uploadUrl}?name=${encodeURIComponent(name)}`, { method: 'POST', body: bytes });
     release = await api(`/releases/${release.id}`);
-    verifyReleaseFiles(await downloadReleaseFiles(api, release), repository, version);
-    release = await api(`/releases/${release.id}`, { method: 'PATCH', body: { draft: false, prerelease, make_latest: prerelease ? 'false' : 'legacy', body: localManifest.notes } });
+    checkRelease(true);
+    verified = await verifyDraft(api, indexAssets(release, version), localFiles);
+    release = await api(`/releases/${release.id}`, { method: 'PATCH', body: { draft: false, prerelease, make_latest: prerelease ? 'false' : 'legacy', body: manifest.notes } });
   }
-  const manifest = verifyReleaseFiles(await downloadReleaseFiles(api, release), repository, version);
+  checkRelease(false);
+  const assets = indexAssets(release, version);
+  if (verified) {
+    for (const [name, asset] of assets) {
+      const draft = verified.get(name);
+      if (draft.id !== asset.id || draft.size !== asset.size || (asset.digest && draft.digest !== asset.digest)) {
+        throw new Error(`公开后资源发生变化：${name}`);
+      }
+    }
+  } else {
+    manifest = await readPublishedManifest(api, assets, repository, version);
+  }
+  const { installerName, apkName } = releaseArtifacts(version);
+  await checkPublicDownload(request, manifest.platforms['windows-x86_64'].url, assets.get(installerName));
+  if (apkName) {
+    const apk = assets.get(apkName);
+    if (apk.browser_download_url?.replace(/%2B/gi, '+') !== `https://github.com/${repository}/releases/download/${tag}/${apkName}`) {
+      throw new Error('Android 安装包下载地址与发布资源不一致');
+    }
+    await checkPublicDownload(request, apk.browser_download_url, apk);
+  }
   const channels = await promoteChannels(api, manifest);
   return { url: `https://github.com/${repository}/releases/tag/${tag}`, prerelease, channels };
 }
