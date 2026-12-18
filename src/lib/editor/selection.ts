@@ -2,13 +2,16 @@ import { Decoration, Direction, EditorView, RectangleMarker, layer } from '@code
 
 export const codeSelection = [
   EditorView.decorations.compute(['selection'], state => Decoration.set(
-    state.selection.ranges.filter(range => !range.empty).map(range => Decoration.mark({ class: 'fm-selected' }).range(range.from, range.to)),
+    // 整段替换覆盖选区时，CodeMirror 可能将两端映射到插入内容的末尾和开头。
+    state.selection.ranges
+      .filter(range => range.from < range.to)
+      .map(range => Decoration.mark({ class: 'fm-selected' }).range(range.from, range.to)),
   )),
   layer({
     above: false,
     class: 'fm-selectionLayer',
     markers(view) {
-      const ranges = view.state.selection.ranges.filter(range => !range.empty);
+      const ranges = view.state.selection.ranges.filter(range => range.from < range.to);
       if (!ranges.length) return [];
       const scroll = view.scrollDOM.getBoundingClientRect();
       const originLeft = (view.textDirection === Direction.LTR ? scroll.left : scroll.right - view.scrollDOM.clientWidth * view.scaleX) - view.scrollDOM.scrollLeft * view.scaleX;
