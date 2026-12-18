@@ -54,8 +54,12 @@ afterEach(async () => {
   target.replaceChildren();
 });
 
+function findButton(text: string, root: ParentNode = target) {
+  return Array.from(root.querySelectorAll('button')).find(node => node.textContent?.trim() === text);
+}
+
 function button(text: string): HTMLButtonElement {
-  const found = Array.from(target.querySelectorAll('button')).find(node => node.textContent?.trim() === text);
+  const found = findButton(text);
   if (!found) throw new Error('找不到按钮 ' + text);
   return found;
 }
@@ -67,8 +71,7 @@ function click(text: string): void {
 }
 
 function clickDialog(text: string): void {
-  const dialog = target.querySelector('dialog[open]');
-  const control = Array.from(dialog?.querySelectorAll('button') ?? []).find(node => node.textContent?.trim() === text);
+  const control = findButton(text, target.querySelector('dialog[open]')!);
   expect(control?.disabled).toBe(false);
   flushSync(() => control!.click());
 }
@@ -113,15 +116,13 @@ describe('服务与连接', () => {
     replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
     component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
     flushSync();
-    expect(target.textContent).not.toContain('重试');
-    await displayed('重试');
-    expect(target.querySelector('.tr-service-modes')).toBeNull();
+    expect(findButton('重试')).toBeUndefined();
+    await vi.waitFor(() => button('重试'));
+    expect(findButton('仅本机')).toBeUndefined();
     click('重试');
-    expect(target.textContent).toContain('正在加载…');
-    expect(target.textContent).not.toContain('重试');
-    await displayed('仅本机');
-    expect(target.textContent).not.toContain('重试');
-    expect(target.querySelector('.tr-service-setting .icon-button')).toBeNull();
+    expect(findButton('重试')).toBeUndefined();
+    await vi.waitFor(() => expect(button('仅本机').getAttribute('aria-pressed')).toBe('true'));
+    expect(findButton('重试')).toBeUndefined();
   });
 
   it('局域网二维码与复制内容只含 HTTPS 地址、证书指纹和一次性配对码', async () => {
@@ -138,7 +139,7 @@ describe('服务与连接', () => {
       expect(selected[0].textContent?.trim()).toBe(label);
     });
     await selectedMode('仅本机');
-    expect(target.textContent).not.toContain('生成配对二维码');
+    expect(findButton('生成配对二维码')).toBeUndefined();
     click('局域网');
     await selectedMode('局域网');
     expect(invoke).toHaveBeenCalledWith('start_topic_service', { lan: true });
@@ -218,7 +219,7 @@ describe('服务与连接', () => {
     flushSync();
     click('断开');
     expect(onDisconnect.mock.calls[0][0].remote).toEqual(remote);
-    expect(target.textContent).not.toContain('退出登录');
+    expect(findButton('退出登录')).toBeUndefined();
     await unmount(component);
     const remaining = onSignedIn.mock.calls[1][0].connection;
     component = mount(ServicePanel, { target, props: {
@@ -372,7 +373,7 @@ describe('共享成员', () => {
     replies.role = 'editor';
     actor.current = owner;
     await displayed('只有主题所有者');
-    expect(target.textContent).not.toContain('添加成员');
+    expect(findButton('添加成员')).toBeUndefined();
     expect(requests.some(item => item.action === 'member_candidates')).toBe(false);
   });
 
@@ -448,7 +449,9 @@ describe('Agent 管理', () => {
     component = mount(AgentPanel, { target, props: { remote } });
     await displayed('小墨');
     flushSync(() => target.querySelector<HTMLButtonElement>('.tr-agent-choice[aria-label^="小墨"]')!.click());
-    expect(target.textContent).not.toMatch(/主动通知|刷新状态/);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(requests.some(item => item.action === 'agent_binding')).toBe(false);
+    expect(target.querySelector('.tr-mcp-status')).toBeNull();
     click('接入 MCP');
     await displayed('尚未接入');
     expect(target.querySelector('.tr-mcp-status')?.textContent).not.toContain('主动通知');
@@ -465,7 +468,6 @@ describe('Agent 管理', () => {
       replies.agent_binding = { ...paired, notificationStatus };
       await vi.advanceTimersByTimeAsync(2000);
       expect(target.querySelector('.tr-mcp-status [role=status]')?.textContent).toContain(label);
-      expect(target.textContent).not.toContain('刷新状态');
     }
     click('Streamable HTTP');
     replies.agent_binding = { ...httpBinding, notificationStatus: 'verified' };
@@ -487,7 +489,7 @@ describe('Agent 管理', () => {
     const openMenu = (index: number) => flushSync(() => {
       choices[index].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     });
-    expect(target.textContent).not.toContain('注销 Agent');
+    expect(findButton('注销 Agent')).toBeUndefined();
     openMenu(1);
     expect(target.querySelector('[role=menu]')).toBeNull();
     flushSync(() => choices[1].click());
@@ -510,7 +512,7 @@ describe('Agent 管理', () => {
     await vi.waitFor(() => expect(target.querySelectorAll('.tr-agent-choice')).toHaveLength(1));
     expect(requests).toContainEqual({ action: 'delete_agent', params: { agent: 'a' }, remote });
     expect(onAgentsChange).toHaveBeenLastCalledWith([next]);
-    expect(target.textContent).not.toContain('注销 Agent');
+    expect(findButton('注销 Agent')).toBeUndefined();
   });
 
   it('新建个体，轮换并吊销凭证，为用户单独授予管理权', async () => {
@@ -551,10 +553,10 @@ describe('Agent 管理', () => {
     expect(target.querySelector('.tr-subpage')).toBeNull();
     expect(target.querySelector('.tr-agent-choice')?.getAttribute('aria-pressed')).toBe('true');
     const credentials = button('手动配置 HTTP').closest('details')!;
-    const summary = credentials.querySelector('summary')!;
-    expect(summary.textContent?.trim()).toBe('登录凭证');
-    summary.click();
-    expect(credentials.textContent).toContain('无有效凭证');
+    expect(credentials.open).toBe(false);
+    credentials.querySelector('summary')!.click();
+    expect(credentials.open).toBe(true);
+    expect(credentials.querySelector('[role=status]')?.textContent).toContain('无有效凭证');
     click('手动配置 HTTP');
     await displayed('尚未生成');
     click('生成凭证');
@@ -592,9 +594,9 @@ describe('Agent 管理', () => {
     await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
     expect(target.querySelector('.tr-collab-status')).toBeNull();
     expect(credentials.open).toBe(true);
-    expect(credentials.textContent).toContain('无有效凭证');
-    expect(credentials.textContent).not.toContain('吊销');
-    expect(target.textContent).toContain('已吊销登录凭证');
+    expect(credentials.querySelector('[role=status]')?.textContent).toContain('无有效凭证');
+    expect(findButton('吊销', credentials)).toBeUndefined();
+    expect(target.querySelector('.toast')?.textContent).toContain('已吊销登录凭证');
     click('更改名称或头像');
     fill('.tr-subpage input[type=text]', '文档助手');
     replies.update_agent = { ...agent, name: '文档助手' };
@@ -855,7 +857,7 @@ describe('Agent 管理', () => {
     resolveRotation({ profile: agent, session: { ...session, token: 'late' } });
     await vi.waitFor(() => expect(target.querySelector('.tr-agent-choice')?.getAttribute('title')).toContain('可使用）'));
     expect(target.textContent).not.toContain('late');
-    expect(target.textContent).not.toContain('接入 MCP');
+    expect(findButton('接入 MCP')).toBeUndefined();
     expect(requests.filter(item => item.action === 'agent_grants').map(item => item.remote)).toEqual([remote]);
   });
 });

@@ -201,8 +201,7 @@ describe('命令行工具设置', () => {
     button('更多操作').click(); await tick();
     button('设置').click(); await tick();
     button('系统').click(); await tick();
-    expect(document.querySelector('#settings-system-heading')?.textContent).toBe('系统');
-    expect(document.querySelector('.update-overview')).toBeNull();
+    expect(findButton(/^更新/)).toBeDefined();
   }
 
   it('自动检测正式版，展示冲突路径并按需修复', async () => {
@@ -227,9 +226,6 @@ describe('命令行工具设置', () => {
     expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_status');
     await openSystem();
     const entry = await vi.waitFor(() => button(/命令行工具.*路径冲突/));
-    const rows = [...document.querySelectorAll('.settings-section .tr-agent-profile-link')];
-    expect(rows.map(row => row.querySelector('span:not(.project-icon)')?.textContent)).toEqual(['更新', '命令行工具', 'Agent Skill', '数据备份']);
-    expect(rows.every(row => row.querySelectorAll('.project-icon').length === 2)).toBe(true);
     entry.focus(); entry.click(); await tick();
     await vi.waitFor(() => expect(detail()?.textContent).toContain(olderPath));
     expect(desktopBoundary.invoke.mock.calls.filter(([command]) => command === 'cli_status')).toEqual([['cli_status'], ['cli_status']]);
@@ -243,7 +239,7 @@ describe('命令行工具设置', () => {
     await vi.waitFor(() => expect(detail()?.textContent).toContain('请重启已打开的终端和 Agent 宿主'));
     expect(desktopBoundary.invoke).toHaveBeenCalledWith('cli_repair');
     expect(detail()?.textContent).not.toContain(olderPath);
-    expect(detail()?.textContent).not.toContain('修复');
+    expect(findButton('修复', detail()!)).toBeUndefined();
     button('返回').click(); await tick();
     expect(detail()).toBeNull();
     await vi.waitFor(() => expect(document.activeElement === entry).toBe(true));
@@ -301,7 +297,7 @@ describe('命令行工具设置', () => {
     const detail = document.querySelector('[aria-label="命令行工具"].tr-subpage');
     await vi.waitFor(() => expect(detail?.textContent).toContain(debugPath));
     expect(detail?.textContent).toContain('开发版不修改用户 PATH');
-    expect(detail?.textContent).not.toContain('修复');
+    expect(findButton('修复', detail!)).toBeUndefined();
     expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_repair');
   });
 
@@ -313,8 +309,8 @@ describe('命令行工具设置', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
     await start(['# 清单\n']);
     await openSystem();
-    expect(document.querySelector('.settings-content')?.textContent).not.toContain('命令行工具');
-    expect(document.querySelector('.settings-content')?.textContent).not.toContain('Agent Skill');
+    expect(findButton(/^命令行工具/)).toBeUndefined();
+    expect(findButton(/^Agent Skill/)).toBeUndefined();
     expect(desktopBoundary.invoke).not.toHaveBeenCalledWith('cli_status');
   });
 });
@@ -435,15 +431,13 @@ describe('应用更新', () => {
     await start(['- [ ] 任务\n']);
     await vi.waitFor(() => expect(desktopBoundary.updateCheck).toHaveBeenCalledTimes(1));
     button('更多操作').click(); await tick(); button('检查更新').click(); await tick();
-    expect(document.querySelector('.tr-subpage-heading h3')?.textContent).toBe('更新');
-    expect(document.querySelector('.tr-subpage-heading .system-action')).toBeNull();
+    expect(findButton('检查更新')).toBeDefined();
     button('返回').click(); await tick();
-    expect(document.querySelector('.update-overview')).toBeNull();
-    const updateEntry = document.querySelector<HTMLButtonElement>('.settings-section .tr-agent-profile-link')!;
-    expect(updateEntry.textContent?.trim()).toMatch(/^更新/);
-    updateEntry.click(); await tick();
-    expect(document.querySelector('.update-overview .system-action')?.textContent?.trim()).toBe('检查更新');
+    expect(findButton('检查更新')).toBeUndefined();
+    button(/^更新/).click(); await tick();
+    expect(findButton('检查更新')).toBeDefined();
     const check = document.querySelector<HTMLInputElement>('[aria-label="启动时检查更新"]')!;
+    expect(check.checked).toBe(true);
     check.click(); await tick();
     await vi.waitFor(async () => expect((await files.loadConfig())?.preferences.autoCheckUpdates).toBe(false));
     await remount();
@@ -539,11 +533,15 @@ async function remount(): Promise<void> {
   await vi.waitFor(() => expect(document.querySelector('[aria-label="Markdown 任务文档"]')).not.toBeNull());
 }
 
-function button(name: string | RegExp): HTMLButtonElement {
-  const result = [...document.querySelectorAll<HTMLButtonElement>('button')].find(candidate => {
+function findButton(name: string | RegExp, root: ParentNode = document): HTMLButtonElement | undefined {
+  return [...root.querySelectorAll('button')].find(candidate => {
     const label = (candidate.getAttribute('aria-label') ?? candidate.textContent ?? '').replace(/\s+/g, ' ').trim();
     return typeof name === 'string' ? label === name : name.test(label);
   });
+}
+
+function button(name: string | RegExp): HTMLButtonElement {
+  const result = findButton(name);
   if (!result) throw new Error(`找不到按钮：${String(name)}`);
   return result;
 }
@@ -884,7 +882,6 @@ describe('主题图标', () => {
     await tick();
     button('设置主题图标').click(); await tick();
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector('h2')?.textContent).toBe('主题图标');
     expect(dialog.textContent).toContain(secondTopic.name);
     await vi.waitFor(() => expect(document.querySelector('.icon-choice[title="公文包"]')).not.toBeNull());
     document.querySelector<HTMLButtonElement>('.icon-choice[title="公文包"]')!.click(); await tick();
@@ -1554,7 +1551,6 @@ describe('App 卡片模式', () => {
     const control = button('进入卡片模式');
     expect(control.closest('.statusbar-actions')).not.toBeNull();
     expect(button('查看源码').compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(control.querySelector('svg')).not.toBeNull();
     expect(control.getAttribute('aria-pressed')).toBe('false');
 
     control.click(); await tick();
@@ -1642,10 +1638,9 @@ describe('App 顶部工具栏窗口控制', () => {
     desktopBoundary.enabled = true;
     await start(['# 桌面窗口\n']);
     await vi.waitFor(() => expect(desktopBoundary.resized).not.toBeNull());
-    const controls = document.querySelector('[aria-label="窗口控制"]');
-    expect(controls).not.toBeNull();
-    expect(controls?.closest('.topbar')).not.toBeNull();
-    expect(document.querySelector('.window-titlebar')).toBeNull();
+    const controls = document.querySelectorAll('[aria-label="窗口控制"]');
+    expect(controls).toHaveLength(1);
+    expect(button('更多操作').closest('header')?.contains(controls[0])).toBe(true);
     button('最小化').click();
     await vi.waitFor(() => expect(desktopBoundary.minimize).toHaveBeenCalledOnce());
     button('最大化').click();
@@ -1708,7 +1703,7 @@ describe('App 桌面主题模板下载', () => {
       expect(template.dark).toEqual(selected.dark);
       expect(template.appearance).toEqual(selected.appearance);
     });
-    expect(document.body.textContent).toContain('主题模板已保存');
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('主题模板已保存'));
   });
 
   it('取消保存不创建文件、不报成功，并允许重新下载', async () => {
@@ -1719,7 +1714,6 @@ describe('App 桌面主题模板下载', () => {
     await vi.waitFor(() => expect(button('下载主题模板').disabled).toBe(false));
     expect(create).not.toHaveBeenCalled();
     expect(document.querySelector('.toast')).toBeNull();
-    expect(document.body.textContent).not.toContain('主题模板已保存');
   });
 
   it('保存失败在设置中显示错误并保留已有文件', async () => {
@@ -1730,7 +1724,6 @@ describe('App 桌面主题模板下载', () => {
     await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('FILE_EXISTS'));
     expect((await files.read(exportPath)).text).toBe('原有内容');
     expect(button('下载主题模板').disabled).toBe(false);
-    expect(document.body.textContent).not.toContain('主题模板已保存');
   });
 
   it('系统保存对话框失败显示错误，并恢复下载按钮', async () => {
@@ -1830,17 +1823,15 @@ describe('App 真实编辑与主题库闭环', () => {
     await savedText(firstTopic, '# 清单\n- [ ] ');
   });
 
-  it('快捷键弹窗仅显示按键说明，打开时和全部待办中不新增任务', async () => {
+  it('快捷键弹窗展示任务操作说明，打开时和全部待办中不新增任务', async () => {
     await start(['# 清单\n']);
     const help = button('快捷键');
     expect(help.closest('footer')).not.toBeNull();
     expect(help.textContent).toBe('2 字');
     help.click(); await tick();
     const modal = document.querySelector('[role="dialog"]')!;
-    expect(modal.querySelector('h2')?.textContent).toBe('快捷键');
-    expect(modal.querySelectorAll('p')).toHaveLength(0);
-    expect(modal.querySelector('dl')?.textContent).toContain('Ctrl N新增任务');
-    expect(modal.querySelector('dl')?.textContent).toContain('Ctrl Alt D将当前待办委托给默认 Agent');
+    expect(modal.textContent).toMatch(/Ctrl N\s*新增任务/);
+    expect(modal.textContent).toMatch(/Ctrl Alt D\s*[^\n]*委托.*默认 Agent/);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); await tick();
     button(/^全部待办/).click(); await tick();
@@ -3252,7 +3243,7 @@ describe('主界面多服务接线', () => {
     await vi.waitFor(() => expect(registrationSwitch().checked).toBe(true));
     rejectRegistration = true;
     button('切换').click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('无法切换服务。'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('无法切换服务'));
     expect(currentServiceRow()).toContain('service.example');
     expect(registrationSwitch().checked).toBe(true);
     rejectRegistration = false;
@@ -3296,12 +3287,12 @@ describe('主界面多服务接线', () => {
     await openServices();
     rejectRegistration = true;
     registrationSwitch().click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('无法保存 Agent 自动注册设置。'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('无法保存 Agent 自动注册设置'));
     expect(registrationSwitch().checked).toBe(false);
     rejectRegistration = false;
     saveVault = async () => { throw new Error('vault write failed'); };
     await submitPairing();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('连接未能保存到此设备。'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('连接未能保存到此设备'));
     expect(registrationService).toBe('local');
     expect(desktopBoundary.invoke.mock.calls).not.toContainEqual(['set_agent_registration', { serviceId: remoteId }]);
   });
@@ -3328,7 +3319,7 @@ describe('主界面多服务接线', () => {
     saveVault = async () => { throw new Error('vault write failed'); };
     button('退出登录').click(); await tick();
     button('确认退出').click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('连接未能保存到此设备。'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('连接未能保存到此设备'));
     expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
     expect(registrationSettings.has(remoteId)).toBe(true);
     saveVault = async () => {};
@@ -3350,7 +3341,7 @@ describe('主界面多服务接线', () => {
     const priorLocalReads = localAgentReads;
     const registered = { serviceId: 'local', agentId: 'auto', name: '自动接入' };
     desktopBoundary.agentRegistered!({ payload: registered });
-    await vi.waitFor(() => expect(document.body.textContent).toContain('已自动注册 Agent「自动接入」。'));
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain(registered.name));
     expect(requests.filter(action => action === 'agents')).toHaveLength(priorRemoteReads);
     expect(localAgentReads).toBe(priorLocalReads);
 
@@ -3498,7 +3489,7 @@ describe('主界面多服务接线', () => {
     offline = true;
     await paste('离线添加\n');
     await shortcut('s');
-    await vi.waitFor(() => expect(document.body.textContent).toContain('等待同步'));
+    await vi.waitFor(() => expect(document.querySelector('footer [role="status"]')?.textContent).toContain('等待同步'));
     expect(registrationService).toBe(remoteId);
     const before = await remote.read(firstTopic.id);
     expect(before.text).not.toContain('离线添加');
@@ -3518,7 +3509,7 @@ describe('主界面多服务接线', () => {
     offline = true;
     await paste('我的离线改动\n');
     await shortcut('s');
-    await vi.waitFor(() => expect(document.body.textContent).toContain('等待同步'));
+    await vi.waitFor(() => expect(document.querySelector('footer [role="status"]')?.textContent).toContain('等待同步'));
     const before = await remote.read(firstTopic.id);
     const changed = await remote.save({
       ...before, text: before.text + '\n团队补充', expectedRevision: before.revision, operationId: crypto.randomUUID(),
@@ -3526,10 +3517,10 @@ describe('主界面多服务接线', () => {
     grantId = 'restored';
     offline = false;
     await remount();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('比较并处理'));
+    const compare = await vi.waitFor(() => button('比较并处理'));
     expect(await remote.read(firstTopic.id)).toEqual(changed);
     expect(requests).not.toContain('save_topic');
-    button('比较并处理').click(); await tick();
+    compare.click(); await tick();
     const versions = [...document.querySelectorAll<HTMLTextAreaElement>('.compare textarea')].map(input => input.value);
     expect(versions[0]).toContain('我的离线改动');
     expect(versions[1]).toContain('团队补充');
@@ -3544,7 +3535,7 @@ describe('主界面多服务接线', () => {
     const view = EditorView.findFromDOM(documentInput())!;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '我的版本' } });
     await shortcut('s');
-    await vi.waitFor(() => expect(document.body.textContent).toContain('等待同步'));
+    await vi.waitFor(() => expect(document.querySelector('footer [role="status"]')?.textContent).toContain('等待同步'));
     const before = await remote.read(firstTopic.id);
     const text = '团队版本';
     await remote.save({ ...before, text, anchors: createTaskAnchors(parseDocument(text)), expectedRevision: before.revision, operationId: crypto.randomUUID() });

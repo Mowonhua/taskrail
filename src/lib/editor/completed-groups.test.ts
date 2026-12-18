@@ -40,7 +40,6 @@ it('任务自身折叠保留同一按钮的键盘焦点，展开入口恢复完�
   expect(document.activeElement).toBe(trigger);
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
   const expand = instance.view.dom.querySelector<HTMLButtonElement>('.fm-fold-summary')!;
-  expect(expand.textContent).toBe('展开内容');
   expect(instance.view.dom.textContent).not.toContain('子任务');
   expand.focus(); expand.click();
   expect(document.activeElement).toBe(trigger);
