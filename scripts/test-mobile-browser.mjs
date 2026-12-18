@@ -161,6 +161,16 @@ try {
   assert(await page.evaluate(() => !document.querySelector('.cm-content')?.contains(document.activeElement)), '点击空白处只关闭浮层，不把焦点交给编辑器');
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 28, bottom: 24, left: 0, right: 0 } });
+  await page.getByRole('button', { name: '展开主题导航' }).tap();
+  const sidebarLayout = await page.locator('.sidebar').evaluate(node => ({
+    top: node.getBoundingClientRect().top,
+    controlsBottom: node.querySelector('.sidebar-bottom').getBoundingClientRect().bottom,
+    height: innerHeight,
+  }));
+  assert(sidebarLayout.top >= 28, '侧栏顶部不能进入手机状态栏');
+  assert(sidebarLayout.controlsBottom <= sidebarLayout.height - 24, '侧栏底部按钮不能进入手机导航栏');
+  await page.getByRole('button', { name: '收起主题导航' }).tap();
+  await page.locator('.sidebar').waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '更多操作' }).tap();
   await page.getByRole('menuitem', { name: '插入画布' }).tap();
   await page.waitForSelector('.canvas-page .canvas-header');

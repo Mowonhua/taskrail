@@ -716,7 +716,7 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 :root.mobile-platform *{scrollbar-width:none;scrollbar-gutter:auto}
 :root.mobile-platform *::-webkit-scrollbar{display:none;width:0;height:0}
 .mobile-app{height:var(--mobile-height,100dvh);grid-template-columns:0 minmax(0,1fr);padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);--topbar-height:52px}
-.mobile-app .sidebar{position:fixed;left:0;top:env(safe-area-inset-top);bottom:env(safe-area-inset-bottom);width:min(300px,85vw);z-index:31;background:var(--surface);padding-top:12px}
+.mobile-app .sidebar{position:fixed;left:0;top:env(safe-area-inset-top);bottom:env(safe-area-inset-bottom);height:auto;width:min(300px,85vw);z-index:31;background:var(--surface);padding-top:12px}
 .drawer-scrim{position:fixed;inset:0;z-index:30;background:var(--backdrop)}
 .mobile-app .topbar{padding:0 12px;gap:8px}
 .mobile-app .crumb-label,.mobile-app .crumb-divider,.mobile-app .search-button span{display:none}
