@@ -6,6 +6,7 @@ import type { ServiceDirectory } from './directory';
 export interface RegistrationSetting {
   serviceId: string;
   enabled: boolean;
+  topicScopes?: Record<string, string>;
 }
 
 export class ConnectionVault {
@@ -24,11 +25,12 @@ export class ConnectionVault {
     return list;
   }
 
-  async readDirectory(): Promise<ServiceDirectory | null> {
+  async readDirectory(): Promise<{ directory: ServiceDirectory | null; topicScopes: Record<string, string> }> {
     this.writable = false;
-    const directory = await invoke<ServiceDirectory | null>('read_service_directory');
+    const snapshot = await invoke<{ directory: ServiceDirectory | null; topicScopes: Record<string, string> }>('read_service_directory');
+    if (!snapshot?.topicScopes) throw new Error(translate('无法读取当前服务。'));
     this.writable = true;
-    return directory;
+    return snapshot;
   }
 
   async write(list: readonly ServiceConnection[], directory?: ServiceDirectory): Promise<RegistrationSetting | false> {

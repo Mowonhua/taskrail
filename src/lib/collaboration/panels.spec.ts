@@ -118,7 +118,7 @@ describe('服务与连接', () => {
   function serviceProps() {
     return {
       desktop: false, localProfile: local, directory: home, activeConnectionId: 'local', connections: [],
-      onUseService: vi.fn(), onRemoveService: vi.fn(), onUseConnection: vi.fn(), onConnectionsChange: vi.fn(),
+      onUseService: vi.fn(), onRenameService: vi.fn(), onRemoveService: vi.fn(), onUseConnection: vi.fn(), onConnectionsChange: vi.fn(),
     };
   }
 
@@ -298,7 +298,8 @@ describe('服务与连接', () => {
     fill('dialog input', '新版');
     click('保存');
     await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
-    expect(props.onUseService).toHaveBeenLastCalledWith({ ...entry, label: '新版' });
+    expect(props.onRenameService).toHaveBeenCalledWith(entry, '新版');
+    expect(props.onUseService).toHaveBeenCalledOnce();
     click('移除服务');
     expect(props.onRemoveService).not.toHaveBeenCalled();
     click('确认移除');
@@ -488,7 +489,7 @@ describe('服务与连接', () => {
   it('关闭注册时仍可匿名找回密码，替换恢复码后回到登录表单', async () => {
     const props = serviceProps();
     replies.service_info = { serviceId: bindingId, registration: 'closed', verifiedCertificate: remote.certificate };
-    replies.recover_password = { recoveryCode: 'replacement-code' };
+    replies.recover_password = { accountId: guest.id, recoveryCode: 'replacement-code' };
     component = mount(ServicePanel, { target, props: {
       ...props, page: 'account', directory, activeConnectionId: alice.id, connections: [alice],
     } });
@@ -510,6 +511,39 @@ describe('服务与连接', () => {
     expect(props.onConnectionsChange).not.toHaveBeenCalled();
     expect(target.querySelector<HTMLInputElement>(name)?.value).toBe(guest.name);
     expect(target.querySelector<HTMLInputElement>(password)?.value).toBe('');
+    expect(button('登录').disabled).toBe(false);
+  });
+
+  it.each([false, true])('找回当前账户清除旧会话，退出后仍能保存本次恢复码（同步先退出=%s）', async revokedEarly => {
+    const active = fromStore(writable(bob.id));
+    const saved = fromStore(writable<ServiceConnection[]>([bob]));
+    const revoke = vi.fn(async () => {
+      flushSync(() => {
+        saved.current = [];
+        active.current = '';
+      });
+    });
+    let finish!: () => void;
+    replies.recover_password = new Promise(resolve => {
+      finish = () => resolve({ accountId: guest.id, recoveryCode: 'rotated-secret' });
+    });
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', directory, onSessionsRevoked: revoke,
+      get connections() { return saved.current; },
+      get activeConnectionId() { return active.current; },
+    } });
+    flushSync();
+    click('添加账户');
+    fill(name, guest.name);
+    click('忘记密码');
+    fill(password, 'previous-code');
+    fill('input[autocomplete="new-password"]', 'replacement password');
+    click('重设密码');
+    if (revokedEarly) await revoke();
+    finish();
+    await copyAndClose('rotated-secret');
+    expect(revoke).toHaveBeenCalledWith(guest.id);
+    expect(active.current).toBe('');
     expect(button('登录').disabled).toBe(false);
   });
 
@@ -630,7 +664,7 @@ describe('服务与连接', () => {
     click('保存');
     await vi.waitFor(() => expect(target.querySelector('.tr-subpage')).toBeNull());
     expect(requests.at(-1)).toEqual({
-      action: 'change_password', params: { name: guest.name, oldPassword: 'old password', password: 'changed password' },
+      action: 'change_password', params: { oldPassword: 'old password', password: 'changed password' },
       remote: member.remote,
     });
     click('修改密码');
@@ -688,7 +722,7 @@ describe('服务与连接', () => {
     click('保存');
     await vi.waitFor(() => expect(target.querySelector('.tr-subpage')).toBeNull());
     expect(requests.at(-1)).toEqual({
-      action: 'change_password', params: { name: local.name, oldPassword: 'old password', password: 'changed password' }, remote,
+      action: 'change_password', params: { oldPassword: 'old password', password: 'changed password' }, remote,
     });
   });
 

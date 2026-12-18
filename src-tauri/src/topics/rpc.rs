@@ -47,6 +47,13 @@ pub(super) enum Rpc {
         #[serde(skip_serializing_if = "Option::is_none")]
         device: Option<Device>,
     },
+    OpaqueMigrate {
+        challenge_id: String,
+        finalization: String,
+        credential_id: String,
+        upload: String,
+        device: Option<Device>,
+    },
     OpaqueRecover {
         name: String,
         recovery_code: String,
@@ -406,7 +413,19 @@ impl Rpc {
                 challenge_id,
                 finalization,
                 device,
-            } => data(repo.opaque_login_finish(&challenge_id, &finalization, device)?),
+            } => data(repo.opaque_login_finish(&challenge_id, &finalization, device, None)?),
+            Self::OpaqueMigrate {
+                challenge_id,
+                finalization,
+                credential_id,
+                upload,
+                device,
+            } => data(repo.opaque_login_finish(
+                &challenge_id,
+                &finalization,
+                device,
+                Some((&credential_id, &upload)),
+            )?),
             Self::OpaqueRecover {
                 name,
                 recovery_code,

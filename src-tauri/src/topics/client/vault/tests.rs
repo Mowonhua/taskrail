@@ -58,6 +58,111 @@ fn encrypted_snapshot_survives_restart_removal_and_clear() {
 }
 
 #[test]
+fn verified_relogin_reuses_drafts_across_addresses_but_not_across_services() {
+    let dir = tempdir().unwrap();
+    let repo = TopicRepository::open(dir.path().join("one.sqlite3")).unwrap();
+    let other = TopicRepository::open(dir.path().join("two.sqlite3")).unwrap();
+    let vault = Vault(dir.path().join("connections"));
+    let pending = PendingSessions::default();
+    let url = "https://one.invalid";
+    let first = paired(&repo, &pending, url);
+    let old = first["id"].as_str().unwrap();
+    vault.write(&pending, json!([first]), None).unwrap();
+    let mut legacy = vault.snapshot().unwrap();
+    legacy.topic_owners.clear();
+    legacy.active_scopes.clear();
+    vault.persist(&legacy).unwrap();
+    let local = json!({"id":"local","label":"本机","url":EMBEDDED_URL});
+    let signed_out = json!({"current":"local","entries":[local]});
+    vault.write(&pending, json!([]), Some(signed_out)).unwrap();
+    let moved = paired(&repo, &pending, "https://moved.invalid");
+    let unrelated = paired(&other, &pending, url);
+    let current = moved["id"].as_str().unwrap();
+    let directory = json!({"current":"local","entries":[local,
+        {"id":"legacy:one","label":"原服务","url":"https://moved.invalid","account":current},
+        {"id":"legacy:two","label":"其他服务","url":url,"account":old}
+    ]});
+    let settings = vault
+        .write(&pending, json!([moved, unrelated]), Some(directory))
+        .unwrap();
+    assert_eq!(
+        settings.topic_scopes[current],
+        format!("{:x}", Sha256::digest(old.as_bytes()))
+    );
+    assert_ne!(settings.topic_scopes[current], settings.topic_scopes[old]);
+    assert_eq!(
+        vault.snapshot().unwrap().setting().topic_scopes,
+        settings.topic_scopes
+    );
+}
+
+#[test]
+fn expired_legacy_array_cannot_give_its_cache_to_a_new_server_at_the_same_address() {
+    let dir = tempdir().unwrap();
+    let old = TopicRepository::open(dir.path().join("old.sqlite3")).unwrap();
+    let other = TopicRepository::open(dir.path().join("other.sqlite3")).unwrap();
+    let vault = Vault(dir.path().join("credentials"));
+    let url = "https://one.invalid";
+    let mut original = paired(&old, &PendingSessions::default(), url);
+    original["sessionExpires"] = json!(1);
+    vault
+        .save(&serde_json::to_vec(&[original]).unwrap())
+        .unwrap();
+    let pending = PendingSessions::default();
+    let local = json!({"id":"local","label":"本机","url":EMBEDDED_URL});
+    let directory =
+        json!({"current":"local","entries":[local,{"id":"legacy:one","label":"旧地址","url":url}]});
+    vault
+        .write(&pending, json!([]), Some(directory.clone()))
+        .unwrap();
+    let signed = paired(&other, &pending, url);
+    let id = signed["id"].as_str().unwrap();
+    let settings = vault
+        .write(&pending, json!([signed]), Some(directory))
+        .unwrap();
+    assert_ne!(
+        settings.topic_scopes[id],
+        format!("{:x}", Sha256::digest(id.as_bytes()))
+    );
+}
+
+#[test]
+fn multiple_legacy_addresses_keep_distinct_scopes_and_removal_disables_fallback() {
+    let dir = tempdir().unwrap();
+    let repo = TopicRepository::open(dir.path().join("test.sqlite3")).unwrap();
+    let vault = Vault(dir.path().join("credentials"));
+    let pending = PendingSessions::default();
+    let first = paired(&repo, &pending, "https://first.invalid");
+    let second = paired(&repo, &pending, "https://second.invalid");
+    let a = first["id"].as_str().unwrap();
+    let b = second["id"].as_str().unwrap();
+    vault
+        .set_registration(LOCAL_ACTOR.into(), Some(true))
+        .unwrap();
+    vault.write(&pending, json!([first, second]), None).unwrap();
+    let mut legacy = vault.snapshot().unwrap();
+    legacy.active_scopes.clear();
+    legacy.topic_owners.clear();
+    vault.persist(&legacy).unwrap();
+    let renewed = paired(&repo, &pending, "https://first.invalid");
+    let result = vault
+        .write(&pending, json!([renewed, second]), None)
+        .unwrap();
+    for id in [a, b] {
+        assert_eq!(
+            result.topic_scopes[id],
+            format!("{:x}", Sha256::digest(id.as_bytes()))
+        );
+    }
+    vault.set_registration(a.to_owned(), None).unwrap();
+    let directory =
+        json!({"current":"local","entries":[{"id":"local","label":"本机","url":EMBEDDED_URL}]});
+    let fallback = vault.write(&pending, json!([]), Some(directory)).unwrap();
+    assert_eq!(fallback.service_id, LOCAL_ACTOR);
+    assert!(!fallback.enabled);
+}
+
+#[test]
 fn directory_and_sessions_change_together_or_not_at_all() {
     let dir = tempdir().unwrap();
     let repo = TopicRepository::open(dir.path().join("test.sqlite3")).unwrap();

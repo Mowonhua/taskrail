@@ -52,8 +52,15 @@ impl Vault {
                 disk.enabled.insert(LOCAL_ACTOR.to_string());
             }
             disk.agent_services = snapshot.agent_services;
+            disk.topic_owners = snapshot.topic_owners;
+            for scope in snapshot.active_scopes.into_values() {
+                disk.topic_owners.entry(scope).or_default();
+            }
         }
-        if !disk.enabled.is_empty() || !disk.agent_services.is_empty() {
+        if !disk.enabled.is_empty()
+            || !disk.agent_services.is_empty()
+            || !disk.topic_owners.is_empty()
+        {
             fs::create_dir_all(self.0.parent().ok_or_else(unavailable)?)
                 .map_err(|_| unavailable())?;
             let data = serde_json::to_vec(&disk).map_err(|_| unavailable())?;

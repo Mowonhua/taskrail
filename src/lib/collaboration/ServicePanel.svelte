@@ -30,7 +30,7 @@
     createLocalConnection, createRemoteConnection, filterLanUrls,
     LOCAL_CONNECTION_ID, serviceDisplayLabel, type ConnectionChange, type ServiceConnection,
   } from './connections';
-  import { belongsTo, type ServiceDirectory, type ServiceEntry } from './directory';
+  import { belongsTo, sameEndpoint, type ServiceDirectory, type ServiceEntry } from './directory';
 
   export interface Props {
     native?: boolean;
@@ -43,6 +43,7 @@
     initialInvite?: string;
     page?: 'account' | 'services';
     onUseService: (entry: ServiceEntry, invite?: string) => Promise<void>;
+    onRenameService: (entry: ServiceEntry, label: string) => Promise<void>;
     onRemoveService: (entry: ServiceEntry) => Promise<void>;
     onRefresh?: (connection: ServiceConnection) => Promise<void>;
     beforeLeave?: (connection: ServiceConnection) => Promise<void>;
@@ -61,7 +62,7 @@
     desktop = enabled && (typeof navigator === 'undefined' || !/Android/i.test(navigator.userAgent)),
     canScan = enabled && !desktop,
     directory, connections, activeConnectionId, localProfile, initialInvite, page = 'services',
-    onUseService, onRemoveService, onRefresh, beforeLeave, onUseConnection,
+    onUseService, onRenameService, onRemoveService, onRefresh, beforeLeave, onUseConnection,
     onSignedIn, onProfileUpdated, onSessionsRevoked, onLogout, onConnectionsChange,
     agentRegistrationEnabled, onSetAgentRegistration,
   }: Props = $props();
@@ -127,8 +128,10 @@
   let signingOut = $state(false);
   let connectMode = $state<'login' | 'register' | 'recover'>('login');
   let recoveryInput = $state('');
-  let recovery = $state<{ code: string; name: string; recovered: boolean } | null>(null);
-  let pendingRegistration: { serviceId: string; connection: ServiceConnection; code: string } | null = null;
+  type Recovery = { code: string; name: string; recovered: boolean };
+  let recovery = $state<Recovery | null>(null);
+  let pendingRecovery: { serviceId: string; connection?: ServiceConnection; result: Recovery } | null = null;
+  let recovering: { service: ServiceEntry; connection: ServiceConnection; signal: AbortSignal } | null = null;
   let authName = $state('');
   let authPassword = $state('');
   let inviteCodeInput = $state('');
@@ -144,13 +147,20 @@
     void activeConnectionId;
     void activeToken;
     void page;
-    scope = getAbortSignal();
-    // 注册保存连接会切换账户，只有刚签发的会话可接收这次恢复码。
-    const pending = pendingRegistration;
-    pendingRegistration = null;
+    const nextScope = getAbortSignal();
+    // 同步可能先收到旧会话的 401。只有原会话在当前服务消失时，允许找回回执跨过这一次退出。
+    const attempt = recovering;
+    recovering = null;
+    if (attempt && native && page === 'account' && current.id === attempt.service.id &&
+        sameEndpoint(current, attempt.service) && !untrack(() => connections.some(item => item.id === attempt.connection.id))) {
+      attempt.signal = nextScope;
+    }
+    scope = nextScope;
+    const pending = pendingRecovery;
+    pendingRecovery = null;
     recovery = native && page === 'account' && pending?.serviceId === current.id &&
-      pending.connection.id === activeConnectionId && pending.connection.remote?.token === activeToken
-      ? { code: pending.code, name: pending.connection.profile.name, recovered: false }
+      (pending.connection?.id ?? '') === activeConnectionId && pending.connection?.remote?.token === activeToken
+      ? pending.result
       : null;
     recoveryInput = '';
     readingAvatar = false;
@@ -276,10 +286,25 @@
       const endpoint = { url: current.url, certificate: current.certificate };
       if (connectMode === 'recover') {
         if (!recoveryCode) throw new Error($t('请输入恢复码。'));
-        const result = await recoverPassword({ name, password, recoveryCode }, endpoint);
-        if (signal.aborted) return;
+        const attempt = activeConnection ? { service: current, connection: activeConnection, signal } : null;
+        recovering = attempt;
+        const result = await recoverPassword({ name, password, recoveryCode }, endpoint).finally(() => {
+          if (recovering === attempt) recovering = null;
+        });
+        const receiptScope = attempt?.signal ?? signal;
+        if (receiptScope.aborted || (signal.aborted && attempt?.connection.profile.id !== result.accountId)) return;
         switchMode('login');
-        recovery = { code: result.recoveryCode, name, recovered: true };
+        const receipt = { code: result.recoveryCode, name, recovered: true };
+        const next = activeConnection?.profile.id === result.accountId ? otherAccounts[0] : activeConnection;
+        pendingRecovery = { serviceId: current.id, connection: next, result: receipt };
+        try {
+          await onSessionsRevoked?.(result.accountId);
+        } finally {
+          if (!receiptScope.aborted) {
+            recovery = receipt;
+            pendingRecovery = null;
+          }
+        }
         return;
       }
       const { recoveryCode: issuedCode, ...signedIn } = register
@@ -288,7 +313,8 @@
       if (signal.aborted) return;
       const next = createRemoteConnection(endpoint, signedIn, current.label);
       if (register && issuedCode) {
-        pendingRegistration = { serviceId: current.id, connection: next, code: issuedCode };
+        pendingRecovery = { serviceId: current.id, connection: next,
+          result: { code: issuedCode, name: signedIn.profile.name, recovered: false } };
       }
       try {
         const previous = connections.find(item => item.id === next.id);
@@ -299,9 +325,9 @@
         navigate(null);
         onSignedIn?.({ connection: next, signedIn });
       } finally {
-        if (!signal.aborted && pendingRegistration) {
-          recovery = { code: pendingRegistration.code, name: signedIn.profile.name, recovered: false };
-          pendingRegistration = null;
+        if (!signal.aborted && pendingRecovery) {
+          recovery = pendingRecovery.result;
+          pendingRecovery = null;
         }
       }
     });
@@ -728,7 +754,7 @@
     <form class="tr-auth-form" onsubmit={event => {
       event.preventDefault();
       void runTask(async signal => {
-        await onUseService({ ...entry, label: remark.trim() || serviceDisplayLabel(entry.url) });
+        await onRenameService(entry, remark.trim() || serviceDisplayLabel(entry.url));
         if (!signal.aborted) closeDialog();
       });
     }}>

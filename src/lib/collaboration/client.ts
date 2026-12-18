@@ -324,7 +324,7 @@ export function validatePassword(password: string, kind: 'current' | 'new'): voi
 }
 
 export function changePassword(
-  params: { name: string; oldPassword: string; password: string },
+  params: { oldPassword: string; password: string },
   remote: RemoteService,
 ): Promise<void> {
   return rpc('change_password', params, remote);
@@ -337,7 +337,7 @@ export function resetPassword(password: string, remote: RemoteService): Promise<
 export function recoverPassword(
   params: { name: string; recoveryCode: string; password: string },
   remote: RemoteService,
-): Promise<{ recoveryCode: string }> {
+): Promise<{ accountId: string; recoveryCode: string }> {
   return rpc('recover_password', params, publicEndpoint(remote));
 }
 

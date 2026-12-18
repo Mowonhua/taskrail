@@ -1,6 +1,7 @@
 use super::{
     invalid_credentials, sign_in_user, Device, Result, SignedIn, TopicError, TopicRepository,
 };
+use argon2::password_hash::PasswordHash;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use opaque_ke::{
     argon2::Argon2, generic_array::typenum::Unsigned, CipherSuite, ClientRegistration,
@@ -67,6 +68,8 @@ pub(in crate::topics) struct RegistrationStart {
 pub(in crate::topics) struct LoginStart {
     response: String,
     challenge_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    legacy_salt: Option<String>,
 }
 
 struct Challenge<T> {
@@ -224,11 +227,58 @@ impl Record {
             params![actor, self.credential_id, bytes.as_slice()],
         )?;
         tx.execute("DELETE FROM account_passwords WHERE account_id=?1", [actor])?;
+        tx.execute(
+            "DELETE FROM legacy_login_salts WHERE account_id=?1",
+            [actor],
+        )?;
         Ok(())
     }
 }
 
 impl TopicRepository {
+    // 旧摘要只能证明旧密码，不能直接生成原密码的 OPAQUE 记录。
+    // 首次请求时用摘要建立临时记录，登录完成前必须由客户端重新登记。
+    fn prepare_legacy_login(&self, conn: &rusqlite::Connection, name: &str) -> Result<()> {
+        let legacy = conn
+            .query_row(
+                "SELECT a.id,h.password_hash FROM accounts a
+                 JOIN account_passwords h ON h.account_id=a.id
+                 LEFT JOIN account_security s ON s.account_id=a.id
+                 WHERE a.kind='user' AND a.name=?1 AND coalesce(s.disabled,0)=0
+                 AND NOT EXISTS(SELECT 1 FROM opaque_passwords WHERE account_id=a.id)",
+                [name],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        Zeroizing::new(row.get::<_, String>(1)?),
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((actor, hash)) = legacy else {
+            return Ok(());
+        };
+        let parsed = PasswordHash::new(&hash).map_err(|_| invalid_storage())?;
+        let salt = parsed.salt.ok_or_else(invalid_storage)?.as_str();
+        let record = self.opaque.local_record(&hash)?;
+        self.write(|tx| {
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM account_passwords
+                 WHERE account_id=?1 AND password_hash=?2)",
+                params![actor, hash.as_str()],
+                |row| row.get(0),
+            )?;
+            if current {
+                record.store(tx, &actor)?;
+                tx.execute(
+                    "INSERT INTO legacy_login_salts(account_id,salt) VALUES(?1,?2)",
+                    params![actor, salt],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     pub(in crate::topics) fn opaque_login_start(
         &self,
         name: &str,
@@ -238,12 +288,14 @@ impl TopicRepository {
         let request =
             CredentialRequest::<Suite>::deserialize(&bytes).map_err(|_| invalid_credentials())?;
         let name = name.trim();
-        let user = self
-            .connect()?
+        let conn = self.connect()?;
+        self.prepare_legacy_login(&conn, name)?;
+        let user = conn
             .query_row(
-                "SELECT a.id,a.name,p.credential_id,p.password_file,coalesce(s.login_epoch,0)
+                "SELECT a.id,a.name,p.credential_id,p.password_file,coalesce(s.login_epoch,0),l.salt
                  FROM accounts a JOIN opaque_passwords p ON a.id=p.account_id
                  LEFT JOIN account_security s ON s.account_id=a.id
+                 LEFT JOIN legacy_login_salts l ON l.account_id=a.id
                  WHERE a.kind='user' AND a.name=?1 AND coalesce(s.disabled,0)=0",
                 [name],
                 |row| {
@@ -255,17 +307,18 @@ impl TopicRepository {
                             login_epoch: row.get(4)?,
                         },
                         row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let (account, file) = match user {
-            Some((account, bytes)) => {
+        let (account, file, legacy_salt) = match user {
+            Some((account, bytes, salt)) => {
                 let file = ServerRegistration::<Suite>::deserialize(&Zeroizing::new(bytes))
                     .map_err(|_| invalid_storage())?;
-                (Some(account), Some(file))
+                (Some(account), Some(file), salt)
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         // 同一请求重复登录时，未知姓名的 OPRF 求值也必须稳定，大小写规则与 SQLite NOCASE 一致。
         let dummy = Sha256::digest(name.to_ascii_lowercase().as_bytes());
@@ -288,6 +341,7 @@ impl TopicRepository {
         Ok(LoginStart {
             response: STANDARD.encode(server.message.serialize()),
             challenge_id,
+            legacy_salt,
         })
     }
 
@@ -296,9 +350,23 @@ impl TopicRepository {
         challenge_id: &str,
         finalization: &str,
         device: Option<Device>,
+        enrollment: Option<(&str, &str)>,
     ) -> Result<SignedIn> {
         self.write(|tx| {
             let actor = self.verify_login(tx, challenge_id, finalization)?;
+            let legacy: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM legacy_login_salts WHERE account_id=?1)",
+                [&actor],
+                |row| row.get(0),
+            )?;
+            if legacy != enrollment.is_some() {
+                return Err(invalid_credentials());
+            }
+            if let Some((id, upload)) = enrollment {
+                self.opaque
+                    .finish_registration(id, upload)?
+                    .store(tx, &actor)?;
+            }
             sign_in_user(tx, &actor, device)
         })
     }

@@ -35,6 +35,10 @@ use unix::Vault;
 struct Snapshot {
     #[serde(default)]
     agent_services: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    topic_owners: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    active_scopes: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory: Option<Directory>,
     connections: Vec<ServiceConnection>,
@@ -46,6 +50,8 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             agent_services: HashMap::new(),
+            topic_owners: HashMap::new(),
+            active_scopes: HashMap::new(),
             directory: None,
             connections: Vec::new(),
             selected: LOCAL_ACTOR.to_owned(),
@@ -55,21 +61,58 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
+    fn bind_topic_scope(&mut self, key: &str, id: &str) {
+        let default = format!("{:x}", Sha256::digest(id.as_bytes()));
+        let previous = self.active_scopes.remove(id);
+        let available = |scope: &str| !self.active_scopes.values().any(|used| used == scope);
+        let owned = |scope: &str| {
+            self.topic_owners
+                .get(scope)
+                .is_some_and(|owner| owner == key)
+        };
+        let scope = previous
+            .filter(|scope| owned(scope) || !self.topic_owners.contains_key(scope))
+            .or_else(|| {
+                self.topic_owners
+                    .iter()
+                    .filter(|(scope, owner)| owner.as_str() == key && available(scope))
+                    .map(|(scope, _)| scope)
+                    .min()
+                    .cloned()
+            })
+            .unwrap_or_else(|| {
+                if !self.topic_owners.contains_key(&default) && available(&default) {
+                    default
+                } else {
+                    format!("{:x}", Sha256::digest(uuid::Uuid::new_v4().as_bytes()))
+                }
+            });
+        self.topic_owners.insert(scope.clone(), key.to_owned());
+        self.active_scopes.insert(id.to_owned(), scope);
+    }
+
     fn replace_connections(
         &mut self,
         connections: Vec<ServiceConnection>,
         directory: Option<Directory>,
     ) -> Result<()> {
         let exists = |id: &str| id == LOCAL_ACTOR || connections.iter().any(|c| c.id == id);
+        let fallback = !self.selected.is_empty() && !exists(&self.selected);
         self.agent_services.retain(|_, scope| exists(scope));
+        self.active_scopes.retain(|id, scope| {
+            if exists(id) {
+                return true;
+            }
+            // 旧连接数组不含账户密钥。保留无归属的前缀，防止新服务认领历史草稿。
+            self.topic_owners.entry(scope.clone()).or_default();
+            false
+        });
         self.enabled.retain(|id| exists(id));
         if let Some(directory) = directory {
             self.directory = Some(directory);
         } else {
-            let fallback = !self.selected.is_empty() && !exists(&self.selected);
             if fallback {
                 self.selected = LOCAL_ACTOR.to_owned();
-                self.enabled.remove(LOCAL_ACTOR);
             }
             if let Some(directory) = &mut self.directory {
                 directory.reconcile(&connections, fallback)?;
@@ -77,6 +120,9 @@ impl Snapshot {
         }
         if let Some(directory) = &self.directory {
             self.selected = directory.validate(&connections)?.to_owned();
+        }
+        if fallback {
+            self.enabled.remove(&self.selected);
         }
         self.connections = connections;
         Ok(())
@@ -204,7 +250,7 @@ impl Vault {
         let Some(bytes) = self.load()? else {
             return Ok(Snapshot::default());
         };
-        let snapshot: Snapshot = if bytes.first() == Some(&b'[') {
+        let mut snapshot: Snapshot = if bytes.first() == Some(&b'[') {
             Snapshot {
                 connections: serde_json::from_slice(&bytes).map_err(|_| unavailable())?,
                 ..Snapshot::default()
@@ -219,6 +265,21 @@ impl Vault {
                 .map_err(|_| unavailable())?;
             if selected != snapshot.selected {
                 return Err(unavailable());
+            }
+        }
+        // 旧快照只有 Agent 的最新地址索引。同一账户的其他已保存地址仍各用原来的缓存。
+        for connection in &snapshot.connections {
+            snapshot
+                .active_scopes
+                .entry(connection.id.clone())
+                .or_insert_with(|| format!("{:x}", Sha256::digest(connection.id.as_bytes())));
+        }
+        for (key, id) in &snapshot.agent_services {
+            if let Some(scope) = snapshot.active_scopes.get(id) {
+                snapshot
+                    .topic_owners
+                    .entry(scope.clone())
+                    .or_insert_with(|| key.clone());
             }
         }
         Ok(snapshot)
@@ -293,6 +354,10 @@ impl Vault {
             accepted.push(item.id.clone());
         }
         snapshot.replace_connections(next, directory)?;
+        for id in &accepted {
+            let verified = issued.get(id).ok_or_else(invalid)?;
+            snapshot.bind_topic_scope(&verified.service_id, id);
+        }
         self.persist(&snapshot)?;
         if clear {
             issued.clear();
@@ -336,6 +401,8 @@ pub(crate) fn agent_services() -> Result<HashMap<String, String>> {
 pub(crate) struct RegistrationSetting {
     service_id: String,
     enabled: bool,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    topic_scopes: HashMap<String, String>,
 }
 
 impl Snapshot {
@@ -343,6 +410,7 @@ impl Snapshot {
         RegistrationSetting {
             service_id: self.selected.clone(),
             enabled: !self.selected.is_empty() && self.enabled.contains(&self.selected),
+            topic_scopes: self.active_scopes.clone(),
         }
     }
 }
@@ -426,9 +494,23 @@ pub(crate) async fn read_topic_connections(webview: Webview) -> Result<Vec<Servi
     access(webview, |vault, _| vault.read()).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DirectorySnapshot {
+    directory: Option<Directory>,
+    topic_scopes: HashMap<String, String>,
+}
+
 #[tauri::command]
-pub(crate) async fn read_service_directory(webview: Webview) -> Result<Option<Directory>> {
-    access(webview, |vault, _| Ok(vault.snapshot()?.directory)).await
+pub(crate) async fn read_service_directory(webview: Webview) -> Result<DirectorySnapshot> {
+    access(webview, |vault, _| {
+        let snapshot = vault.snapshot()?;
+        Ok(DirectorySnapshot {
+            directory: snapshot.directory,
+            topic_scopes: snapshot.active_scopes,
+        })
+    })
+    .await
 }
 
 #[tauri::command]

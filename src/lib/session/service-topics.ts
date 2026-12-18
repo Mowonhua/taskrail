@@ -32,11 +32,19 @@ export class ServiceTopics implements TopicPort {
     this.offline = new OfflineTopicPort({ scope: prefix, client: this.client, port: remote, ...events(this) });
   }
 
-  static async connect(connection: ServiceConnection, events: (library: ServiceTopics) => Events = () => ({})): Promise<ServiceTopics> {
+  static async connect(
+    connection: ServiceConnection,
+    events: (library: ServiceTopics) => Events = () => ({}),
+    savedScope?: string,
+  ): Promise<ServiceTopics> {
     if (!connection.remote || connection.profile.kind !== 'user') throw disconnected();
     const port = new RemoteTopicPort(connection.remote);
     const key = serviceScopeKey(port.remote, connection.profile.id);
     if (key !== connection.id) throw disconnected();
+    if (savedScope !== undefined) {
+      if (!/^[a-f0-9]{64}$/.test(savedScope)) throw disconnected();
+      return new ServiceTopics('r_' + savedScope + '_', key, port, events);
+    }
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
     const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     return new ServiceTopics('r_' + hash + '_', key, port, events);

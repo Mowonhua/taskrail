@@ -67,6 +67,11 @@ CREATE TABLE IF NOT EXISTS opaque_passwords (
     password_file BLOB NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS legacy_login_salts (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES opaque_passwords(account_id) ON DELETE CASCADE,
+    salt TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS account_security (
     account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0,1)),

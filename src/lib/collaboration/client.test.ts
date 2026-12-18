@@ -66,6 +66,9 @@ describe('原生连接快照', () => {
     const other = await ServiceTopics.connect(connection('other', 'first', cert));
     const newCert = await ServiceTopics.connect(connection('local', 'first', 'YQ=='));
     const renewed = await ServiceTopics.connect(connection('local', 'new', cert));
+    const verified = await ServiceTopics.connect(connection('local', 'new', 'YQ=='), undefined, original.prefix.slice(2, -1));
+    expect(verified.virtualId(id)).toBe(original.virtualId(id));
+    expect(verified.connectionId).toBe(newCert.connectionId);
     expect(original.virtualId(id)).toBe(renewed.virtualId(id));
     expect(original.virtualId(id)).not.toBe(other.virtualId(id));
     expect(original.virtualId(id)).not.toBe(newCert.virtualId(id));

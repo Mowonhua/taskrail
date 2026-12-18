@@ -44,6 +44,7 @@ mount(ServicePanel, {
     directory: restoreDirectory(null, connections, 'local'),
     activeConnectionId: 'local',
     onUseService: async () => {},
+    onRenameService: async () => {},
     onRemoveService: async () => {},
     onUseConnection: async () => {},
     onConnectionsChange: async () => {},

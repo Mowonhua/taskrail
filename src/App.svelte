@@ -7,7 +7,7 @@
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     AccountAvatar, AgentPanel, ServicePanel, SharePanel,
-    createLocalConnection, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, rpc,
+    createLocalConnection, describeService, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, rpc,
     listAgents, type Profile, type Role, type ServiceConnection,
   } from './lib/collaboration';
   import { applyConnectionChange, type ConnectionChange } from './lib/collaboration/connections';
@@ -119,10 +119,10 @@
   const services = $derived(localConnection ? [localConnection, ...connections] : connections);
   const currentService = $derived(directory.entries.find(item => item.id === directory.current)!);
   const activeAccountId = $derived(currentService.account ?? '');
-  const signedOut = $derived(native && !activeAccountId);
-  const selectedConnection = $derived(services.find(item => item.id === activeAccountId));
   const libraries = new SvelteMap<string, ServiceTopics>();
   const currentLibrary = $derived([...libraries.values()].find(item => item.connectionId === activeAccountId));
+  const signedOut = $derived(native && activeAccountId !== LOCAL_CONNECTION_ID && !currentLibrary);
+  const selectedConnection = $derived(signedOut ? undefined : services.find(item => item.id === activeAccountId));
   const roles = new SvelteMap<string, Role>();
   const refreshes = new Map<string, symbol>();
   let serviceTarget = $state.raw<TopicSummary | null>(null);
@@ -756,7 +756,7 @@
     }
   }
 
-  async function publishDirectory(next: ServiceDirectory, accounts: ServiceConnection[], added?: ServiceTopics, logout = false): Promise<void> {
+  async function publishDirectory(next: ServiceDirectory, accounts: ServiceConnection[], added?: ServiceConnection, logout = false): Promise<void> {
     const previous = currentLibrary;
     const previousAccount = activeAccountId;
     if (!logout) {
@@ -774,9 +774,10 @@
       agentRegistration = null;
       notify(errorMessage(error));
     }
+    const library = added && await ServiceTopics.connect(added, offlineEvents, agentRegistration?.topicScopes?.[added.id]);
     if (disposed) return;
     adoptConnections(accounts);
-    if (added) libraries.set(added.prefix, added);
+    if (library) libraries.set(library.prefix, library);
     directory = next;
     if (previous === currentLibrary && previousAccount === activeAccountId) return;
     if (previous) {
@@ -853,11 +854,6 @@
       if (existing && existing.id !== entry.id && !existing.id.startsWith('legacy:')) {
         throw new Error($t('无法切换服务。'));
       }
-      if (existing?.id === entry.id && existing.label !== entry.label && !invite) {
-        const entries = directory.entries.map(item => item === existing ? { ...item, label: entry.label } : item);
-        await publishDirectory({ ...directory, entries }, connections);
-        return;
-      }
       let accounts = connections;
       if (old && !sameEndpoint(old, entry)) {
         accounts = connections.filter(item => !belongsTo(item, old));
@@ -866,6 +862,15 @@
       await publishDirectory(selectService(directory, selected), accounts);
       initialInvite = invite;
       if (signedOut || invite) settingsPanel?.openAccount();
+    });
+  }
+
+  function renameService(entry: ServiceEntry, label: string): Promise<void> {
+    return queueServiceOperation(async () => {
+      const target = directory.entries.find(item => item.id === entry.id && sameEndpoint(item, entry));
+      if (!target || target.label === label) return;
+      const entries = directory.entries.map(item => item === target ? { ...item, label } : item);
+      await publishDirectory({ ...directory, entries }, connections);
     });
   }
 
@@ -901,9 +906,8 @@
       if (next === connections) return;
       if (change.type === 'sign-in') {
         if (!belongsTo(change.connection, currentService)) throw disconnected();
-        const library = await ServiceTopics.connect(change.connection, offlineEvents);
         const selected = selectService(directory, { ...currentService, account: change.connection.id });
-        await publishDirectory(selected, next, library);
+        await publishDirectory(selected, next, change.connection);
         initialInvite = undefined;
         return;
       }
@@ -916,6 +920,16 @@
   async function removeRevokedSessions(profileId: string): Promise<void> {
     const session = connections.find(item => item.profile.id === profileId && belongsTo(item, currentService));
     if (session) await changeConnections({ type: 'logout', connection: session });
+  }
+
+  async function identifyLegacyService(entry: ServiceEntry): Promise<void> {
+    const info = await describeService(entry);
+    await queueServiceOperation(async () => {
+      if (currentService !== entry || directory.entries.some(item => item.id === info.serviceId)) return;
+      if (entry.certificate !== info.verifiedCertificate) return;
+      const next = selectService(directory, { ...entry, id: info.serviceId });
+      await publishDirectory(next, connections);
+    });
   }
 
   async function refreshService(connection: ServiceConnection): Promise<void> {
@@ -942,6 +956,11 @@
       if (active && visible.has(active.topic.id)) await checkRole(active.topic.id);
       if (!offlineServices.has(library.prefix)) replay(library);
       scheduleIndex();
+      if (current() && currentService.id.startsWith('legacy:') && !offlineServices.has(library.prefix)) {
+        void identifyLegacyService(currentService).catch(error => {
+          if (current() && topicErrorCode(error) !== 'TOPIC_NETWORK') notify(errorMessage(error));
+        });
+      }
     } catch (error) {
       if (!current()) return;
       if (topicErrorCode(error) === 'UNAUTHORIZED') {
@@ -957,10 +976,12 @@
     if (!vault) return;
     let list: ServiceConnection[] = [];
     let saved: ServiceDirectory | null = null;
+    let topicScopes: Record<string, string> = {};
     try {
       list = await vault.read();
-      saved = await vault.readDirectory();
+      ({ directory: saved, topicScopes } = await vault.readDirectory());
     } catch {
+      if (list.length) throw new Error($t('无法读取当前服务。'));
       if (!disposed) notify($t('无法读取已保存的连接，本次更改仅在当前窗口有效。'));
     }
     if (disposed) return;
@@ -973,8 +994,9 @@
     connections = list.filter(item => item.kind === 'remote' && item.sessionExpires * 1000 > Date.now());
     directory = restoreDirectory(restored, connections, LOCAL_CONNECTION_ID);
     for (const connection of connections) {
-      const library = await ServiceTopics.connect(connection, offlineEvents);
+      const library = await ServiceTopics.connect(connection, offlineEvents, topicScopes[connection.id]);
       if (disposed) return;
+      if (libraries.has(library.prefix)) throw new Error($t('无法读取当前服务。'));
       libraries.set(library.prefix, library);
     }
     if (connections.length !== list.length) notify($t('请重新登录。'));
@@ -1992,7 +2014,8 @@
     ? libraryFor(serviceTarget.id)?.rawId(serviceTarget.id) ?? serviceTarget.id : '');
 
   function serviceLabel(item: ServiceConnection): string {
-    return `${item.label} (${item.profile.name})`;
+    const label = directory.entries.find(entry => belongsTo(item, entry))?.label ?? item.label;
+    return `${label} (${item.profile.name})`;
   }
 
   function topicTitle(topic: TopicSummary): string {
@@ -3414,7 +3437,7 @@
           {#snippet servicePanel(page: 'account' | 'services')}
             <ServicePanel {page} {desktop} {connections} {localProfile}
               {directory} {initialInvite} activeConnectionId={activeAccountId}
-              onUseService={useService} onRemoveService={removeService}
+              onUseService={useService} onRenameService={renameService} onRemoveService={removeService}
               {beforeLeave} onRefresh={refreshService}
               onUseConnection={useConnection}
               onConnectionsChange={changeConnections}

@@ -16,6 +16,7 @@ pub(in crate::topics) struct User {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::topics) struct RecoveryCode {
+    account_id: String,
     pub(super) recovery_code: String,
 }
 
@@ -30,7 +31,10 @@ pub(super) fn rotate_recovery_code(tx: &Transaction<'_>, actor: &str) -> Result<
          ON CONFLICT(account_id) DO UPDATE SET recovery_hash=excluded.recovery_hash",
         params![actor, token_hash(&recovery_code)],
     )?;
-    Ok(RecoveryCode { recovery_code })
+    Ok(RecoveryCode {
+        account_id: actor.to_owned(),
+        recovery_code,
+    })
 }
 
 fn revoke_sessions(tx: &Transaction<'_>, actor: &str, keep: Option<[u8; 32]>) -> Result<()> {
@@ -75,7 +79,6 @@ impl TopicAccess<'_> {
     pub(in crate::topics) fn set_user_disabled(&self, account: &str, disabled: bool) -> Result<()> {
         self.write_owner(|tx, _| {
             require_managed_user(tx, account)?;
-            // 禁用后再启用也不能接受禁用前签发的登录挑战。
             tx.execute(
                 "INSERT INTO account_security(account_id,disabled,login_epoch) VALUES (?1,?2,?2)
                  ON CONFLICT(account_id) DO UPDATE SET disabled=excluded.disabled,

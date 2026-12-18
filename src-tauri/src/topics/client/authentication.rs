@@ -3,6 +3,7 @@ use crate::topics::{
     accounts::{opaque::Suite, Device},
     Result, TopicError,
 };
+use argon2::{password_hash::Salt, Argon2, PasswordHasher};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use opaque_ke::{
     rand::rngs::OsRng, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
@@ -36,7 +37,6 @@ pub(super) enum Authentication {
         password: String,
     },
     ChangePassword {
-        name: String,
         old_password: String,
         password: String,
     },
@@ -94,6 +94,13 @@ struct Registration {
 struct Challenge {
     response: String,
     challenge_id: String,
+    legacy_salt: Option<String>,
+}
+
+struct Proof {
+    challenge_id: String,
+    finalization: String,
+    reenroll: Option<Zeroizing<String>>,
 }
 
 fn invalid<T>(_: T) -> TopicError {
@@ -135,18 +142,45 @@ async fn login_proof(
     state: &Result<Arc<LocalStore>>,
     endpoint: &Remote,
     name: String,
-    password: Zeroizing<String>,
-) -> std::result::Result<(String, String), RpcError> {
-    let start = ClientLogin::<Suite>::start(&mut OsRng, password.as_bytes()).map_err(invalid)?;
-    let request = STANDARD.encode(start.message.serialize());
-    let challenge: Challenge = decode(
-        execute(
-            state,
-            Some(endpoint),
-            Rpc::OpaqueLoginStart { name, request },
-        )
-        .await?,
-    )?;
+    mut password: Zeroizing<String>,
+) -> std::result::Result<Proof, RpcError> {
+    let mut reenroll = None;
+    let (start, challenge) = loop {
+        let start =
+            ClientLogin::<Suite>::start(&mut OsRng, password.as_bytes()).map_err(invalid)?;
+        let request = STANDARD.encode(start.message.serialize());
+        let challenge: Challenge = decode(
+            execute(
+                state,
+                Some(endpoint),
+                Rpc::OpaqueLoginStart {
+                    name: name.clone(),
+                    request,
+                },
+            )
+            .await?,
+        )?;
+        let Some(salt) = challenge
+            .legacy_salt
+            .as_ref()
+            .filter(|_| reenroll.is_none())
+            .cloned()
+        else {
+            break (start, challenge);
+        };
+        // 旧版只使用 Argon2id 默认参数。只接收盐，服务端不能指定客户端的内存或迭代次数。
+        let (original, derived) = tauri::async_runtime::spawn_blocking(move || {
+            let salt = Salt::from_b64(&salt).map_err(invalid)?;
+            let hash = Argon2::default()
+                .hash_password(password.as_bytes(), salt)
+                .map_err(invalid)?;
+            Ok::<_, TopicError>((password, Zeroizing::new(hash.to_string())))
+        })
+        .await
+        .map_err(TopicError::storage)??;
+        reenroll = Some(original);
+        password = derived;
+    };
     let finalization = tauri::async_runtime::spawn_blocking(move || {
         let message = STANDARD.decode(challenge.response).map_err(invalid)?;
         let result = start
@@ -162,7 +196,11 @@ async fn login_proof(
     })
     .await
     .map_err(TopicError::storage)??;
-    Ok((challenge.challenge_id, finalization))
+    Ok(Proof {
+        challenge_id: challenge.challenge_id,
+        finalization,
+        reenroll,
+    })
 }
 
 pub(super) async fn authenticate(
@@ -189,18 +227,28 @@ pub(super) async fn authenticate(
     let token = remote.token.take();
     let mut signed = match auth {
         Authentication::Login { name, password } => {
-            let (challenge_id, finalization) =
-                login_proof(state, &remote, name, Zeroizing::new(password)).await?;
-            execute(
-                state,
-                Some(&remote),
+            let Proof {
+                challenge_id,
+                finalization,
+                reenroll,
+            } = login_proof(state, &remote, name, Zeroizing::new(password)).await?;
+            let rpc = if let Some(original) = reenroll {
+                let (credential_id, upload) = enroll(state, Some(&remote), original).await?;
+                Rpc::OpaqueMigrate {
+                    challenge_id,
+                    finalization,
+                    credential_id,
+                    upload,
+                    device: Some(device()),
+                }
+            } else {
                 Rpc::OpaqueLoginFinish {
                     challenge_id,
                     finalization,
                     device: Some(device()),
-                },
-            )
-            .await?
+                }
+            };
+            execute(state, Some(&remote), rpc).await?
         }
         Authentication::Register {
             name,
@@ -225,13 +273,20 @@ pub(super) async fn authenticate(
             .await?
         }
         Authentication::ChangePassword {
-            name,
             old_password,
             password,
         } => {
             let password = Zeroizing::new(password);
-            let (challenge_id, finalization) =
-                login_proof(state, &remote, name, Zeroizing::new(old_password)).await?;
+            let old_password = Zeroizing::new(old_password);
+            remote.token = token;
+            let profile: crate::topics::Profile =
+                decode(execute(state, Some(&remote), Rpc::Profile {}).await?)?;
+            let token = remote.token.take();
+            let Proof {
+                challenge_id,
+                finalization,
+                ..
+            } = login_proof(state, &remote, profile.name, old_password).await?;
             let (credential_id, upload) = enroll(state, Some(&remote), password).await?;
             remote.token = token;
             return execute(
@@ -301,6 +356,83 @@ mod tests {
     use std::sync::Mutex;
 
     #[tokio::test]
+    async fn legacy_login_upgrades_once_without_replacing_identity_or_paired_sessions() {
+        use argon2::{password_hash::SaltString, Argon2, PasswordHasher};
+        let dir = tempfile::tempdir().unwrap();
+        let open = || backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+        let store = open();
+        let password = "previous login password";
+        let hash = Argon2::default()
+            .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+            .unwrap()
+            .to_string();
+        let repo = &store.repo;
+        let old = repo
+            .register(
+                &repo.local().invite().unwrap().token,
+                "旧账户",
+                password,
+                None,
+            )
+            .unwrap();
+        repo.write(|tx| {
+            tx.execute(
+                "DELETE FROM opaque_passwords WHERE account_id=?1",
+                [&old.profile.id],
+            )?;
+            tx.execute(
+                "INSERT INTO account_passwords(account_id,password_hash) VALUES(?1,?2)",
+                rusqlite::params![old.profile.id, hash],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(store);
+        let state = Ok(open());
+        let pending = PendingSessions::default();
+        let login =
+            |secret: &str| json!({"action":"login","params":{"name":"旧账户","password":secret}});
+        let remote = Some(json!({"url":EMBEDDED_URL}));
+        assert!(dispatch(
+            &state,
+            &pending,
+            login("incorrect password"),
+            remote.clone()
+        )
+        .await
+        .is_err());
+        let signed = dispatch(&state, &pending, login(password), remote.clone())
+            .await
+            .unwrap();
+        assert_eq!(signed["profile"]["id"], old.profile.id);
+        let repo = &state.as_ref().unwrap().repo;
+        assert_eq!(
+            repo.session(&old.session.token).profile().unwrap(),
+            old.profile
+        );
+        let conn = repo.connect().unwrap();
+        let key: String = conn
+            .query_row(
+                "SELECT service_key FROM account_service_keys WHERE account_id=?1",
+                [&old.profile.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(Some(key), old.service_key);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM account_passwords", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let next = dispatch(&Ok(open()), &pending, login(password), remote)
+            .await
+            .unwrap();
+        assert_eq!(signed["profile"], next["profile"]);
+        assert!(next.get("recoveryCode").is_none());
+    }
+
+    #[tokio::test]
     async fn local_account_authenticates_without_listener_or_owner_access() {
         let dir = tempfile::tempdir().unwrap();
         let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
@@ -364,8 +496,13 @@ mod tests {
         assert_eq!(devices.as_array().unwrap().len(), 2);
         assert_eq!(devices[0]["platform"], device().platform);
         assert!(devices[0]["deviceName"].is_string());
+        let renamed = store
+            .repo
+            .session(again["session"]["token"].as_str().unwrap())
+            .update_profile("renamed", None)
+            .unwrap();
         let change = json!({"action":"change_password","params":{
-            "name":"member","oldPassword":"only on this device","password":"updated by device"
+            "oldPassword":"only on this device","password":"updated by device"
         }});
         assert!(Rpc::parse(change.clone()).is_err());
         dispatch(&state, &pending, change, Some(session.clone()))
@@ -384,12 +521,13 @@ mod tests {
             .await
             .unwrap();
         let recover = json!({"action":"recover_password","params":{
-            "name":"member","recoveryCode":signed["recoveryCode"],"password":"recovered account"
+            "name":"renamed","recoveryCode":signed["recoveryCode"],"password":"recovered account"
         }});
         assert!(Rpc::parse(recover.clone()).is_err());
         let rotated = dispatch(&state, &pending, recover.clone(), Some(endpoint.clone()))
             .await
             .unwrap();
+        assert_eq!(rotated["accountId"], renamed.id);
         assert!(rotated["recoveryCode"].is_string());
         assert_ne!(rotated["recoveryCode"], signed["recoveryCode"]);
         assert!(dispatch(&state, &pending, recover, Some(endpoint.clone()))
@@ -402,9 +540,14 @@ mod tests {
                 .code,
             "UNAUTHORIZED"
         );
-        let restored = dispatch(&state, &pending, login("recovered account"), Some(endpoint))
-            .await
-            .unwrap();
-        assert_eq!(restored["profile"], signed["profile"]);
+        let restored = dispatch(
+            &state,
+            &pending,
+            json!({"action":"login","params":{"name":"renamed","password":"recovered account"}}),
+            Some(endpoint),
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored["profile"], json!(renamed));
     }
 }

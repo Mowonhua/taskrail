@@ -46,7 +46,7 @@
         await resetPassword(next, connection.remote);
       } else {
         validatePassword(original, 'current');
-        await changePassword({ name: connection.profile.name, oldPassword: original, password: next }, connection.remote);
+        await changePassword({ oldPassword: original, password: next }, connection.remote);
       }
       if (!signal.aborted) onSaved();
     });

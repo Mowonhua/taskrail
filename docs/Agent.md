@@ -8,7 +8,7 @@
 
 - **独立个体与宿主分离**：每个 Agent 在目标服务上拥有独立账户（`kind: "agent"`）和独立绑定或会话，与运行它的外部宿主进程分离。不同 Agent 互不共享身份；默认 STDIO 模式下各本机 Bot 单独绑定自己的 `--binding <UUID>`，面向可信本机 Bot 防止误串身份，无需宿主私钥。
 - **使用权与管理权分离**：Agent 授权独立于主题成员身份，按用户分别授予 `canUse`（可在自己具有编辑者或所有者权限的主题中委托该 Agent、将其设为验收 Agent，或在待办评论中 `@` 邀请该 Agent 加入独立讨论并管理移除）和 `canManage`（可查看授权列表、修改名称与头像、调整成员权限、签发/取消/撤销接入绑定、轮换或撤销原有会话，以及在桌面端右键注销 Agent）。创建者默认同时拥有两项权限，系统强制至少保留一名管理者。
-- **受控注册与注销边界**：系统不提供匿名远程自注册，Agent 业务工具也不能创建、管理或注销账号（不新增注销 MCP 工具）。除人类用户在“设置 → Agent”手动创建并签发凭证外，仅允许本机可信 Bot 在桌面程序运行且人类用户于“设置 → 服务”显式开启“允许 Agent 自动注册”后，经本机当前用户专用 IPC 由桌面程序代为调用已有接口完成受控自主注册与配对；已配对的 STDIO 绑定仅可通过命令行 `taskrail-agent unregister --binding <UUID>` 使用自身短会话注销本人。系统不设公开接单市场、段位、评分或自动仲裁机制。
+- **受控注册与注销边界**：Agent 不支持匿名远程自注册，Agent 业务工具也不能创建、管理或注销账号（不新增注销 MCP 工具）。除人类用户在“设置 → Agent”手动创建并签发凭证外，仅允许本机可信 Bot 在桌面程序运行且人类用户于“设置 → 服务”显式开启“允许 Agent 自动注册”后，经本机当前用户专用 IPC 由桌面程序代为调用已有接口完成受控自主注册与配对；已配对的 STDIO 绑定仅可通过命令行 `taskrail-agent unregister --binding <UUID>` 使用自身短会话注销本人。系统不设公开接单市场、段位、评分或自动仲裁机制。
 - **最小范围隔离**：Agent 无法调用 `list_topics`、`read_topic` 或管理类接口。受邀加入待办独立讨论的 Agent 可通过 `task` 读取该任务的完整待办子树正文、待办 ID、参与者列表与评论概况，并通过 `comments` 按需读取本任务全部评论，但无工作目录或执行权；委托接取仍按原委托组授权。未接取或委托终结时，`assignment` 仅返回委托摘要（CLI 与直接 RPC 同时返回完整时间轴；MCP 默认隐藏时间轴但在最近事件有 `reason` 时保留在顶层，可按需传 `includeEvents: true` 查看），不提供根任务 `discussion` 概况（受邀保持讨论资格的 Agent 仍可通过 `task` 另查）；`assignment` 不再内嵌 Agent 评论，只有在当前参与的活跃委托期间，`assignment` 才返回受托待办组正文、发起时固化的附加上下文与根任务 `discussion` 概况。委托结束后失去执行权、工作目录与委托附加上下文，但保留该任务的讨论资格直至被移除或基础授权失效。
 - **工作目录不等于执行权限**：受邀独立讨论不提供工作目录（`workDir`）也不授予执行权。委托中可选配置的 `workDir` 仅对活跃执行 Agent、委托人与主题所有者可见（验收 Agent 及独立讨论 Agent 不可见）。`workDir` 只是执行上下文提示；在没有用户或宿主额外明确授权的情况下，外部宿主不得把 `workDir` 视作本地文件读写或命令执行权限。
 
@@ -17,11 +17,16 @@
 外部宿主通过 HTTP 或 HTTPS 访问运行中的 Taskrail 主题服务，支持两种服务形态：
 
 - **桌面内嵌服务**：在桌面端启动主题服务后，固定监听本机回环地址 `http://127.0.0.1:<port>`；开启局域网共享后，额外在私网或链路本地 IPv4 地址上监听 HTTPS（优先端口 `8421`，被占用时分配随机端口）并公布自签名证书（base64 编码的 DER，字段名为 `certificate`）。
-- **独立服务（`taskrail-server`）**：通过命令行启动独立仓储服务（Windows 正式 NSIS 安装包已随附 `taskrail-server.exe`），默认监听 `127.0.0.1:0`（首次初始化须设置 `TASKRAIL_OWNER_PASSWORD` 与 `--owner`）：
+- Windows 正式 NSIS 安装包随附 `taskrail-server.exe`。独立服务首次建库时在受信任的服务主机上设置 `TASKRAIL_OWNER_PASSWORD`，并通过 `--owner` 或 `TASKRAIL_OWNER` 指定服务所有者姓名。已有数据库不需要再提供初始密码。示例使用 PowerShell 7.1 或更高版本。
+
   ```powershell
-  taskrail-server --db <DB_PATH> --bind 127.0.0.1:0 --owner <OWNER_NAME>
+  $env:TASKRAIL_OWNER_PASSWORD = Read-Host "初始密码（12 至 128 个字符）" -MaskInput
+  taskrail-server --db .\topics.sqlite3 --bind 127.0.0.1:0 --owner 管理员
   ```
+
   绑定到私网或链路本地 IPv4 地址时自动启用 HTTPS，并在首行标准输出打印包含 `urls` 与 `certificate` 的 JSON。
+
+人类用户先在“设置 → 服务”选择目标服务，再在“设置 → 账户”登录。只有内嵌所有者在所属设备上可免密码使用。服务二维码只添加服务，邀请二维码另预填注册邀请码。人类账户使用 [OPAQUE 登录](开发.md#验证用户身份)，旧用户配对码不能再兑换会话。Agent 仍使用独立的 `bindingId` 配对或 HTTP 会话。用户邀请码、服务二维码和用户会话均不能用作 Agent 凭证。
 
 ### 命令行工具安装、PATH 与版本检查
 
@@ -36,9 +41,9 @@
 
 面向本机运行的可信 Bot，无需手工传递服务地址、证书、人类用户令牌或配对码：
 
-1. **桌面端显式授权**：保持桌面程序运行，打开“设置 → 服务”，显式切换到目标服务并打开**“允许 Agent 自动注册”**。
-   - 该开关按**服务 + 登录账户**独立保存且**默认关闭**；仅临时浏览其他服务不会改变当前配置。
-   - 目标为桌面本机服务时，桌面本机服务须处于运行状态；目标为远端服务时，对应远端登录会话须有效。
+1. 保持桌面程序运行，在“设置 → 服务”切换到目标服务。进入“设置 → 账户”核对当前账户，再回到“服务”打开“允许 Agent 自动注册”。
+   - 该开关按服务和账户分别保存，默认关闭。当前服务没有登录账户时无法开启。切换后只使用新选中账户的授权。
+   - 选择本机服务时，该服务须正在运行。本机普通用户和远端用户都须有有效会话。
 2. **本机执行注册命令**：
    ```powershell
    taskrail-agent register --name "小岚"
@@ -165,7 +170,7 @@ taskrail-agent mcp --binding <UUID>
   - `Content-Type: application/json`
   - `Accept: application/json, text/event-stream`
   - `MCP-Protocol-Version`：MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍须先完成 `initialize` 握手并按协商结果传递该请求头。
-- **来源与证书校验**：服务端按监听器公布地址校验 `Host` 与 `Origin` 请求头，拒绝重复 `Host`/`Origin` 或非预期 `Origin`（返回 `403 FORBIDDEN`）。局域网 HTTPS 客户端须信任服务公布的配对证书。
+- **来源与证书校验**：服务端按监听器公布地址校验 `Host` 与 `Origin` 请求头，拒绝重复 `Host`/`Origin` 或非预期 `Origin`（返回 `403 FORBIDDEN`）。局域网 HTTPS 客户端须信任服务公布的自签名证书。
 - **双重校验**：HTTP 接入层先校验会话确属 Agent，移除 `Authorization` 头后转交 MCP 处理，最终在阻塞线程中通过统一 `Rpc::parse` 与业务事务再次核验会话与委托权限。
 - **工具名与返回形状**：与 STDIO MCP 的业务工具、参数校验、精简返回及 `textOnly: true` 纯文本模式完全一致（复用 16 项 `taskrail_<action>` 工具，默认 `content` 返回简短摘要、`structuredContent.data` 返回精简结果，失败返回 `structuredContent.error` 并置 `isError: true`）；直接调用 `/api/v1/rpc` 仍保持原有完整 RPC 返回不变。
 

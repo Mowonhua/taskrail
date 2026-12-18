@@ -133,6 +133,7 @@ impl TopicAccess<'_> {
 }
 
 impl TopicRepository {
+    #[cfg(not(target_os = "android"))]
     pub(super) fn owns_agent_binding(&self, binding: &str, agent: &str) -> Result<bool> {
         Ok(self.connect()?.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_bindings

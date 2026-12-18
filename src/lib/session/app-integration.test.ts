@@ -146,7 +146,7 @@ function topicRecoveryPath(id: string): string {
 }
 async function dispatchNativeInvoke(command: string, args?: Record<string, unknown>): Promise<unknown> {
   if (command === 'read_topic_connections') return [];
-  if (command === 'read_service_directory') return null;
+  if (command === 'read_service_directory') return { directory: null, topicScopes: {} };
   if (command === 'read_agent_registration') return { serviceId: 'local', enabled: false };
   if (command === 'topic_service_info') return { running: false, lan: false, urls: [] };
   if (command === 'topic_rpc') {
@@ -3098,6 +3098,7 @@ describe('主界面多服务接线', () => {
   let localAgentReads: number;
   let loadingList: Promise<void> | undefined;
   let savedDirectory: ServiceDirectory | null;
+  let topicScopes: Record<string, string>;
   let pull: ((value: unknown) => void) | undefined;
   const requests: string[] = [];
 
@@ -3119,6 +3120,7 @@ describe('主界面多服务接线', () => {
     localAgentReads = 0;
     loadingList = undefined;
     savedDirectory = null;
+    topicScopes = {};
     pull = undefined;
     remote = new BrowserTopicPort({ dbName: crypto.randomUUID() });
     const text = '- [ ] 远端待办\n';
@@ -3126,7 +3128,7 @@ describe('主界面多服务接线', () => {
     desktopBoundary.invoke.mockImplementation(async (command, payload) => {
       const args = payload as Record<string, unknown>;
       if (command === 'read_topic_connections') return stored;
-      if (command === 'read_service_directory') return savedDirectory;
+      if (command === 'read_service_directory') return { directory: savedDirectory, topicScopes };
       if (command === 'write_topic_connections') {
         await saveVault();
         savedDirectory = args.directory as ServiceDirectory;
@@ -3392,6 +3394,16 @@ describe('主界面多服务接线', () => {
     expect(currentServiceRow()).toContain('本机内嵌');
     expect(registrationSettings.has(remoteId)).toBe(false);
     expect(savedDirectory?.entries).toHaveLength(1);
+  });
+
+  it('重启时即使自动注册状态读取失败也按凭据库指定的缓存加载主题', async () => {
+    const topic = await connect();
+    topicScopes[remoteId] = 'c'.repeat(64);
+    rejectRegistrationRead = true;
+    await remount();
+    const expected = 'r_' + topicScopes[remoteId] + '_' + firstTopic.id;
+    await vi.waitFor(() => expect(document.querySelector(`[data-topic-id="${expected}"]`)).not.toBeNull());
+    expect(document.querySelector(`[data-topic-id="${topic.id}"]`)).toBeNull();
   });
 
   it('自动注册读取失败时不覆盖，连接和开关保存失败时保留原先状态', async () => {
@@ -3700,6 +3712,7 @@ describe('主界面多服务接线', () => {
     const topic = await connect();
     await switchTopic(topic);
     await vi.waitFor(async () => expect((await files.loadConfig())?.activeTopicId).toBe(topic.id));
+    savedDirectory = null;
     let release!: () => void;
     loadingList = new Promise<void>(resolve => { release = resolve; });
     try {
@@ -3709,6 +3722,7 @@ describe('主界面多服务接线', () => {
       if (typed) await paste('新输入');
     } finally { release(); }
     await vi.waitFor(() => expect(document.querySelector(`[data-topic-id="${topic.id}"]`)).not.toBeNull());
+    await vi.waitFor(() => expect(savedDirectory?.current).toBe('80cf1066-9cf5-4914-93e9-ea09d08cc16d'));
     if (typed) {
       await vi.waitFor(async () => expect(await remote.list()).toHaveLength(2));
       expect(await topicStore.list()).toHaveLength(1);
