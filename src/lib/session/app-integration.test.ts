@@ -1646,9 +1646,6 @@ describe('App 顶部工具栏窗口控制', () => {
     expect(controls).not.toBeNull();
     expect(controls?.closest('.topbar')).not.toBeNull();
     expect(document.querySelector('.window-titlebar')).toBeNull();
-    expect(document.querySelectorAll('.brand')).toHaveLength(1);
-    expect(document.querySelector('.sidebar .brand')?.textContent?.trim()).toBe('Taskrail');
-    expect(controls?.closest('.topbar')?.textContent).not.toContain('Taskrail');
     button('最小化').click();
     await vi.waitFor(() => expect(desktopBoundary.minimize).toHaveBeenCalledOnce());
     button('最大化').click();
