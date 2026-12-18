@@ -1,12 +1,14 @@
 <script lang="ts">
   import { defaultPreferences } from './lib/config-defaults';
+  import OnboardingChecklist from './lib/OnboardingChecklist.svelte';
+  import { cliReady, guideSteps, skillInstalled, type CliCheck, type GuideProgress, type GuideStep, type SkillCheck } from './lib/onboarding';
   import { dismissOnOutsidePress } from './lib/dialog';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     AccountAvatar, AgentPanel, ServicePanel, SharePanel,
     createLocalConnection, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, rpc,
-    type Profile, type Role, type ServiceConnection,
+    listAgents, type Profile, type Role, type ServiceConnection,
   } from './lib/collaboration';
   import { applyConnectionChange, type ConnectionChange } from './lib/collaboration/connections';
   import { ConnectionVault } from './lib/collaboration/vault';
@@ -40,7 +42,7 @@
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { EditorController, getDocumentModel, getTaskAnchors, type TaskAnchor } from './lib/editor';
   import { renderTaskTitle } from './lib/editor/preview';
-  import { delegationShortcutLabel } from './lib/editor/task-menu';
+  import { canDelegate, delegationShortcutLabel, taskAt } from './lib/editor/task-menu';
   import { sourceVisibleRanges } from './lib/editor/source-scope';
   import { MAX_CANVAS_BUNDLE_BYTES } from './lib/canvas/bundle';
   import { BrowserFilePort } from './lib/browser-files';
@@ -86,6 +88,8 @@
   let { onready }: { onready?: () => void } = $props();
   const { native, android, desktop } = platformCapabilities();
   const mobile = android || import.meta.env.DEV && new URLSearchParams(location.search).has('mobile-preview');
+  const showCliTools = !mobile && isWindowsDesktop(desktop);
+  const steps = guideSteps.filter(step => (step.id !== 'cli' || showCliTools) && (step.id !== 'skill' || desktop));
   const narrowWindow = window.matchMedia('(max-width: 600px)');
   let compact = $state(mobile || (!native && narrowWindow.matches));
   const canvasAssets = createCanvasAssetPort(native);
@@ -135,6 +139,9 @@
   let active = $state.raw<TopicSession | null>(null);
   let topicSummaries = $state<TopicSummary[]>([]);
   let config = $state<AppConfig>({ projects: [], activeProjectId: null, activeTopicId: null, preferences: { ...defaultPreferences }, projectViews: {} });
+  const guide = $derived(config.onboarding);
+  const guideFinished = $derived(steps.every(step => guide?.completed.includes(step.id)));
+  let settingsTarget = $state<'cli' | 'skill' | 'agents' | 'appearance'>('appearance');
   let ready = $state(false);
   let configReady = $state(false);
   let booted = $state(false);
@@ -405,6 +412,11 @@
         !backupController?.writebackBlocked && !canvasSession && !updateInstalling,
       report: error => discussionFailure(id, error),
       changed: activityChanged,
+      onCommentPosted: mentionsAgent => {
+        completeStep('comment');
+        if (mentionsAgent) completeStep('mention');
+      },
+      onDelegated: () => completeStep('delegate'),
       confirmEnd: action => { forceEnd = action; openDialog('force-end'); },
     });
     rows = binding;
@@ -1955,7 +1967,125 @@
     }
   }
 
+  function updateGuide(change: Partial<GuideProgress>) {
+    if (disposed || !guide) return;
+    config.onboarding = { ...guide, ...change };
+    scheduleConfig();
+  }
+
+  function completeStep(id: GuideStep) {
+    if (!guide || guide.completed.includes(id)) return;
+    updateGuide({ completed: [...guide.completed, id] });
+  }
+
+  function restoreGuide() {
+    dialog = null;
+    setSidebarView('nav');
+    expandSidebar();
+    updateGuide({ dismissed: false, collapsed: false });
+    checkGuideSetup();
+  }
+
+  function checkGuideSetup() {
+    if (!guide || guide.collapsed || guide.dismissed) return;
+    if (!availableTopics.length && !guide.completed.includes('agent')) {
+      void listAgents().then(agents => {
+        if (agents.some(agent => agent.hasValidCredential)) completeStep('agent');
+      }).catch(() => {});
+    }
+    if (!desktop) return;
+    if (showCliTools && !guide.completed.includes('cli')) {
+      void invoke<CliCheck>('cli_status').then(status => {
+        if (cliReady(status)) completeStep('cli');
+      }).catch(() => {});
+    }
+    if (!guide.completed.includes('skill')) {
+      void invoke<SkillCheck>('agent_skill', { request: { action: 'list' } }).then(result => {
+        if (skillInstalled(result)) completeStep('skill');
+      }).catch(() => {});
+    }
+  }
+
+  $effect(() => {
+    if (rows?.discussion.hasConnectedAgent) untrack(() => completeStep('agent'));
+  });
+
+  function openAgentSettings() {
+    if (!activeConnection && !agentConnection) {
+      notify($t('请先连接服务。'));
+      return;
+    }
+    openDialog('settings');
+    settingsTarget = 'agents';
+    if (desktop) agentService = activeConnection?.id;
+    else if (activeConnection) selectedService = activeConnection.id;
+  }
+
+  async function openGuideStep(id: GuideStep) {
+    if (compact) sidebar = false;
+    searchOpen = false;
+    if (id === 'cli' || id === 'skill') {
+      openDialog('settings');
+      settingsTarget = id;
+      return;
+    }
+    if (id === 'agent') return openAgentSettings();
+    if (screen !== 'project') {
+      const topic = activeTopic ?? availableTopics[0];
+      if (topic) await openTopic(topic);
+      else await openBlankDraft();
+    }
+    const session = active;
+    const controller = editor;
+    if (!session || !controller || dialog || switching) return;
+    if (mode !== 'todo') setMode('todo');
+    if (!controller.taskAnchors.length) {
+      if (id !== 'comment' && !guide?.completed.includes('agent')) {
+        openAgentSettings();
+        notify($t('请先接入可用的 Agent。'));
+        return;
+      }
+      controller.view.focus();
+      notify($t('请先在正文中添加一条待办。'));
+      return;
+    }
+    if (session.saver.hasLocalChanges && !await session.saver.flush()) return;
+    await tick();
+    if (session !== active || screen !== 'project' || dialog) return;
+    const binding = rows;
+    if (!binding || binding.session !== session || binding.discussion.role === 'viewer') {
+      notify($t('请在可参与讨论的在线主题中操作。'));
+      return;
+    }
+    await binding.refresh();
+    if (binding !== rows || !binding.ready || dialog || screen !== 'project') return;
+    if (id !== 'comment' && !binding.discussion.hasConnectedAgent && binding.discussion.role !== 'commenter') {
+      openAgentSettings();
+      notify($t('请先接入可用的 Agent。'));
+      return;
+    }
+    const current = taskAt(controller.state, controller.state.selection.main.head);
+    const model = controller.model;
+    const tasks = new Map(model.tasks.map(task => [task.from, task]));
+    const eligible = (anchor: TaskAnchor) => {
+      const item = tasks.get(anchor.from);
+      return item && !taskIsArchived(model, item) && (id !== 'delegate' || canDelegate(controller.state, anchor));
+    };
+    const task = current && eligible(current) ? current : controller.taskAnchors.find(eligible);
+    if (!task) {
+      notify($t(id === 'delegate' ? '当前主题没有可委托的待办。' : '请先在正文中添加一条待办。'));
+      return;
+    }
+    controller.focusAt(task.from);
+    if (id === 'delegate') controller.openDelegation(task);
+    else {
+      binding.discussion.composerFocus = { task: task.id, mention: id === 'mention' };
+      controller.setTaskComments(task.id, true);
+    }
+  }
+
   function openDialog(next: typeof dialog, target?: TopicSummary | null): void {
+    settingsTarget = 'appearance';
     if (mobile && next === 'help') return;
     menuOpen = false; topicMenu = null; dialog = next;
     if (next === 'inbox') {
@@ -2605,6 +2735,11 @@
         if (disposed) return;
         topicSummaries = listed;
         configReady = true; ready = true;
+        if (native && !config.onboarding) {
+          config.onboarding = { collapsed: !!loaded || listed.length > 0, completed: [], dismissed: false };
+          scheduleConfig();
+        }
+        checkGuideSetup();
         const resumeId = native && config.activeTopicId?.startsWith('r_') ? config.activeTopicId : undefined;
         const initialTopic = resumeId ? undefined : availableTopics.find(item => item.id === config.activeTopicId) ?? availableTopics[0];
         try {
@@ -2665,6 +2800,7 @@
             if (disposed) return;
             const { serviceId, agentId, name } = payload;
             registeredAgents.set(serviceId, agentId);
+            completeStep('agent');
             notify($t('已自动注册 Agent「{name}」。', { name }));
           }).then(registered => {
             if (disposed) registered();
@@ -2806,6 +2942,10 @@
             onclick={() => void openTopic(topic)} title={topicTitle(topic)}><ProjectIcon icon={topic.icon}/><span class="project-name">{topic.name}</span>{#if pinnedTopicIds.has(topic.id)}<svg class="topic-pin-mark" width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5 13 11l.5 3.5-4.5-4.5-5 5 5-5-4.5-4.5L8 7z"/></svg>{/if}</button>
         {/each}
       </nav>
+      {#if guide && !guide.dismissed && !guideFinished}
+        <OnboardingChecklist {steps} progress={guide} onOpen={openGuideStep}
+          onChange={change => { updateGuide(change); if (change.collapsed === false) checkGuideSetup(); }} />
+      {/if}
       <div class="sidebar-bottom">
         {#if native && activeConnection && vaultLoaded}
           <button class="profile-button" aria-label={$t('个人资料')} title={serviceLabel(activeConnection)} onclick={() => openDialog('profile')}>
@@ -3201,13 +3341,14 @@
           <button class="primary" disabled={topicActionBusy || !destination} onclick={migrateTopic}>{$t('迁移主题')}</button>
         </div>
       {:else if settingsDialog}
-        <SettingsPanel startPage={dialog === 'profile' ? 'account' : dialog === 'updates' ? 'updates' : 'appearance'}
+        <SettingsPanel startPage={dialog === 'profile' ? 'account' : dialog === 'updates' ? 'updates' : settingsTarget} onInstalled={completeStep}
+          restoreGuide={guide?.dismissed && !guideFinished ? restoreGuide : undefined}
           showServices={native && vaultLoaded} showAgents={native && !!agentConnection}
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
           updateSummary={updateNotice || packageInfo.version}
-          showCliTools={!mobile && isWindowsDesktop(desktop)} backups={backupController} {backupBusy}>
+          {showCliTools} backups={backupController} {backupBusy}>
           {#snippet servicePanel(page: 'account' | 'services')}
             <ServicePanel {page} {desktop} {connections} {localProfile}
               bind:activeConnectionId={() => page === 'account' ? accountConnection?.id ?? LOCAL_CONNECTION_ID : currentServiceId,
@@ -3229,7 +3370,8 @@
               {#key agentConnection}
                 <AgentPanel servicePicker={services.length > 1 ? servicePicker : undefined} remote={agentConnection.remote} serviceKey={agentConnection.id}
                   registeredAgentId={registeredAgents.get(agentConnection.id)}
-                  onAgentsChange={() => {
+                  onAgentsChange={agents => {
+                    if (agents.some(agent => agent.hasValidCredential)) completeStep('agent');
                     if (agentConnection?.id === activeConnection?.id) void rows?.refresh();
                   }} />
               {/key}

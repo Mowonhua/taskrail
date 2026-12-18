@@ -87,6 +87,8 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .outline-active{background-color:var(--nav-active-background,var(--accent-soft))!important;color:var(--accent);font-weight:550;box-shadow:var(--nav-active-shadow,none)}
 .outline-empty{margin:0;padding:9px;font-size:12px;color:var(--muted)}
 .sidebar-bottom{margin-top:auto;padding:20px 7px 0;display:flex;justify-content:flex-end}
+.sidebar .guide ~ .sidebar-bottom{margin-top:0;padding-top:10px}
+.sidebar:has(.guide) .project-list{flex:1 1 0;min-height:42px;padding-bottom:8px}
 .sidebar-bottom .icon-button{margin-left:auto}
 .sidebar-bottom .profile-button{display:grid;place-items:center;padding:3px;border-radius:50%}
 .sidebar-bottom .profile-button:hover{background:var(--control-hover-background,var(--hover))}
@@ -158,6 +160,7 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .fm-context-menu button[aria-disabled=true]{opacity:.4;cursor:default}
 .fm-context-menu button[aria-disabled=true]:hover{background:transparent}
 .fm-context-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.fm-context-menu button[data-submenu="delegate"][aria-expanded=true]{background:var(--control-hover-background,var(--hover))}
 .fm-context-menu.dropdown{width:248px}
 .fm-context-menu .fm-menu-grid{display:grid;gap:4px;padding:2px}
 .fm-context-menu .fm-format-row{grid-template-columns:repeat(4,minmax(0,1fr))}

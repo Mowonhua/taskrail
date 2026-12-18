@@ -2649,7 +2649,7 @@ describe('主界面任务讨论与委托', () => {
           assignment: assignment?.task === anchor.id ? assignment : null }));
       }
       if (action === 'role') return role;
-      if (action === 'agents') return available ? [{ profile: agent, rights: { canUse: true, canManage: false } }] : [];
+      if (action === 'agents') return available ? [{ profile: agent, hasValidCredential: true, rights: { canUse: true, canManage: false } }] : [];
       if (action === 'members') return [{ profile, role }, ...(assignment ? [{ profile: agent, role: 'viewer' }] : [])];
       if (action === 'assignments') return assignment ? [assignment] : [];
       if (action === 'comments') return [...comments];
@@ -2720,6 +2720,49 @@ describe('主界面任务讨论与委托', () => {
     await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
     return document.querySelector<HTMLTextAreaElement>(selector)!;
   }
+
+  it('新手引导直达讨论与委托，按实际操作完成并永久移除入口', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+    const invoke = desktopBoundary.invoke.getMockImplementation()!;
+    desktopBoundary.invoke.mockImplementation(async (command, args) => {
+      if (command === 'cli_status') return { installation: 'ok', pathStatus: 'ok' };
+      if (command === 'agent_skill') return { locations: [{ status: 'current' }] };
+      return invoke(command, args);
+    });
+    await start(['- [ ] 讨论任务']);
+    const step = (number: number) => document.querySelectorAll<HTMLButtonElement>('.guide .step')[number - 1];
+    button(/^新手引导/).click();
+    await vi.waitFor(() => expect(document.querySelector('.guide .count')?.textContent).toBe('3/6'));
+    step(1).click();
+    await vi.waitFor(() => expect(document.activeElement?.matches('.fm-task-comments textarea')).toBe(true));
+    expect(step(1).classList.contains('done')).toBe(false);
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 40));
+    step(5).click();
+    await vi.waitFor(() => expect(document.querySelector('.fm-task-comments [role=option]')).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('.fm-task-comments [role=option]')!.click();
+    await tick();
+    expect(step(5).classList.contains('done')).toBe(false);
+    button('发送').click();
+    await vi.waitFor(() => expect(document.querySelector('.guide .count')?.textContent).toBe('5/6'));
+    bounds.mockRestore();
+    step(6).click();
+    await vi.waitFor(() => expect(document.querySelector('.fm-delegation-menu [data-agent]')).not.toBeNull());
+    const trigger = document.querySelector<HTMLButtonElement>('[data-submenu="delegate"]')!;
+    const menu = trigger.closest('.fm-context-menu')!;
+    expect(menu.textContent).toContain('评论');
+    expect(menu.querySelector('[data-submenu="insert"]')).not.toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    trigger.click();
+    expect(assignment).toBeNull();
+    document.querySelector<HTMLButtonElement>('.fm-delegation-menu [data-agent]')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.guide')).toBeNull());
+    await vi.waitFor(async () => expect((await files.loadConfig())?.onboarding?.completed).toHaveLength(6));
+    await remount();
+    expect(document.querySelector('.guide')).toBeNull();
+  });
 
   it('待办委托子菜单在 Agent 名称旁显示头像', async () => {
     await start(['- [ ] 处理内容']);

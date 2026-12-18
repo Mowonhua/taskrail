@@ -18,10 +18,12 @@ export function createDiscussion(options: DiscussionOptions) {
 export class Discussion {
   readonly options: DiscussionOptions;
   agents = $state.raw<Profile[]>([]);
+  hasConnectedAgent = $state(false);
   preferences: AssignmentPreferences;
   role = $state<Role>('viewer');
   version = $state(0);
   focus = $state.raw<{ task: string; commentId: string } | null>(null);
+  composerFocus = $state.raw<{ task: string; mention: boolean } | null>(null);
   private activity: ReturnType<typeof assignmentRows>;
   private panels = new Set<() => void>();
   private request = 0;
@@ -48,6 +50,7 @@ export class Discussion {
       if (this.disposed || request !== this.request) return null;
       this.activity = assignmentRows(activity, anchors, profile, role);
       this.agents = grants.filter(grant => grant.rights.canUse).map(grant => grant.profile);
+      this.hasConnectedAgent = grants.some(grant => grant.rights.canUse && grant.hasValidCredential);
       this.extra = undefined;
       this.version++;
       const { defaultAgentId, reviewer } = this.preferences;

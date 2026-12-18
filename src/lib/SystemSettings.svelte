@@ -3,6 +3,7 @@
   import { onMount, untrack, type Snippet } from 'svelte';
   import TopicBackups from './topics/TopicBackups.svelte';
   import AgentSkill from './AgentSkill.svelte';
+  import { cliReady } from './onboarding';
   import type { TopicBackupController } from './topics/backups';
   import { clipboard } from './clipboard';
   import SettingsFlow from './collaboration/SettingsFlow.svelte';
@@ -37,7 +38,10 @@
     development: '开发版不修改用户 PATH',
   } satisfies Record<CliStatus['pathStatus'], string>;
 
-  let { directUpdate, updatePanel, updateSummary, desktop, showCliTools, backups, backupBusy, configReady }: {
+  let { directUpdate, initialTool, onInstalled, restoreGuide, updatePanel, updateSummary, desktop, showCliTools, backups, backupBusy, configReady }: {
+    restoreGuide?: () => void;
+    initialTool?: '命令行工具' | 'Agent Skill';
+    onInstalled?: (id: 'cli' | 'skill') => void;
     desktop: boolean;
     directUpdate: boolean;
     updatePanel?: Snippet;
@@ -50,7 +54,7 @@
 
   type Section = '更新' | '命令行工具' | 'Agent Skill' | '数据备份';
   let skillBusy = $state(false);
-  let section = $state<Section | null>(untrack(() => directUpdate ? '更新' : null));
+  let section = $state<Section | null>(untrack(() => directUpdate ? '更新' : initialTool ?? null));
   let status = $state.raw<CliStatus>();
   let pending = $state<'cli_status' | 'cli_repair' | null>(null);
   let error = $state('');
@@ -75,6 +79,7 @@
     error = '';
     try {
       status = await invoke<CliStatus>(command);
+      if (cliReady(status)) onInstalled?.('cli');
     } catch (cause) {
       if (command === 'cli_status') status = undefined;
       error = errorMessage(cause);
@@ -127,6 +132,12 @@
       {#if backups}
         {@render entry('数据备份', 'lucide:database-backup')}
       {/if}
+      {#if restoreGuide}
+        <button type="button" class="tr-agent-profile-link" disabled={backupBusy} onclick={restoreGuide}>
+          <ProjectIcon icon="lucide:list-checks" />
+          <span>{$t('重新显示新手引导')}</span>
+        </button>
+      {/if}
     </section>
   {/snippet}
   {#snippet detail()}
@@ -135,7 +146,7 @@
         {@render updatePanel?.()}
       </div>
     {:else if section === 'Agent Skill' && desktop}
-      <AgentSkill bind:busy={skillBusy} />
+      <AgentSkill bind:busy={skillBusy} onInstalled={() => onInstalled?.('skill')} />
     {:else if section === '数据备份' && backups}
       <TopicBackups controller={backups} {configReady} busy={backupBusy} />
     {:else if section === '命令行工具' && showCliTools}

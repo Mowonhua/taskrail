@@ -25,7 +25,9 @@
     onImport: (event: Event) => Promise<void>;
     onExport: () => Promise<void>;
     onRemove: () => void;
-    startPage: 'appearance' | 'account' | 'services' | 'system' | 'updates';
+    startPage: 'appearance' | 'account' | 'services' | 'system' | 'updates' | 'agents' | 'cli' | 'skill';
+    onInstalled?: (id: 'cli' | 'skill') => void;
+    restoreGuide?: () => void;
     showServices: boolean;
     showAgents: boolean;
     servicePanel?: Snippet<['account' | 'services']>;
@@ -40,7 +42,7 @@
   let {
     preferences = $bindable(), themes, selectedTheme, material, desktop, configReady,
     importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove,
-    startPage, showServices, showAgents, servicePanel, agentPanel, updatePanel, updateSummary, showCliTools = false, backups, backupBusy = false,
+    startPage, onInstalled, restoreGuide, showServices, showAgents, servicePanel, agentPanel, updatePanel, updateSummary, showCliTools = false, backups, backupBusy = false,
   }: Props = $props();
 
   const modes = $derived([
@@ -59,7 +61,7 @@
     { id: 'system', label: $t('系统'), icon: 'lucide:settings-2' },
   ]);
   let selected = $state<string>(untrack(() => startPage));
-  const page = $derived(pages.find(item => item.id === (selected === 'updates' ? 'system' : selected)) ?? pages[0]);
+  const page = $derived(pages.find(item => item.id === (['updates', 'cli', 'skill'].includes(selected) ? 'system' : selected)) ?? pages[0]);
 
   function navigate(event: KeyboardEvent, index: number) {
     const keys: Record<string, number> = {
@@ -258,7 +260,8 @@
       {:else if page.id === 'agents'}
         {@render agentPanel?.()}
       {:else if page.id === 'system'}
-        <SystemSettings directUpdate={selected === 'updates'} {updatePanel} {updateSummary}
+        <SystemSettings directUpdate={selected === 'updates'} {updatePanel} {updateSummary} {restoreGuide}
+          initialTool={selected === 'cli' ? '命令行工具' : selected === 'skill' ? 'Agent Skill' : undefined} {onInstalled}
           {desktop} {showCliTools} {backups} {backupBusy} {configReady} />
       {/if}
     </div>

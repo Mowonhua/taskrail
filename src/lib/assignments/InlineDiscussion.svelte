@@ -34,6 +34,7 @@
   let highlightTimer: ReturnType<typeof setTimeout>;
   let deleting = $state('');
   let composer = $state<Composer>();
+  let rootComposer = $state<Composer>();
   let container: HTMLElement;
   let request = 0;
   let disposed = false;
@@ -56,6 +57,13 @@
     discussion.version;
     drafts.version;
     untrack(() => void refresh());
+  });
+
+  $effect(() => {
+    const request = discussion.composerFocus;
+    if (request?.task !== task || !rootComposer) return;
+    discussion.composerFocus = null;
+    untrack(() => rootComposer?.focus(request.mention));
   });
 
   $effect(() => {
@@ -175,9 +183,11 @@
         }
         await rpc('edit_comment', { id: target.id, ...content });
       } else {
+        const mentionsAgent = people.some(person => person.kind === 'agent' && mentions.includes(person.id));
         const result = await rpc<TaskComment>('post_comment', {
           topic, task, ...content, ...(target && { replyTo: target.id }),
         });
+        options.onCommentPosted?.(mentionsAgent);
         if (!disposed) discussion.focusComment(task, result.id);
       }
       if (target) drafts.target = null;
@@ -275,7 +285,7 @@
       {#if loaded && writable}
         <div class="detail-comment-composer-row">
           <Avatar {profile} />
-          <Composer draft={drafts.root} change={value => { drafts.root = value; }} {people} {invitees} busy={drafts.busy}
+          <Composer bind:this={rootComposer} draft={drafts.root} change={value => { drafts.root = value; }} {people} {invitees} busy={drafts.busy}
             placeholder={$t('发表评论…', 'Add a comment…')} submit={() => send(drafts.root)} />
         </div>
         {#if drafts.target && !byId.has(drafts.target.id)}

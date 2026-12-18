@@ -5,6 +5,7 @@
   import { errorMessage } from './errors';
   import { t } from './i18n';
   import ProjectIcon from './ProjectIcon.svelte';
+  import { skillInstalled } from './onboarding';
 
   const labels = {
     absent: '未安装',
@@ -29,7 +30,7 @@
   }
   type Operation = 'list' | 'browse' | 'install' | 'update' | 'uninstall' | 'forget' | 'open';
 
-  let { busy = $bindable() }: { busy: boolean } = $props();
+  let { busy = $bindable(), onInstalled }: { busy: boolean; onInstalled?: () => void } = $props();
   let locations = $state.raw<Location[]>([]);
   let confirmation = $state.raw<{ action: 'uninstall' | 'update'; location: Location }>();
   let error = $state('');
@@ -48,6 +49,7 @@
         : { action, root: location?.root, revision: location?.revision };
       const result = await invoke<Overview>('agent_skill', { request });
       locations = result.locations;
+      if (skillInstalled(result)) onInstalled?.();
       if (result.selected) {
         await tick();
         const row = Array.from(list?.querySelectorAll<HTMLElement>('[data-root]') ?? [])

@@ -34,6 +34,7 @@ type MenuCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'sele
 interface MenuEntry { command: MenuCommand; label: string; shortcut?: string; enabled: boolean }
 
 export interface ContextMenuOptions {
+  nativeSelection?: boolean;
   clipboard: ClipboardPort;
   undo: () => boolean;
   redo: () => boolean;
@@ -49,9 +50,11 @@ export class EditorContextMenu {
   private canvasFrom?: number;
   private task?: TaskAnchor;
   constructor(private readonly view: EditorView, private readonly options: ContextMenuOptions) {
-    view.dom.addEventListener('mousedown', this.rightMouseDown, true);
-    view.dom.addEventListener('contextmenu', this.context, true);
-    view.dom.addEventListener('keydown', this.openKey, true);
+    if (!options.nativeSelection) {
+      view.dom.addEventListener('mousedown', this.rightMouseDown, true);
+      view.dom.addEventListener('contextmenu', this.context, true);
+      view.dom.addEventListener('keydown', this.openKey, true);
+    }
     document.addEventListener('pointerdown', this.outsidePointer, true);
     document.addEventListener('focusin', this.outsideFocus);
     document.addEventListener('scroll', this.scroll, true);
@@ -120,6 +123,14 @@ export class EditorContextMenu {
     this.popup?.remove(); this.popup = null;
     this.canvasFrom = undefined;
     this.task = undefined;
+  }
+  openDelegation(task: TaskAnchor): void {
+    this.invalidate();
+    if (!canDelegate(this.view.state, task)) return;
+    this.task = task;
+    const caret = this.view.coordsAtPos(task.from);
+    const bounds = this.view.dom.getBoundingClientRect();
+    this.showMenu(caret?.left ?? bounds.left, caret?.bottom ?? bounds.top, 'delegate');
   }
   private closeSubmenu(): void {
     this.submenu?.trigger.setAttribute('aria-expanded', 'false');
@@ -272,6 +283,12 @@ export class EditorContextMenu {
     const bounds = this.view.dom.getBoundingClientRect();
     const x = point?.x ?? caret?.left ?? bounds.left;
     const y = point?.y ?? caret?.bottom ?? bounds.top;
+    this.showMenu(x, y, marker ? 'marker' : 'body');
+  }
+
+  private showMenu(x: number, y: number, source: 'marker' | 'body' | 'delegate'): void {
+    const marker = source === 'marker';
+    let delegate: HTMLButtonElement | undefined;
     const menu = document.createElement('div');
     menu.className = 'dropdown fm-context-menu'; menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', translate('正文编辑')); menu.setAttribute('popover', 'manual');
@@ -286,7 +303,10 @@ export class EditorContextMenu {
           run();
         }));
       }
-      if (canDelegate(this.view.state, this.task)) menu.append(this.submenuTrigger('delegate'));
+      if (canDelegate(this.view.state, this.task)) {
+        delegate = this.submenuTrigger('delegate');
+        menu.append(delegate);
+      }
       if (menu.childElementCount && !marker) this.separator(menu);
     }
     if (!marker || !menu.childElementCount) this.appendEditingCommands(menu);
@@ -298,6 +318,10 @@ export class EditorContextMenu {
     this.popup = menu; document.body.append(menu);
     menu.showPopover?.();
     this.positionMenu(menu, x, y);
+    if (source === 'delegate' && delegate) {
+      this.openSubmenu(delegate, 'delegate', true);
+      return;
+    }
     (menu.querySelector<HTMLElement>('[aria-disabled="false"]') ?? menu.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
   }
 

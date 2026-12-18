@@ -31,6 +31,7 @@ export interface WindowPlacement {
   maximized?: boolean;
 }
 export interface AppConfig {
+  onboarding?: import('./onboarding').GuideProgress;
   projects: Project[]; activeProjectId: string | null; preferences: Preferences; projectViews: Record<string, ProjectView>;
   activeTopicId?: string | null;
   topicOrder?: string[];

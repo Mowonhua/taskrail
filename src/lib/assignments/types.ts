@@ -16,6 +16,7 @@ export interface DiscussionAgents {
 }
 
 export interface AgentGrant {
+  hasValidCredential?: boolean;
   profile: Profile;
   rights: { canUse: boolean; canManage: boolean };
 }
@@ -27,6 +28,7 @@ export interface AssignmentSession {
 }
 
 export interface DiscussionOptions extends AssignmentSession {
+  onCommentPosted?: (mentionsAgent: boolean) => void;
   topic: string;
   role: Role;
   deviceId?: string;

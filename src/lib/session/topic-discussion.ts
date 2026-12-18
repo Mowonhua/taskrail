@@ -15,6 +15,8 @@ interface Binding {
   confirmEnd: (action: () => void) => void;
   report: (error: unknown) => void;
   changed: () => void;
+  onCommentPosted?: (mentionsAgent: boolean) => void;
+  onDelegated?: () => void;
 }
 
 export function bindDiscussion(binding: Binding) {
@@ -25,6 +27,7 @@ export function bindDiscussion(binding: Binding) {
   const current = () => !disposed && binding.current();
   const discussion = createDiscussion({
     ...account, topic, role,
+    onCommentPosted: binding.onCommentPosted,
     onCommentCount(task, commentCount) {
       if (!current() || !rows || rows.rows.get(task)?.commentCount === commentCount) return;
       const updated = new Map(rows.rows);
@@ -77,7 +80,10 @@ export function bindDiscussion(binding: Binding) {
       if (!snapshot || !current()) return;
       rows = binding.writable() ? {
         ...snapshot,
-        onDelegate: (request: TaskDelegation) => void run(request.taskId, revision => discussion.delegate(request, revision)),
+        onDelegate: (request: TaskDelegation) => void run(request.taskId, async revision => {
+          await discussion.delegate(request, revision);
+          binding.onDelegated?.();
+        }),
         onAccept: task => change('accept', task),
         onCancel: task => change('cancel', task),
         onRestore: task => change('restore_todo', task),

@@ -120,9 +120,10 @@
     if (bottom > popup.scrollTop + popup.clientHeight) popup.scrollTop = bottom - popup.clientHeight;
   });
 
-  export function focus() {
+  export function focus(mention = false) {
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
+    if (mention) suggest(true);
   }
 </script>
 

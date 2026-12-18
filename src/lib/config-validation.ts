@@ -1,4 +1,5 @@
 import type { AppConfig } from './contracts';
+import { guideSteps } from './onboarding';
 import { builtInThemes, validateTheme } from './themes';
 import { translate } from './i18n';
 import { parseProjectIcon } from './project-icons';
@@ -8,6 +9,10 @@ export function validateAppConfig(value: unknown): AppConfig | null {
   if (value === null) return null;
   const fail = (): never => { throw new Error(`STATE_CONFIG_INVALID: ${translate('项目配置格式无效，原配置已保留，请修复配置后重新打开应用。')}`); };
   if (!record(value) || !Array.isArray(value.projects)) return fail();
+  const guide = value.onboarding;
+  if (guide !== undefined && (!record(guide) || typeof guide.collapsed !== 'boolean' ||
+      typeof guide.dismissed !== 'boolean' || !Array.isArray(guide.completed) ||
+      guide.completed.some(id => !guideSteps.some(step => step.id === id)))) return fail();
   const identities = new Set<string>(); const paths = new Set<string>();
   for (const project of value.projects) {
     if (!record(project) || !nonempty(project.id) || !nonempty(project.name) || !nonempty(project.path)) return fail();

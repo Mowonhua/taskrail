@@ -80,7 +80,7 @@ export class EditorController {
       },
     });
     this.canvasEditor = new CanvasEditor(this.view, options.openCanvas);
-    if (!options.nativeSelection) this.contextMenu = new EditorContextMenu(this.view, { clipboard: options.clipboard ?? clipboard,
+    this.contextMenu = new EditorContextMenu(this.view, { nativeSelection: options.nativeSelection, clipboard: options.clipboard ?? clipboard,
       undo: () => this.undo(), redo: () => this.redo(), onStatus: options.onStatus,
       canvas: options.openCanvas ? { canInsert: () => this.canvasEditor.canInsert(), insert: () => this.insertCanvas(), remove: from => this.canvasEditor.remove(from) } : undefined });
     this.unsubscribeLocale = locale.subscribe(() => this.refreshLanguage());
@@ -102,6 +102,10 @@ export class EditorController {
 
   setTaskComments(taskId: string, open: boolean): void {
     setTaskComments(this.view, taskId, open);
+  }
+
+  openDelegation(task: TaskAnchor): void {
+    this.contextMenu?.openDelegation(task);
   }
 
   private get stream(): SyncStream {
