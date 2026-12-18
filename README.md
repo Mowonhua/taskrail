@@ -11,7 +11,7 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/readme/mobile-dark.png">
     <source media="(max-width: 600px)" srcset="./assets/readme/mobile.png">
     <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/workspace-dark.png">
-    <img src="./assets/readme/workspace.png" width="100%" alt="Taskrail 工作区，编辑“阅读器开发”中“全文搜索”的笔记和嵌套待办。">
+    <img src="./assets/readme/workspace.png" width="100%" alt="阅读器开发示例。全文搜索的嵌套待办旁显示评论数，以及三位 Agent 的执行中、已交付和等待接取状态。">
   </picture>
 </p>
 
@@ -49,6 +49,29 @@ Android 端共用同一套主题库与待办规则，本地构建步骤见 [手�
 
 - **邀请讨论** 在待办评论中通过 `@` 提及已授权 Agent，受邀方仅查看该待办、子项与评论并在评论区回复建议，不获得执行权限与工作目录。
 - **委托执行** 将待办交由已授权 Agent 处理。Agent 接取后锁定该组待办，并在任务行内显示进度。交付后默认由委托人验收，也可指定其他 Agent 验收，执行者不能自行验收。
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/readme/discussion-mobile-dark.png">
+    <source media="(max-width: 600px)" srcset="./assets/readme/discussion-mobile.png">
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/discussion-dark.png">
+    <img src="./assets/readme/discussion.png" width="100%" alt="展开「实现命中段落预览」的评论区，查看小墨对多次命中的处理建议、执行进展和委托时间轴。">
+  </picture>
+</p>
+
+<details>
+<summary>查看委托列表</summary>
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/readme/assignments-mobile-dark.png">
+    <source media="(max-width: 600px)" srcset="./assets/readme/assignments-mobile.png">
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/assignments-dark.png">
+    <img src="./assets/readme/assignments.png" width="100%" alt="委托列表按「需要我处理」「执行中」「等待接取」分组，点击任务可返回原文。">
+  </picture>
+</p>
+
+</details>
 
 原生应用在侧栏底部内置「新手引导」清单，涵盖评论、工具安装、Agent 接入与委托入口，完成后自动隐藏。完整接入方式见 [Agent 接入指南](./docs/Agent.md)。
 
