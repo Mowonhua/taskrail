@@ -6,13 +6,52 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: taskrail-ci-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
 jobs:
+  plan:
+    name: Documentation and check scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      frontend: ${{ steps.scope.outputs.frontend }}
+      rust: ${{ steps.scope.outputs.rust }}
+      mobile: ${{ steps.scope.outputs.mobile }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+      - run: node scripts/check-docs.mjs
+      - run: node --test scripts/ci-scope.test.mjs
+      - name: Select checks
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          FULL_CHECK: ${{ inputs.full }}
+        run: node scripts/ci-scope.mjs
+
   check:
     name: Windows checks
+    needs: plan
+    if: needs.plan.outputs.frontend == 'true' || needs.plan.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
@@ -25,21 +64,45 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        if: needs.plan.outputs.rust == 'true'
         with:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        if: needs.plan.outputs.rust == 'true'
         with:
           workspaces: src-tauri -> target
           shared-key: windows
       - run: npm ci
+        if: needs.plan.outputs.frontend == 'true'
       - name: Validate release versions
         run: node scripts/release.mjs validate
       - name: Test release boundaries
         run: node --test scripts/release-policy.test.mjs scripts/release.test.mjs scripts/release-github.test.mjs
-      - run: npm run check
-      - run: npm test
-      - run: npm run test:app
-      - run: npm run build
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
-      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Check frontend
+        if: needs.plan.outputs.frontend == 'true'
+        run: npm run check
+      - name: Test frontend
+        if: needs.plan.outputs.frontend == 'true'
+        run: npm test
+      - name: Test app
+        if: needs.plan.outputs.frontend == 'true'
+        run: npm run test:app
+      - name: Test collaboration panels
+        if: needs.plan.outputs.frontend == 'true'
+        run: npx vitest run --config src/lib/collaboration/vitest.config.ts
+      - name: Test topic backup UI
+        if: needs.plan.outputs.frontend == 'true'
+        run: npx vitest run --config src/lib/topics/vitest.ui.config.ts
+      - name: Test mobile browser
+        if: needs.plan.outputs.mobile == 'true'
+        run: node scripts/test-mobile-browser.mjs --serve
+      - name: Build frontend
+        if: needs.plan.outputs.frontend == 'true'
+        run: npm run build
+      - name: Test Rust library and integration targets
+        if: needs.plan.outputs.rust == 'true'
+        run: cargo test -j 8 --locked --manifest-path src-tauri/Cargo.toml --tests
+      - name: Clippy
+        if: needs.plan.outputs.rust == 'true'
+        run: cargo clippy -j 8 --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

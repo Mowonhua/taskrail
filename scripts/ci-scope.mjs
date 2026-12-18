@@ -1,0 +1,103 @@
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const full = { frontend: true, rust: true, mobile: true };
+const light = { frontend: false, rust: false, mobile: false };
+
+const sharedFiles = new Set([
+  'src/lib/contracts.ts',
+  'src/lib/assignments/types.ts',
+  'src/lib/live/protocol.ts',
+  'src/lib/collaboration/agent-guide.json',
+  'src/lib/collaboration/client.ts',
+  'src/lib/collaboration/vault.ts',
+  'src/lib/topics/types.ts',
+  'src/lib/topics/tauri.ts',
+  'src/lib/topics/backups.ts',
+  'src/lib/session/topic-transfer.ts',
+  'src/lib/canvas/assets.ts',
+  'src-tauri/src/lib.rs',
+  'src-tauri/src/topics/client.rs',
+  'src-tauri/src/topics/client/vault/android.rs',
+  'src-tauri/src/topics/commands.rs',
+  'src-tauri/src/topics/rpc.rs',
+  'src-tauri/src/topics/mod.rs',
+]);
+
+// 只豁免明确不参与打包的文档。许可、发行说明和嵌入二进制的 Skill 仍需验证。
+function isDocumentation(file) {
+  return ['README.md', 'AGENTS.md'].includes(file) ||
+    /^(?:docs\/(?!releases\/|licenses\/)|features\/).+\.md$/.test(file) ||
+    /^assets\/readme\/.+\.(?:png|webp|gif|svg|jpe?g)$/i.test(file);
+}
+
+export function classify(files) {
+  const checks = { ...light };
+  for (const file of files) {
+    if (isDocumentation(file)) continue;
+    if (sharedFiles.has(file) || file.startsWith('src/lib/files/') || file.startsWith('src/lib/updater/') ||
+        /\.config\.[cm]?[jt]s$/.test(file)) {
+      return full;
+    }
+    if (file.startsWith('src-tauri/src/') || file.startsWith('src-tauri/tests/') || file.startsWith('assets/skills/')) {
+      checks.rust = true;
+    } else if (file.startsWith('tests/') || /^src\/.+\.(?:test|spec)\.ts$/.test(file) ||
+               /^src\/lib\/(?:WindowControls\.svelte|window-material\.ts|card-window\.ts)$/.test(file)) {
+      checks.frontend = true;
+    } else if (file.startsWith('src/') || file === 'index.html' ||
+               file.startsWith('scripts/test-mobile-') || file === 'scripts/test-android-selection.mjs') {
+      checks.frontend = true;
+      checks.mobile = true;
+    } else {
+      return full;
+    }
+  }
+  return checks;
+}
+
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
+
+function runs(workflow, query) {
+  const endpoint = `repos/${process.env.GITHUB_REPOSITORY}/actions/workflows/${workflow}.yml/runs?event=push&${query}`;
+  return JSON.parse(execFileSync('gh', ['api', endpoint], { encoding: 'utf8', timeout: 15000 })).workflow_runs;
+}
+
+export function plan(env, listRuns = runs, gitCommand = git) {
+  const { GITHUB_SHA: head, GITHUB_EVENT_NAME: event, GITHUB_REF: ref, PR_BASE, FULL_CHECK } = env;
+  if (FULL_CHECK === 'true' || ref?.startsWith('refs/tags/') || event === 'workflow_dispatch') return full;
+  let base;
+  if (event === 'pull_request') {
+    // checkout 使用 PR 的合并提交，直接与本次事件的目标分支版本比较。
+    base = PR_BASE;
+  } else if (event === 'push' && ref === 'refs/heads/main') {
+    const tag = 'v' + JSON.parse(readFileSync('package.json', 'utf8')).version;
+    if (gitCommand('tag', '--points-at', head).split('\n').includes(tag)) {
+      const release = listRuns('release', `head_sha=${head}`).find(run => run.head_branch === tag);
+      if (release && (['queued', 'in_progress'].includes(release.status) || release.conclusion === 'success')) {
+        console.log(`同一提交由 Release 执行完整检查：${release.html_url}`);
+        return light;
+      }
+    }
+    // 连续推送会取消前一次 CI，不能只比较本次 push 的 before。
+    base = listRuns('ci', 'branch=main&status=success&per_page=1')[0]?.head_sha;
+  }
+  if (!base || base === head) return full;
+  gitCommand('merge-base', '--is-ancestor', base, head);
+  const files = gitCommand('diff', '--name-only', '--no-renames', '-z', base, head, '--').split('\0').filter(Boolean);
+  console.log(`检查范围 ${base}..${head}，共 ${files.length} 个文件`);
+  return classify(files);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let checks = full;
+  try {
+    checks = plan(process.env);
+  } catch (error) {
+    console.warn('无法确定变更范围，执行全量检查。', error.message);
+  }
+  for (const [key, value] of Object.entries(checks)) {
+    console.log(`${key}=${value}`);
+    appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+  }
+}

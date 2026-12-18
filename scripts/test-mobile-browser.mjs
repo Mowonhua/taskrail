@@ -6,10 +6,10 @@ import { mkdir } from 'node:fs/promises';
 const launchOptions = process.env.TASKRAIL_CHROMIUM
   ? { executablePath: process.env.TASKRAIL_CHROMIUM, headless: true }
   : { channel: process.env.TASKRAIL_BROWSER ?? 'msedge', headless: true };
-const browser = await chromium.launch(launchOptions);
-const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN', isMobile: true, hasTouch: true });
+let server;
+let browser;
+let page;
 const failures = [];
-page.on('pageerror', error => failures.push(error.message));
 
 const source = '# 手机验收\n\n- [ ] 任务一\n\n  任务说明\n\n- [ ] 任务二\n\n' + Array.from({ length: 40 }, (_, i) => `- [ ] 后续任务 ${i + 1}\n\n`).join('');
 
@@ -56,7 +56,17 @@ async function waitForSave() {
 }
 
 try {
-  await page.goto(`${process.env.TASKRAIL_URL ?? 'http://127.0.0.1:1420'}/?mobile-preview`);
+  let url = process.env.TASKRAIL_URL ?? 'http://127.0.0.1:1420';
+  if (process.argv.includes('--serve')) {
+    const { createServer } = await import('vite');
+    server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false } });
+    await server.listen();
+    url = server.resolvedUrls.local[0];
+  }
+  browser = await chromium.launch(launchOptions);
+  page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN', isMobile: true, hasTouch: true });
+  page.on('pageerror', error => failures.push(error.message));
+  await page.goto(`${url.replace(/\/$/, '')}/?mobile-preview`);
   await page.waitForFunction(() => document.querySelector('.app-shell.booted') && !document.querySelector('.sidebar'));
   assert.equal(await page.getByRole('button', { name: '进入卡片模式' }).count(), 0);
   assert(await page.locator('.cm-content').evaluate(node => node.contains(document.activeElement)));
@@ -165,4 +175,6 @@ try {
   await page.waitForFunction(() => !document.querySelector('.canvas-page'));
   assert.deepEqual(failures, []);
   console.log('移动浏览器验收通过：触屏勾选、撤销、导航抽屉、原生菜单、源码切换、固定辅助栏、窄屏布局、直写新建、更多菜单限高滚动、浮层焦点与画布系统栏避让。');
-} finally { await browser.close(); }
+} finally {
+  await Promise.all([browser?.close(), server?.close()]);
+}
