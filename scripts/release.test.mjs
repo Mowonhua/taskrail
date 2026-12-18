@@ -16,6 +16,7 @@ async function releaseRoot(context) {
   await writeFile(join(root, 'package.json'), JSON.stringify({ version }));
   await writeFile(join(root, 'package-lock.json'), JSON.stringify({ version, packages: { '': { version } } }));
   await writeFile(join(root, 'src-tauri/tauri.conf.json'), JSON.stringify({ version }));
+  await writeFile(join(root, 'src-tauri/tauri.android.conf.json'), JSON.stringify({ version }));
   await writeFile(join(root, 'src-tauri/Cargo.toml'), `[package]\nname = "taskrail"\nversion = "${version}"\n`);
   await writeFile(join(root, 'src-tauri/Cargo.lock'), `version = 4\n\n[[package]]\nname = "dependency"\nversion = "9.0.0"\n\n[[package]]\nname = "taskrail"\nversion = "${version}"\n`);
   await writeFile(join(root, `docs/releases/v${version}.md`), '首个预发布版本。\n');
@@ -38,7 +39,7 @@ test('发布整理要求同版本 APK 并产生可校验的五项资源，清单
   await assert.rejects(readReleaseVersion(root), /Cargo.lock/);
 });
 
-test('只允许一份非空发布说明，单端整理无需另一端的构建目录', async context => {
+test('单端整理要求标签与说明匹配，无需另一端的构建目录', async context => {
   for (const target of ['android', 'windows']) {
     const plan = await releaseRoot(context);
     const { root, version, tag, output, repository, bundle } = plan;
@@ -46,9 +47,11 @@ test('只允许一份非空发布说明，单端整理无需另一端的构建�
     const platformNotes = join(root, 'docs/releases', target, tag + '.md');
     await mkdir(join(root, 'docs/releases', target));
     await writeFile(platformNotes, '单端更新');
-    await assert.rejects(readReleasePlan(root, tag), /仅有一份/);
+    plan.tag = target + '-' + tag;
+    await assert.rejects(readReleasePlan(root, tag), /冲突/);
+    await assert.rejects(readReleasePlan(root, plan.tag), /冲突/);
     await rm(notes);
-    assert.equal((await readReleasePlan(root, tag)).target, target);
+    assert.equal((await readReleasePlan(root, plan.tag)).target, target);
     if (target === 'android') {
       await rename(bundle, join(root, 'unused'));
       await mkdir(join(root, 'dist-android'));
@@ -60,8 +63,27 @@ test('只允许一份非空发布说明，单端整理无需另一端的构建�
     assert.equal(verifyReleaseFiles(files, repository, version, target)?.notes, target === 'android' ? undefined : '单端更新');
     assert.throws(() => verifyReleaseFiles(files, repository, version), /资源/);
     await writeFile(platformNotes, '  ');
-    await assert.rejects(readReleasePlan(root, tag), /为空/);
+    await assert.rejects(readReleasePlan(root, plan.tag), /为空/);
     await rm(platformNotes);
-    await assert.rejects(readReleasePlan(root, tag), /仅有一份/);
+    await assert.rejects(readReleasePlan(root, plan.tag), /缺少/);
   }
+});
+
+test('同号补丁按标签读取各自说明，Android 可继续升级而 Windows 保持原版本', async context => {
+  const { root, tag } = await releaseRoot(context);
+  const releases = join(root, 'docs/releases');
+  await rm(join(releases, tag + '.md'));
+  for (const platform of ['android', 'windows']) {
+    await mkdir(join(releases, platform));
+    await writeFile(join(releases, platform, tag + '.md'), platform);
+  }
+  for (const platform of ['android', 'windows']) {
+    assert.equal((await readReleasePlan(root, platform + '-' + tag)).notes, platform);
+  }
+  await writeFile(join(root, 'src-tauri/tauri.android.conf.json'), '{"version":"0.7.2"}');
+  await writeFile(join(releases, 'android/v0.7.2.md'), '新补丁');
+  assert.equal((await readReleasePlan(root, 'android-v0.7.2')).version, '0.7.2');
+  assert.equal((await readReleasePlan(root, 'windows-v0.7.1')).version, '0.7.1');
+  await assert.rejects(readReleasePlan(root, 'v0.7.2'), /Windows/);
+  await assert.rejects(readReleasePlan(root, 'android-v0.7.1'), /Android/);
 });

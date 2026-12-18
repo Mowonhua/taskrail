@@ -3,13 +3,23 @@ import { test } from 'node:test';
 import { compareVersions, createUpdateManifest, selectChannelUpdates, validateReleaseVersions, verifyReleaseFiles } from './release-policy.mjs';
 import { releaseFixture } from './release-fixture.mjs';
 
-test('标签必须与所有版本文件完全一致，锁文件漂移会阻止发布', () => {
+test('双端标签必须与所有版本文件完全一致，锁文件漂移会阻止发布', () => {
   const versions = { npm: '0.1.0-alpha.1', tauri: '0.1.0-alpha.1', cargo: '0.1.0-alpha.1' };
   assert.deepEqual(validateReleaseVersions(versions, 'v0.1.0-alpha.1'), { version: versions.npm, prerelease: true });
   assert.throws(() => validateReleaseVersions({ ...versions, lock: '0.1.0' }), /lock/);
   assert.throws(() => validateReleaseVersions(versions, 'v0.1.0'), /标签/);
   assert.throws(() => validateReleaseVersions({ npm: '1.0.0-alpha.01' }), /SemVer/);
   assert.throws(() => validateReleaseVersions({ npm: '01.0.0' }), /SemVer/);
+});
+
+test('平台补丁可以同号或异号，不能单独开启新的主次版本', () => {
+  const desktop = { npm: '0.9.3', cargo: '0.9.3' };
+  assert.equal(validateReleaseVersions(desktop, 'android-v0.9.2', '0.9.2').version, '0.9.2');
+  assert.equal(validateReleaseVersions(desktop, 'windows-v0.9.3', '0.9.2').version, '0.9.3');
+  assert.throws(() => validateReleaseVersions(desktop, 'v0.9.3', '0.9.2'), /Android/);
+  assert.throws(() => validateReleaseVersions(desktop, undefined, '0.10.1'), /主次版本/);
+  assert.throws(() => validateReleaseVersions(desktop, 'android-v0.9.0', '0.9.0'), /补丁号/);
+  assert.throws(() => validateReleaseVersions(desktop, 'mac-v0.9.3'), /标签/);
 });
 
 test('SemVer 使用数值预发布排序，正式版高于同版本预发布，忽略构建元数据', () => {

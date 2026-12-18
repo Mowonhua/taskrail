@@ -9,7 +9,7 @@ export function releaseFixture(version = '0.1.0-alpha.1', target = 'both') {
   const files = new Map();
   let manifest = null;
   if (target !== 'android') {
-    manifest = createUpdateManifest({ repository, version, installerName, signature, notes, publishedAt: '2026-09-12T00:00:00Z' });
+    manifest = createUpdateManifest({ repository, version, target, installerName, signature, notes, publishedAt: '2026-09-12T00:00:00Z' });
     files.set(installerName, Buffer.from('test installer bytes'));
     files.set(`${installerName}.sig`, Buffer.from(signature));
     files.set('latest.json', Buffer.from(JSON.stringify(manifest)));

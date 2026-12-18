@@ -45,9 +45,11 @@ test('Android 原生改动只构建调试包，混合提交保留独立的平台
   const activity = 'src-tauri/gen/android/app/src/main/java/app/taskrail/mobile/MainActivity.kt';
   const native = { ...light, android: true };
   for (const path of [activity, 'src-tauri/plugins/mobile/src/lib.rs', 'src-tauri/plugins/mobile/android/src/main/java/AndroidUpdater.kt',
-    'src-tauri/src/topics/client/vault/android.rs', 'src-tauri/tauri.android.conf.json', 'scripts/build-android.ps1']) {
+    'src-tauri/src/topics/client/vault/android.rs', 'scripts/build-android.ps1']) {
     assert.deepEqual(classify([path]), native, path);
   }
+  assert.deepEqual(classify(['src-tauri/tauri.android.conf.json', 'docs/releases/android/v0.9.2.md']), { ...native, release: true });
+  assert.deepEqual(classify(['src-tauri/src/desktop_update.rs', 'docs/releases/windows/v0.9.2.md']), { ...light, rust: true, release: true });
   assert.deepEqual(classify([activity, 'src/lib/updater/android.ts']), { ...native, frontend: true, mobile: true });
   assert.deepEqual(classify([activity, 'src-tauri/src/desktop_update.rs']), { ...native, rust: true });
   assert.deepEqual(classify([activity, 'src/lib/contracts.ts']), full);
@@ -66,10 +68,13 @@ test('连续推送覆盖上次成功以来的全部路径，PR 则使用目标�
 });
 
 test('仅同版本 Release 可接管 main，未指定平台的标签、手动和复用调用全检', () => {
-  const tag = 'v' + JSON.parse(readFileSync('package.json', 'utf8')).version;
+  const tag = 'windows-v' + JSON.parse(readFileSync('package.json', 'utf8')).version;
+  const androidTag = 'android-v' + JSON.parse(readFileSync('src-tauri/tauri.android.conf.json', 'utf8')).version;
   const run = { head_branch: tag, status: 'in_progress', html_url: 'https://example.org/release' };
   const tagged = release => plan(push, workflow => workflow === 'release' ? [release] : [], () => tag);
   assert.deepEqual(tagged(run), light);
+  assert.deepEqual(plan(push, () => [{ ...run, head_branch: androidTag }], () => androidTag), light);
+  assert.deepEqual(tagged({ ...run, head_branch: androidTag }), full);
   assert.deepEqual(tagged({ ...run, head_branch: 'v0.0.0-other' }), full);
   assert.deepEqual(tagged({ ...run, status: 'completed', conclusion: 'failure' }), full);
   assert.deepEqual(plan({ ...push, GITHUB_REF: 'refs/tags/' + tag }, assert.fail), full);
@@ -79,7 +84,7 @@ test('仅同版本 Release 可接管 main，未指定平台的标签、手动和
 
 test('标签按目标平台检查，正式构建不重复生成 Android 调试包', () => {
   const release = { ...push, GITHUB_REF: 'refs/tags/v1.0.0', FULL_CHECK: 'true' };
-  assert.deepEqual(plan({ ...release, RELEASE_TARGET: 'android' }), { ...full, rust: false, android: false });
-  assert.deepEqual(plan({ ...release, RELEASE_TARGET: 'windows' }), { ...full, mobile: false, android: false });
+  assert.deepEqual(plan({ ...release, GITHUB_REF: 'refs/tags/android-v1.0.1', RELEASE_TARGET: 'android' }), { ...full, rust: false, android: false });
+  assert.deepEqual(plan({ ...release, GITHUB_REF: 'refs/tags/windows-v1.0.1', RELEASE_TARGET: 'windows' }), { ...full, mobile: false, android: false });
   assert.deepEqual(plan({ ...release, RELEASE_TARGET: 'both' }), { ...full, android: false });
 });

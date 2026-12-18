@@ -33,6 +33,23 @@ class AndroidUpdateRulesTest {
         assertNull(AndroidUpdateRules.selectRelease(releases, "0.5.3"))
     }
 
+    @Test fun comparesAndroidPatchesWithJointReleasesAndBindsDownloadsToTheirTag() {
+        fun release(tag: String, assetTag: String = tag) = """
+            {"tag_name":"$tag","assets":[{"name":"Taskrail-arm64.apk","size":42,
+            "browser_download_url":"https://github.com/Mowonhua/taskrail/releases/download/$assetTag/app.apk"}]}
+        """
+        val releases = listOf(
+            release("v0.9.1"), release("android-v0.9.2"), release("windows-v0.9.2"),
+            release("windows-v0.9.4"), release("android-v0.9.3", "v0.9.1"), release("android-v0.9.4-beta.1")
+        )
+        val patch = AndroidUpdateRules.selectRelease(releases.joinToString(",", "[", "]"), "0.9.1")!!
+        assertEquals("0.9.2", patch.version)
+        assertTrue(patch.url.contains("/android-v0.9.2/"))
+        assertNull(AndroidUpdateRules.selectRelease(releases.joinToString(",", "[", "]"), patch.version))
+        val joint = (releases + release("v0.10.0")).joinToString(",", "[", "]")
+        assertEquals("0.10.0", AndroidUpdateRules.selectRelease(joint, patch.version)!!.version)
+    }
+
     @Test fun choosesNewestInstallableReleaseRegardlessOfApiOrder() {
         val releases = """[
           {"tag_name":"v0.6.0","assets":[{"name":"taskrail-arm64.apk","browser_download_url":"https://github.com/Mowonhua/taskrail/releases/download/v0.6.0/app.apk","size":42}]},

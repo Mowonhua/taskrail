@@ -2,7 +2,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readReleasePlan } from './release.mjs';
-import { releaseArtifacts, selectChannelUpdates, sha256, validateReleaseVersions, verifyReleaseFiles, verifyReleaseMetadata } from './release-policy.mjs';
+import { compareVersions, parseReleaseTag, releaseArtifacts, selectChannelUpdates, sha256, verifyReleaseFiles, verifyReleaseMetadata } from './release-policy.mjs';
 
 
 /** 将 GitHub 的 JSON、资源上传及二进制下载收敛到可注入的 HTTP 边界。仅显式允许的 404 代表不存在。 */
@@ -26,6 +26,30 @@ function githubApi(repository, token, request) {
     if (response.status === 204) return null;
     return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
   };
+}
+
+async function checkPatchHistory(api, { version, target, prerelease }) {
+  const [major, minor] = version.split('.');
+  const line = `${major}.${minor}.`;
+  let hasBase = false;
+  for (let page = 1; ; page++) {
+    const releases = await api(`/releases?per_page=100&page=${page}`);
+    for (const release of releases) {
+      if (release.draft) continue;
+      const tag = release.tag_name;
+      if (!/^(?:android-|windows-)?v\d+\.\d+\.\d+/.test(tag)) continue;
+      const previous = parseReleaseTag(tag);
+      if (!previous.version.startsWith(line)) continue;
+      if (tag === `v${line}0` && !release.prerelease) hasBase = true;
+      if (target !== 'both' && previous.target !== 'both' && target !== previous.target) continue;
+      if (!prerelease && previous.prerelease) continue;
+      if (compareVersions(version, previous.version) <= 0) {
+        throw new Error(`所选平台版本 ${version} 未高于已发布的 ${tag}`);
+      }
+    }
+    if (releases.length < 100) break;
+  }
+  if (target !== 'both' && !hasBase) throw new Error(`单端补丁需要已发布的双端正式版 v${line}0`);
 }
 
 function indexAssets(release, artifacts) {
@@ -106,7 +130,7 @@ async function checkPublicDownload(request, url, asset) {
   }
 }
 
-async function promoteChannels(api, manifest) {
+async function promoteChannels(api, manifest, tag) {
   const ref = await api('/git/ref/heads/updates', { optional: true });
   const commit = ref ? await api(`/git/commits/${ref.object.sha}`) : null;
   const current = {};
@@ -128,7 +152,7 @@ async function promoteChannels(api, manifest) {
   const next = await api('/git/commits', {
     method: 'POST',
     body: {
-      message: `chore: 发布更新频道 v${manifest.version}\n\n- 将已验证的 v${manifest.version} 提升至 ${Object.keys(updates).join('、')} 频道`,
+      message: `chore: 发布更新频道 ${tag}\n\n- 将已验证的 ${tag} 提升至 ${Object.keys(updates).join('、')} 频道`,
       tree: tree.sha,
       parents: ref ? [ref.object.sha] : [],
     },
@@ -139,18 +163,19 @@ async function promoteChannels(api, manifest) {
 }
 
 
-export async function publishRelease({ repository, tag, directory, token, request = fetch, target = 'both', notes }) {
+export async function publishRelease({ repository, tag, directory, token, request = fetch, target: expectedTarget, notes }) {
   if (!token) throw new Error('缺少 GITHUB_TOKEN');
-  if (!tag?.startsWith('v')) throw new Error('发布标签必须以 v 开头');
-  const { version, prerelease } = validateReleaseVersions({ npm: tag.slice(1) }, tag);
+  const { version, prerelease, target } = parseReleaseTag(tag);
+  if (expectedTarget !== undefined && expectedTarget !== target) throw new Error('发布标签与目标平台不一致');
   const localFiles = new Map(await Promise.all((await readdir(directory)).map(async (name) => [name, await readFile(join(directory, name))])));
   const artifacts = releaseArtifacts(version, target);
   let manifest = verifyReleaseFiles(localFiles, repository, version, target);
   const body = manifest?.notes ?? notes;
   if (typeof body !== 'string' || !body.trim()) throw new Error('缺少发布说明');
-  const name = target === 'both' ? `Taskrail ${tag}` : `Taskrail ${tag} (${target === 'android' ? 'Android' : 'Windows'})`;
+  const name = target === 'both' ? `Taskrail ${tag}` : `Taskrail ${target === 'android' ? 'Android' : 'Windows'} v${version}`;
   const api = githubApi(repository, token, request);
   let release = await api(`/releases/tags/${encodeURIComponent(tag)}`, { optional: true });
+  if (!release || release.draft) await checkPatchHistory(api, { version, target, prerelease });
   if (!release) {
     release = await api('/releases', { method: 'POST', body: { tag_name: tag, name, body, draft: true, prerelease, make_latest: 'false' } });
   }
@@ -192,7 +217,7 @@ export async function publishRelease({ repository, tag, directory, token, reques
     }
     await checkPublicDownload(request, apk.browser_download_url, apk);
   }
-  const channels = manifest ? await promoteChannels(api, manifest) : [];
+  const channels = manifest ? await promoteChannels(api, manifest, tag) : [];
   return { url: `https://github.com/${repository}/releases/tag/${tag}`, prerelease, channels };
 }
 

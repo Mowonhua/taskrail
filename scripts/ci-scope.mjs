@@ -68,12 +68,13 @@ export function classify(files, log) {
   const checks = { ...light };
   for (const file of files) {
     if (isDocumentation(file) || lightweightScripts.has(file)) continue;
-    if (releaseScripts.has(file)) {
+    if (releaseScripts.has(file) || /^docs\/releases\/(android|windows)\/v[^/]+\.md$/.test(file)) {
       checks.release = true;
       continue;
     }
     if (androidFiles.has(file) || file.startsWith('src-tauri/gen/android/') || file.startsWith('src-tauri/plugins/mobile/')) {
       checks.android = true;
+      if (file === 'src-tauri/tauri.android.conf.json') checks.release = true;
       continue;
     }
     if (windowsFiles.has(file)) {
@@ -128,10 +129,15 @@ export function plan(env, listRuns = runs, gitCommand = git) {
     // checkout 使用 PR 的合并提交，直接与本次事件的目标分支版本比较。
     base = PR_BASE;
   } else if (event === 'push' && ref === 'refs/heads/main') {
-    const tag = 'v' + JSON.parse(readFileSync('package.json', 'utf8')).version;
-    if (gitCommand('tag', '--points-at', head).split('\n').includes(tag)) {
-      const release = listRuns('release', `head_sha=${head}`).find(run => run.head_branch === tag);
-      if (release && (['queued', 'in_progress'].includes(release.status) || release.conclusion === 'success')) {
+    const windows = JSON.parse(readFileSync('package.json', 'utf8')).version;
+    const android = JSON.parse(readFileSync('src-tauri/tauri.android.conf.json', 'utf8')).version;
+    const candidates = [`windows-v${windows}`, `android-v${android}`];
+    if (windows === android) candidates.push(`v${windows}`);
+    const tags = gitCommand('tag', '--points-at', head).split(/\r?\n/).filter(tag => candidates.includes(tag));
+    if (tags.length) {
+      const release = listRuns('release', `head_sha=${head}`).find(run =>
+        tags.includes(run.head_branch) && (['queued', 'in_progress'].includes(run.status) || run.conclusion === 'success'));
+      if (release) {
         console.log(`同一提交由 Release 执行所选平台检查：${release.html_url}`);
         return light;
       }

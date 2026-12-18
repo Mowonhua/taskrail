@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'android-v*', 'windows-v*']
 
 permissions:
   contents: read
@@ -112,7 +112,7 @@ jobs:
         run: node scripts/release.mjs prepare
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: taskrail-${{ steps.version.outputs.version }}-release
+          name: taskrail-${{ github.ref_name }}-release
           path: ${{ runner.temp }}/taskrail-release/*
           if-no-files-found: error
           retention-days: 14

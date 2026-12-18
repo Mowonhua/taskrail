@@ -9,9 +9,10 @@ import { releaseFixture } from './release-fixture.mjs';
 
 async function githubFixture(context, {
   published = false, failChannel = false, existingChannel = false, version = '0.1.0-alpha.1',
-  changeAsset, onPublish, download, target = 'both',
+  changeAsset, onPublish, download, target = 'both', history = target === 'both' ? [] : ['v0.9.0'],
 } = {}) {
   const fixture = releaseFixture(version, target);
+  const tag = target === 'both' ? `v${version}` : `${target}-v${version}`;
   const directory = await mkdtemp(join(tmpdir(), 'taskrail-github-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   await Promise.all([...fixture.files].map(([name, bytes]) => writeFile(join(directory, name), bytes)));
@@ -24,13 +25,13 @@ async function githubFixture(context, {
     const asset = {
       id, name, state: 'uploaded', size: bytes.length,
       digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
-      browser_download_url: `https://github.com/${fixture.repository}/releases/download/v${version}/${name}`,
+      browser_download_url: `https://github.com/${fixture.repository}/releases/download/${tag}/${name}`,
     };
     remote.set(id, Buffer.from(bytes));
     changeAsset?.(asset, remote.get(id));
     return asset;
   }
-  let release = published ? { id: 1, tag_name: `v${fixture.version}`, draft: false, prerelease, upload_url: 'https://uploads.github.com/release{?name}', assets: [] } : null;
+  let release = published ? { id: 1, tag_name: tag, draft: false, prerelease, upload_url: 'https://uploads.github.com/release{?name}', assets: [] } : null;
   if (published) {
     for (const [name, bytes] of fixture.files) release.assets.push(assetFor(name, bytes));
   }
@@ -55,7 +56,14 @@ async function githubFixture(context, {
     }
     assert.equal(options.headers.Authorization, 'Bearer test');
     const body = options.body && typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
-    if (path.includes('/releases/tags/')) return release ? json(release) : json({}, 404);
+    if (path.includes('/releases/tags/')) {
+      assert.ok(path.endsWith('/' + tag));
+      return release ? json(release) : json({}, 404);
+    }
+    if (path.endsWith('/releases') && method === 'GET') {
+      const offset = (Number(parsed.searchParams.get('page')) - 1) * 100;
+      return json(history.slice(offset, offset + 100).map(tag_name => ({ tag_name })));
+    }
     if (path.endsWith('/releases') && method === 'POST') {
       release = { ...body, id: 1, upload_url: 'https://uploads.github.com/release{?name}', assets: [] };
       return json(release, 201);
@@ -98,26 +106,43 @@ async function githubFixture(context, {
 test('Android 独立发布和重跑只验证 APK，不访问桌面频道', async context => {
   for (const published of [false, true]) {
     const fake = await githubFixture(context, { target: 'android', version: '0.9.1', published });
-    const result = await publishRelease({ ...fake, tag: 'v0.9.1', token: 'test' });
+    const result = await publishRelease({ ...fake, tag: 'android-v0.9.1', token: 'test' });
     assert.deepEqual(new Set(fake.release().assets.map(asset => asset.name)), new Set(['Taskrail-0.9.1-arm64.apk', 'SHA256SUMS']));
     if (!published) assert.equal(fake.release().body, fake.notes);
     assert.deepEqual(result.channels, []);
     assert.ok(!fake.events.some(event => event.includes('/git/')));
     assert.deepEqual(fake.events.filter(event => event.includes('/releases/download/')), [
-      'GET /Mowonhua/taskrail/releases/download/v0.9.1/Taskrail-0.9.1-arm64.apk',
+      'GET /Mowonhua/taskrail/releases/download/android-v0.9.1/Taskrail-0.9.1-arm64.apk',
     ]);
   }
 });
 
 test('Windows 独立发布和重跑保留桌面频道且不需要 APK', async context => {
   for (const published of [false, true]) {
-    const fake = await githubFixture(context, { target: 'windows', version: '0.9.2', published });
-    const result = await publishRelease({ ...fake, tag: 'v0.9.2', token: 'test' });
+    const history = ['android-v0.9.1', 'android-v0.9.2', 'v0.9.0'];
+    const fake = await githubFixture(context, { target: 'windows', version: '0.9.1', published, history });
+    const result = await publishRelease({ ...fake, tag: 'windows-v0.9.1', token: 'test' });
+    assert.equal(fake.promoted().platforms['windows-x86_64'].url,
+      'https://github.com/Mowonhua/taskrail/releases/download/windows-v0.9.1/Taskrail_0.9.1_x64-setup.exe');
     assert.deepEqual(new Set(fake.release().assets.map(asset => asset.name)), new Set([fake.installerName, fake.installerName + '.sig', 'latest.json', 'SHA256SUMS']));
     assert.deepEqual(result.channels, ['stable', 'preview']);
     assert.deepEqual(fake.promoted(), fake.manifest);
     assert.ok(!fake.events.some(event => event.includes('.apk')));
   }
+});
+
+test('新补丁必须有双端基线，不能回退或复用同平台版本，已公开版本可重跑', async context => {
+  const options = { version: '0.9.2', target: 'android' };
+  for (const history of [[], ['v0.9.0', 'v0.9.2'], ['v0.9.0', 'android-v0.9.3']]) {
+    const fake = await githubFixture(context, { ...options, history });
+    await assert.rejects(publishRelease({ ...fake, tag: 'android-v0.9.2', token: 'test' }), /双端正式版|未高于/);
+    assert.equal(fake.release(), null);
+  }
+  const joint = await githubFixture(context, { version: '0.9.2', history: ['windows-v0.9.2'] });
+  await assert.rejects(publishRelease({ ...joint, tag: 'v0.9.2', token: 'test' }), /未高于/);
+  const retry = await githubFixture(context, { ...options, published: true, history: ['android-v0.9.3'] });
+  await publishRelease({ ...retry, tag: 'android-v0.9.2', token: 'test' });
+  assert.ok(!retry.events.some(event => event.startsWith('POST ')));
 });
 
 test('首次发布先验证草稿资源，再公开 Release，最后创建频道', async (context) => {

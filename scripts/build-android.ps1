@@ -18,13 +18,20 @@ $taskApk = Get-ChildItem -LiteralPath 'src-tauri/gen/android/app/build/outputs/a
 if (-not $taskApk) { throw '未找到签名 APK。' }
 & "$env:ANDROID_HOME\build-tools\37.0.0\apksigner.bat" verify $taskApk.FullName
 if ($LASTEXITCODE -ne 0) { throw 'APK 签名验证失败。' }
-$taskVersion = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).version
+$taskVersion = (Get-Content -LiteralPath 'src-tauri/tauri.android.conf.json' -Raw | ConvertFrom-Json).version
+$taskPackage = & "$env:ANDROID_HOME\build-tools\37.0.0\aapt.exe" dump badging $taskApk.FullName | Select-String '^package:'
+if ($LASTEXITCODE -ne 0 -or -not $taskVersion -or -not $taskPackage -or -not $taskPackage.Line.Contains("versionName='$taskVersion'")) {
+    throw "APK 内部版本与 Android 配置不一致，预期 $taskVersion。"
+}
 New-Item -ItemType Directory -Path 'dist-android' -Force | Out-Null
 $taskOutput = Join-Path (Get-Location) "dist-android/Taskrail-$taskVersion-arm64.apk"
 Copy-Item -LiteralPath $taskApk.FullName -Destination $taskOutput
 Write-Output "签名 APK：$taskOutput"
 if ($Publish) {
-    & gh release upload "v$taskVersion" $taskOutput --repo Mowonhua/taskrail
+    $taskTag = if (Test-Path -LiteralPath "docs/releases/android/v$taskVersion.md") { "android-v$taskVersion" } else { "v$taskVersion" }
+    & node scripts/release.mjs validate $taskTag
+    if ($LASTEXITCODE -ne 0) { throw 'Android 发布标签校验失败。' }
+    & gh release upload $taskTag $taskOutput --repo Mowonhua/taskrail
     if ($LASTEXITCODE -ne 0) { throw 'APK 发布失败，请检查对应 Release 是否存在及 GitHub 登录状态。' }
 }
 if ($Install) {

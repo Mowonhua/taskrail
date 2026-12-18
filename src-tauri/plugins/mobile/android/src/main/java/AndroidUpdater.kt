@@ -31,6 +31,8 @@ private class DownloadSession(val file: File) {
 }
 
 internal object AndroidUpdateRules {
+    private val stableTag = Regex("""(?:android-)?v(\d+\.\d+\.\d+)""")
+
     private fun version(value: String): List<Long>? {
         val match = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$").matchEntire(value) ?: return null
         return match.groupValues.drop(1).map { it.toLongOrNull() ?: return null }
@@ -50,7 +52,8 @@ internal object AndroidUpdateRules {
         var selected: AndroidUpdateCandidate? = null
         for (index in 0 until entries.length()) {
             val release = entries.getJSONObject(index)
-            val version = release.optString("tag_name").removePrefix("v")
+            val tag = release.optString("tag_name")
+            val version = stableTag.matchEntire(tag)?.groupValues?.get(1) ?: continue
             if (release.optBoolean("draft") || release.optBoolean("prerelease") || !isNewer(version, current)) continue
             if (selected != null && !isNewer(version, selected.version)) continue
             val assets = release.optJSONArray("assets") ?: continue
@@ -59,7 +62,7 @@ internal object AndroidUpdateRules {
                 val name = asset.optString("name").lowercase()
                 val url = asset.optString("browser_download_url")
                 if (!name.endsWith(".apk") || !(name.contains("arm64") || name.contains("aarch64"))) continue
-                if (!url.startsWith("https://github.com/Mowonhua/taskrail/releases/download/") || asset.optLong("size") <= 0) continue
+                if (!url.startsWith("https://github.com/Mowonhua/taskrail/releases/download/$tag/") || asset.optLong("size") <= 0) continue
                 selected = AndroidUpdateCandidate(version, release.optString("body"), url, asset.getLong("size"))
                 break
             }

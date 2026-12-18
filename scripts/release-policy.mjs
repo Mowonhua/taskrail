@@ -10,14 +10,30 @@ function parseVersion(version) {
 }
 
 
-export function validateReleaseVersions(versions, tag) {
-  const version = versions.npm;
-  const parsed = parseVersion(version);
+export function parseReleaseTag(tag) {
+  const match = typeof tag === 'string' && /^(?:(android|windows)-)?v(.+)$/.exec(tag);
+  if (!match) throw new Error(`发布标签无效：${tag}`);
+  const [, target = 'both', version] = match;
+  const { core, prerelease } = parseVersion(version);
+  if (target !== 'both' && core[2] === '0') throw new Error('新主次版本必须使用双端标签，单端补丁号须大于零');
+  return { version, target, prerelease: prerelease.length > 0 };
+}
+
+export function validateReleaseVersions(versions, tag, androidVersion = versions.npm) {
+  const windowsVersion = versions.npm;
+  const windows = parseVersion(windowsVersion);
+  const android = parseVersion(androidVersion);
   for (const [name, actual] of Object.entries(versions)) {
-    if (actual !== version) throw new Error(`版本不一致：${name} 为 ${actual}，应为 ${version}`);
+    if (actual !== windowsVersion) throw new Error(`版本不一致：${name} 为 ${actual}，应为 ${windowsVersion}`);
   }
-  if (tag !== undefined && tag !== `v${version}`) throw new Error(`发布标签 ${tag} 必须等于 v${version}`);
-  return { version, prerelease: parsed.prerelease.length > 0 };
+  if (android.core[0] !== windows.core[0] || android.core[1] !== windows.core[1]) {
+    throw new Error(`两端主次版本不一致：Windows ${windowsVersion}，Android ${androidVersion}`);
+  }
+  if (tag === undefined) return { version: windowsVersion, prerelease: windows.prerelease.length > 0 };
+  const { target, version, prerelease } = parseReleaseTag(tag);
+  if (target !== 'android' && version !== windowsVersion) throw new Error(`标签 ${tag} 与 Windows 版本 ${windowsVersion} 不一致`);
+  if (target !== 'windows' && version !== androidVersion) throw new Error(`标签 ${tag} 与 Android 版本 ${androidVersion} 不一致`);
+  return { version, prerelease };
 }
 
 export function compareVersions(left, right) {
@@ -55,10 +71,11 @@ export function releaseArtifacts(version, target = 'both') {
   return { installerName, signatureName, apkName, names };
 }
 
-export function createUpdateManifest({ repository, version, installerName, signature, notes, publishedAt }) {
-  const artifacts = releaseArtifacts(version);
+export function createUpdateManifest({ repository, version, target = 'both', installerName, signature, notes, publishedAt }) {
+  const artifacts = releaseArtifacts(version, target);
+  const tag = target === 'windows' ? `windows-v${version}` : `v${version}`;
   if (!/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error('GitHub 仓库名称无效');
-  if (installerName !== artifacts.installerName) throw new Error('安装包文件名与版本不一致');
+  if (!artifacts.installerName || installerName !== artifacts.installerName) throw new Error('安装包文件名与版本不一致');
   if (typeof signature !== 'string' || signature.trim().length === 0) throw new Error('缺少更新签名正文');
   if (typeof notes !== 'string' || !Number.isFinite(Date.parse(publishedAt))) throw new Error('发布说明或日期无效');
   return {
@@ -68,7 +85,7 @@ export function createUpdateManifest({ repository, version, installerName, signa
     platforms: {
       'windows-x86_64': {
         signature: signature.trim(),
-        url: `https://github.com/${repository}/releases/download/v${version}/${encodeURIComponent(installerName)}`,
+        url: `https://github.com/${repository}/releases/download/${tag}/${encodeURIComponent(installerName)}`,
       },
     },
   };
@@ -100,7 +117,7 @@ export function verifyReleaseMetadata(files, digests, repository, version, targe
   if (!installerName) return null;
   const manifest = JSON.parse(files.get('latest.json').toString('utf8'));
   if (manifest.version !== version) throw new Error('更新清单版本与标签不一致');
-  const expected = createUpdateManifest({ repository, version, installerName, signature: files.get(signatureName).toString('utf8'), notes: manifest.notes, publishedAt: manifest.pub_date });
+  const expected = createUpdateManifest({ repository, version, target, installerName, signature: files.get(signatureName).toString('utf8'), notes: manifest.notes, publishedAt: manifest.pub_date });
   if (Object.keys(manifest.platforms ?? {}).length !== 1 || manifest.platforms?.['windows-x86_64']?.url !== expected.platforms['windows-x86_64'].url) throw new Error('更新清单下载地址与发布资源不一致');
   if (manifest.platforms['windows-x86_64'].signature !== expected.platforms['windows-x86_64'].signature) throw new Error('更新清单签名与发布资源不一致');
   return manifest;
