@@ -1,6 +1,6 @@
 export const appMessages: Readonly<Record<string, string>> = {
   "新手引导": "Getting started",
-  "关闭引导": "Dismiss guide",
+  "跳过新手引导": "Skip guide",
   "重新显示新手引导": "Show getting started guide",
   "请先连接服务。": "Connect to a service first.",
   "待办讨论": "Task discussion",

@@ -41,36 +41,43 @@
 
 <svelte:window onresize={hide} onblur={hide} onkeydown={event => { if (event.key === 'Escape') hide(); }} />
 
-<section class="guide" class:expanded={!progress.collapsed} aria-label={$t('新手引导')}>
-  <button class="heading" aria-expanded={!progress.collapsed} onclick={() => onChange({ collapsed: !progress.collapsed })}>
-    <span class="progress-ring" aria-hidden="true" style:--segments={steps.length} style:--completed={count}></span>
-    <span>{$t('新手引导')}</span>
-    <span class="count">{count}/{steps.length}</span>
-    <ProjectIcon icon={progress.collapsed ? 'lucide:chevron-up' : 'lucide:chevron-down'} />
-  </button>
-  {#if !progress.collapsed}
-    <div class="steps" onscroll={hide}>
-      {#each steps as step, index (step.id)}
-        {@const startsGroup = step.group !== steps[index - 1]?.group}
-        {#if startsGroup}
-          <div class="group">{$t(step.group)}</div>
-        {/if}
-        {@const done = progress.completed.includes(step.id)}
-        <button class="step" class:done class:continued={!startsGroup} aria-describedby={'guide-' + step.id}
-          onpointerenter={event => { if (event.pointerType !== 'touch') explain(event.currentTarget, step); }}
-          onpointerleave={hide} onblur={hide}
-          onfocus={event => { if (event.currentTarget.matches(':focus-visible')) explain(event.currentTarget, step); }}
-          onclick={() => { hide(); onOpen(step.id); }}>
-          <span class="status" aria-hidden="true"></span>
-          <span class="label">{$t(step.title)}</span>
-        </button>
-        <span id={'guide-' + step.id} hidden>{done ? $t('已完成') : ''} {$t(step.hint)} {$t(step.path)}</span>
-      {/each}
+<section class="guide" aria-label={$t('新手引导')}>
+  <div class="card" class:expanded={!progress.collapsed}>
+    <div class="content" inert={progress.collapsed}>
+      <div class="steps" onscroll={hide}>
+        {#each steps as step, index (step.id)}
+          {@const startsGroup = step.group !== steps[index - 1]?.group}
+          {#if startsGroup}
+            <div class="group">
+              {$t(step.group)}
+              {#if index === 0}
+                <button class="dismiss" aria-label={$t('跳过新手引导')} title={$t('跳过新手引导')}
+                  onclick={() => onChange({ dismissed: true })}>
+                  <ProjectIcon icon="lucide:x" />
+                </button>
+              {/if}
+            </div>
+          {/if}
+          {@const done = progress.completed.includes(step.id)}
+          <button class="step" class:done class:continued={!startsGroup} aria-describedby={'guide-' + step.id}
+            onpointerenter={event => { if (event.pointerType !== 'touch') explain(event.currentTarget, step); }}
+            onpointerleave={hide} onblur={hide}
+            onfocus={event => { if (event.currentTarget.matches(':focus-visible')) explain(event.currentTarget, step); }}
+            onclick={() => { hide(); onOpen(step.id); }}>
+            <span class="status" aria-hidden="true"></span>
+            <span class="label">{$t(step.title)}</span>
+          </button>
+          <span id={'guide-' + step.id} hidden>{done ? $t('已完成') : ''} {$t(step.hint)} {$t(step.path)}</span>
+        {/each}
+      </div>
     </div>
-    <div class="footer">
-      <button class="dismiss" onclick={() => onChange({ dismissed: true })}>{$t('关闭引导')}</button>
-    </div>
-  {/if}
+    <button class="heading" aria-expanded={!progress.collapsed} onclick={() => onChange({ collapsed: !progress.collapsed })}>
+      <span class="progress-ring" aria-hidden="true" style:--segments={steps.length} style:--completed={count}></span>
+      <span>{$t('新手引导')}</span>
+      <span class="count">{count}/{steps.length}</span>
+      <ProjectIcon icon="lucide:chevron-up" />
+    </button>
+  </div>
 </section>
 <div bind:this={tip} class="dropdown guide-tip" role="tooltip" popover="manual">
   {#if hovered}
@@ -83,28 +90,57 @@
 <style>
   .guide {
     --secondary: color-mix(in srgb, var(--muted) 80%, var(--surface));
-    flex: 0 1 auto;
-    display: flex;
-    flex-direction: column;
-    min-height: 40px;
-    max-height: min(60%, 100% - 300px);
+    position: relative;
+    flex: none;
+    height: 40px;
     margin: auto -5px 0;
+  }
+  .card {
+    position: absolute;
+    inset: auto 0 0;
+    display: grid;
+    grid-template-rows: 0fr auto;
+    align-content: end;
+    max-height: min(60vh, 100vh - 100px);
     padding-inline: 6px;
     background: color-mix(in srgb, var(--surface) 85%, transparent);
-    border: 1px solid color-mix(in srgb, var(--ink) 7%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ink, currentColor) 7%, transparent);
     border-radius: var(--floating-radius-top-left, var(--floating-radius, 10px))
       var(--floating-radius-top-right, var(--floating-radius, 10px))
       var(--floating-radius-bottom-right, var(--floating-radius, 10px))
       var(--floating-radius-bottom-left, var(--floating-radius, 10px));
     box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow-color) 20%, transparent);
   }
-  .guide:not(.expanded):hover {
+  .card:not(.expanded):hover {
     border-color: color-mix(in srgb, var(--accent) 48%, transparent);
   }
-  .guide.expanded {
-    padding-bottom: 2px;
+  .card.expanded {
+    grid-template-rows: 1fr auto;
     background: var(--surface);
     box-shadow: 0 4px 12px color-mix(in srgb, var(--shadow-color) 50%, transparent);
+  }
+  .content {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-inline: -6px;
+    padding-inline: 6px;
+    opacity: 0;
+  }
+  .expanded .content { opacity: 1; }
+  .expanded .heading :global(.project-icon) { rotate: 180deg; }
+  @media (prefers-reduced-motion: no-preference) {
+    .card {
+      --duration: 220ms;
+      transition: grid-template-rows var(--duration) cubic-bezier(.22, .61, .36, 1),
+        background-color 180ms, box-shadow 180ms;
+    }
+    .steps { overflow-y: hidden; }
+    .expanded .steps {
+      transition: overflow-y 0s var(--duration) allow-discrete;
+    }
+    .content { transition: opacity 160ms ease; }
+    .heading :global(.project-icon) { transition: rotate var(--duration) ease; }
   }
   button {
     display: flex;
@@ -117,24 +153,23 @@
     border-radius: var(--nav-radius, 6px);
     color: var(--ink);
   }
-  button:hover, button:focus-visible { background: var(--control-hover-background, var(--hover)); }
+  .step:is(:hover, :focus-visible) { background: var(--control-hover-background, var(--hover)); }
   .heading {
     gap: 4px;
-    flex: none;
     width: auto;
     margin-inline: -6px;
     padding: 10px 12px;
     border-radius: inherit;
     font-weight: 500;
   }
-  .expanded .heading { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  .expanded .heading { border-top-left-radius: 0; border-top-right-radius: 0; }
   .heading :global(.project-icon) { flex-basis: 14px; width: 14px; height: 14px; color: var(--secondary); }
   .heading:is(:hover, :focus-visible) {
     background: color-mix(in srgb, var(--accent) 9%, transparent);
     color: var(--accent);
   }
   .heading:is(:hover, :focus-visible) :is(.count, :global(.project-icon)) { color: inherit; }
-  .heading:is(:hover, :focus-visible) + .steps { border-top-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  .content:has(+ .heading:is(:hover, :focus-visible)) .steps { border-bottom-color: color-mix(in srgb, var(--accent) 35%, transparent); }
   button:focus-visible { outline-offset: -2px; }
   strong { color: var(--ink); font-weight: 600; }
   .count { margin-left: auto; color: var(--secondary); font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 400; }
@@ -152,14 +187,23 @@
     mask-composite: intersect;
   }
   .steps {
-    overflow-y: auto;
     min-height: 0;
     overscroll-behavior: contain;
     margin-inline: -6px;
-    padding-inline: 6px;
-    border-top: 1px solid color-mix(in srgb, var(--ink) 6%, transparent);
+    padding: 0 6px 6px;
+    border-bottom: 1px solid color-mix(in srgb, var(--ink) 6%, transparent);
   }
-  .group { margin: 12px 6px 4px; font-size: 11px; line-height: 15px; font-weight: 500; color: var(--secondary); }
+  .expanded .steps { overflow-y: auto; }
+  .group {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 12px 6px 4px;
+    font-size: 11px;
+    line-height: 15px;
+    font-weight: 500;
+    color: var(--secondary);
+  }
   .step { gap: 8px; }
   .continued { margin-top: 4px; }
   .status {
@@ -198,13 +242,19 @@
   }
   .step:is(:hover, :focus-visible)::after { opacity: 0.7; }
   .step:is(:hover, :focus-visible) .status { border-color: var(--accent); }
-  .footer {
-    margin: 6px 6px 0;
-    padding-block: 3px;
-    border-top: 1px solid color-mix(in srgb, var(--ink) 6%, transparent);
+  .dismiss {
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    margin: -4px -4px -3px 0;
+    padding: 0;
+    color: var(--secondary);
   }
-  .dismiss { color: var(--secondary); font-size: 12px; width: auto; margin: 0 -6px 0 auto; }
+  .dismiss :global(.project-icon) { flex-basis: 14px; width: 14px; height: 14px; color: inherit; }
   .dismiss:is(:hover, :focus-visible) { color: var(--ink); }
+  @media (hover: hover) and (pointer: fine) {
+    .card:not(:hover) .dismiss:not(:focus-visible) { opacity: 0; pointer-events: none; }
+  }
   .guide-tip {
     position: fixed;
     inset: auto;
@@ -224,8 +274,13 @@
   }
   @media (max-height: 700px) and (pointer: fine) {
     .group { margin-block: 9px 2px; }
-    .step, .dismiss { padding-block: 3px; }
-    .footer { margin-top: 4px; }
+    .step { padding-block: 3px; }
+    .group:first-child { margin-bottom: 4px; }
   }
-  @media (pointer: coarse) { button { min-height: 40px; } }
+  @media (pointer: coarse) {
+    .guide { height: 42px; }
+    button { min-height: 40px; }
+    .group:first-child { margin-block: 0; }
+    .dismiss { width: 40px; margin: 0 -10px 0 0; }
+  }
 </style>
