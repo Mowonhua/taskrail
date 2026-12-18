@@ -16,6 +16,7 @@ use rustls::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use tauri::State;
 use url::{Host, Url};
@@ -59,9 +60,23 @@ fn invalid_certificate() -> TopicError {
 }
 
 #[derive(Debug)]
+enum CertificatePin {
+    Leaf(CertificateDer<'static>, Arc<WebPkiServerVerifier>),
+    Sha256([u8; 32]),
+}
+
+#[derive(Debug)]
 struct Pinned {
-    leaf: CertificateDer<'static>,
-    verifier: Arc<WebPkiServerVerifier>,
+    pin: CertificatePin,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+fn leaf_verifier(leaf: CertificateDer<'static>) -> Result<Arc<WebPkiServerVerifier>> {
+    let mut roots = RootCertStore::empty();
+    roots.add(leaf).map_err(|_| invalid_certificate())?;
+    WebPkiServerVerifier::builder(Arc::new(roots))
+        .build()
+        .map_err(|_| invalid_certificate())
 }
 
 impl ServerCertVerifier for Pinned {
@@ -73,11 +88,19 @@ impl ServerCertVerifier for Pinned {
         ocsp: &[u8],
         now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, Error> {
-        if leaf.as_ref() != self.leaf.as_ref() {
-            return Err(Error::InvalidCertificate(CertificateError::UnknownIssuer));
-        }
-        self.verifier
-            .verify_server_cert(leaf, chain, name, ocsp, now)
+        let mismatch = || Error::InvalidCertificate(CertificateError::UnknownIssuer);
+        let verifier = match &self.pin {
+            CertificatePin::Leaf(expected, verifier) if expected.as_ref() == leaf.as_ref() => {
+                verifier.clone()
+            }
+            CertificatePin::Sha256(expected)
+                if Sha256::digest(leaf.as_ref())[..] == expected[..] =>
+            {
+                leaf_verifier(leaf.clone().into_owned()).map_err(|_| mismatch())?
+            }
+            _ => return Err(mismatch()),
+        };
+        verifier.verify_server_cert(leaf, chain, name, ocsp, now)
     }
     fn verify_tls12_signature(
         &self,
@@ -85,7 +108,7 @@ impl ServerCertVerifier for Pinned {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, Error> {
-        self.verifier.verify_tls12_signature(message, cert, dss)
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
     }
     fn verify_tls13_signature(
         &self,
@@ -93,27 +116,31 @@ impl ServerCertVerifier for Pinned {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> std::result::Result<HandshakeSignatureValid, Error> {
-        self.verifier.verify_tls13_signature(message, cert, dss)
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.verifier.supported_verify_schemes()
+        self.algorithms.supported_schemes()
     }
 }
 
 fn pinned_tls(certificate: &str) -> Result<ClientConfig> {
-    let leaf = CertificateDer::from(
-        STANDARD
-            .decode(certificate)
-            .map_err(|_| invalid_certificate())?,
-    );
-    let mut roots = RootCertStore::empty();
-    roots.add(leaf.clone()).map_err(|_| invalid_certificate())?;
-    let verifier = WebPkiServerVerifier::builder(Arc::new(roots))
-        .build()
-        .map_err(|_| invalid_certificate())?;
-    Ok(ClientConfig::builder()
+    let pin = if let Some(hash) = certificate.strip_prefix("sha256:") {
+        let bytes = STANDARD.decode(hash).map_err(|_| invalid_certificate())?;
+        CertificatePin::Sha256(bytes.try_into().map_err(|_| invalid_certificate())?)
+    } else {
+        let leaf = CertificateDer::from(
+            STANDARD
+                .decode(certificate)
+                .map_err(|_| invalid_certificate())?,
+        );
+        let verifier = leaf_verifier(leaf.clone())?;
+        CertificatePin::Leaf(leaf, verifier)
+    };
+    let builder = ClientConfig::builder();
+    let algorithms = builder.crypto_provider().signature_verification_algorithms;
+    Ok(builder
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(Pinned { leaf, verifier }))
+        .with_custom_certificate_verifier(Arc::new(Pinned { pin, algorithms }))
         .with_no_client_auth())
 }
 
@@ -144,7 +171,13 @@ impl Remote {
         Ok(url)
     }
 
-    fn request(self, rpc: &Rpc) -> Result<RequestBuilder> {
+    fn uses_fingerprint(&self) -> bool {
+        self.certificate
+            .as_deref()
+            .is_some_and(|pin| pin.starts_with("sha256:"))
+    }
+
+    fn request(&self, rpc: &Rpc) -> Result<RequestBuilder> {
         let mut url = self.service_url()?;
         url.set_path("/api/v1/rpc");
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -163,8 +196,14 @@ impl Remote {
                     .into(),
             );
         }
-        if let Some(pin) = self.certificate {
-            client = client.tls_backend_preconfigured(pinned_tls(&pin)?);
+        if let Some(pin) = &self.certificate {
+            if self.uses_fingerprint() {
+                if !matches!(rpc, Rpc::Pair { .. }) || self.token.is_some() {
+                    return Err(invalid_certificate());
+                }
+                client = client.tls_info(true);
+            }
+            client = client.tls_backend_preconfigured(pinned_tls(pin)?);
         } else {
             #[cfg(target_os = "android")]
             {
@@ -179,19 +218,31 @@ impl Remote {
             }
         }
         let mut request = client.build().map_err(transport)?.post(url).json(rpc);
-        if let Some(token) = self.token {
+        if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
         Ok(request)
     }
 }
 
-async fn send(request: RequestBuilder) -> std::result::Result<Value, RpcError> {
+async fn send(
+    request: RequestBuilder,
+    endpoint: &mut Remote,
+) -> std::result::Result<Value, RpcError> {
     let mut response = request.send().await.map_err(transport)?;
     let status = response.status();
     let invalid = || TopicError::new("TOPIC_PROTOCOL", "主题服务响应无效。");
     if status.is_redirection() {
         return Err(invalid().into());
+    }
+    if endpoint.uses_fingerprint() {
+        // 仅从本次已验证的 TLS 连接恢复完整证书，不能信任 RPC 正文中的证书。
+        let leaf = response
+            .extensions()
+            .get::<reqwest::tls::TlsInfo>()
+            .and_then(reqwest::tls::TlsInfo::peer_certificate)
+            .ok_or_else(invalid_certificate)?;
+        endpoint.certificate = Some(STANDARD.encode(leaf));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(transport)? {
@@ -206,19 +257,26 @@ async fn send(request: RequestBuilder) -> std::result::Result<Value, RpcError> {
     Ok(serde_json::from_slice(&bytes).map_err(|_| invalid())?)
 }
 
+async fn exchange(remote: Value, request: Value) -> std::result::Result<(Remote, Value), RpcError> {
+    let (mut endpoint, request) = tauri::async_runtime::spawn_blocking(move || {
+        if !remote.is_object() {
+            return Err(TopicError::invalid("请提供服务连接参数。"));
+        }
+        let endpoint = decode::<Remote>(remote)?;
+        let request = endpoint.request(&Rpc::parse(request)?)?;
+        Ok((endpoint, request))
+    })
+    .await
+    .map_err(TopicError::storage)??;
+    let result = send(request, &mut endpoint).await?;
+    Ok((endpoint, result))
+}
+
 pub(super) async fn remote_rpc(
     remote: Value,
     request: Value,
 ) -> std::result::Result<Value, RpcError> {
-    let request = tauri::async_runtime::spawn_blocking(move || {
-        if !remote.is_object() {
-            return Err(TopicError::invalid("请提供服务连接参数。"));
-        }
-        decode::<Remote>(remote)?.request(&Rpc::parse(request)?)
-    })
-    .await
-    .map_err(TopicError::storage)??;
-    send(request).await
+    Ok(exchange(remote, request).await?.1)
 }
 
 #[tauri::command]
@@ -274,7 +332,7 @@ async fn delete_and_cleanup(
     Ok(result)
 }
 
-async fn dispatch(
+pub(super) async fn dispatch(
     state: &Result<Arc<LocalStore>>,
     pending: &vault::PendingSessions,
     request: Value,
@@ -285,11 +343,15 @@ async fn dispatch(
             request["action"].as_str(),
             Some("register" | "login" | "pair")
         ) {
-            let endpoint = decode::<Remote>(remote.clone())?;
-            let mut signed = remote_rpc(remote, request).await?;
+            let pair = request["action"] == "pair";
+            let (endpoint, mut signed) = exchange(remote, request).await?;
+            let certificate = endpoint.certificate.clone();
             pending.remember(endpoint, &signed)?;
             if let Some(fields) = signed.as_object_mut() {
                 fields.remove("serviceKey");
+                if pair {
+                    fields.insert("verifiedCertificate".into(), certificate.into());
+                }
             }
             return Ok(signed);
         }

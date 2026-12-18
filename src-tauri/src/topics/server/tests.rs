@@ -211,6 +211,32 @@ async fn pinned_tls_checks_the_selected_certificate_before_sending_a_pair_code()
         .await
         .unwrap();
     assert_eq!(signed["profile"]["id"], "local");
+
+    use crate::topics::client::{dispatch, vault::PendingSessions};
+    use sha2::{Digest, Sha256};
+    let code = store.repo.local().pairing_code().unwrap();
+    let request = json!({"action":"pair","params":{"code":code.token}});
+    let pin = |der: &str| {
+        let digest = Sha256::digest(STANDARD.decode(der).unwrap());
+        json!({"url":url,"certificate":format!("sha256:{}", STANDARD.encode(digest))})
+    };
+    let pending = PendingSessions::default();
+    let state = Ok(store);
+    let error = dispatch(&state, &pending, request.clone(), Some(pin(&wrong)))
+        .await
+        .unwrap_err();
+    assert_eq!(json!(error)["code"], "TOPIC_NETWORK");
+    let signed = dispatch(&state, &pending, request, Some(pin(&certificate)))
+        .await
+        .unwrap();
+    assert!(signed.get("serviceKey").is_none());
+    assert_eq!(signed["verifiedCertificate"], certificate);
+    let profile = json!({"action":"profile","params":{}});
+    assert!(remote_rpc(pin(&certificate), profile.clone())
+        .await
+        .is_err());
+    let remote = json!({"url":url,"certificate":certificate,"token":signed["session"]["token"]});
+    assert_eq!(remote_rpc(remote, profile).await.unwrap()["id"], "local");
     server.abort();
     let _ = server.await;
 }

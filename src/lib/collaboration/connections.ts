@@ -134,18 +134,31 @@ export function applyConnectionChange(
   return list.filter(item => item !== current);
 }
 
-function normalizePairing(payload: PairingPayload): PairingPayload {
+export function normalizePairing(payload: PairingPayload): PairingPayload {
   const url = normalizeServiceUrl(payload.url);
   const code = payload.code.trim();
   if (!code || code.length > 512 || /[\u0000-\u001f\u007f]/.test(code)) {
     throw new TopicError('TOPIC_INVALID', translate('配对码无效。'));
   }
-  const certificate = validateCertificate(payload.certificate);
+  const pin = payload.certificate?.trim();
+  if (pin?.startsWith('sha256:')) {
+    if (!url.startsWith('https:') || !/^sha256:[A-Za-z0-9+/]{43}=$/.test(pin)) {
+      throw new TopicError('TOPIC_INVALID', translate('配对信息中的证书格式无效。'));
+    }
+    return { url, certificate: pin, code };
+  }
+  const certificate = validateCertificate(pin);
   return certificate ? { url, certificate, code } : { url, code };
 }
 
-export function encodePairingPayload(payload: PairingPayload): string {
-  return JSON.stringify(normalizePairing(payload));
+export async function encodePairingPayload(payload: PairingPayload): Promise<string> {
+  const pairing = normalizePairing(payload);
+  if (pairing.certificate && !pairing.certificate.startsWith('sha256:')) {
+    const der = Uint8Array.from(atob(pairing.certificate), char => char.charCodeAt(0));
+    const digest = await crypto.subtle.digest('SHA-256', der);
+    pairing.certificate = 'sha256:' + btoa(String.fromCharCode(...new Uint8Array(digest)));
+  }
+  return JSON.stringify(pairing);
 }
 
 export function decodePairingPayload(text: string): PairingPayload {

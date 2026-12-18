@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { normalizeServiceUrl, validateCertificate } from './connections';
+import { normalizePairing, normalizeServiceUrl, validateCertificate } from './connections';
 import { translate } from '../i18n';
 import { normalizeTopicError, TopicError } from '../topics/errors';
 import type { GrantedSave, LiveDocument } from '../live/protocol';
@@ -275,8 +275,9 @@ export function loginAccount(
   return rpc<SignedIn>('login', { name: params.name.trim(), password: params.password }, publicEndpoint(remote));
 }
 
-export function pairDevice(code: string, remote: RemoteService): Promise<SignedIn> {
-  return rpc<SignedIn>('pair', { code: code.trim() }, publicEndpoint(remote));
+export async function pairDevice(code: string, remote: RemoteService): Promise<SignedIn & { verifiedCertificate?: string | null }> {
+  const { code: token, ...target } = normalizePairing({ ...remote, code });
+  return serviceCommand('topic_rpc', { request: { action: 'pair', params: { code: token } }, remote: target });
 }
 
 export function fetchProfile(remote?: RemoteService | null): Promise<Profile> {

@@ -1,6 +1,7 @@
 package app.taskrail.mobilebridge
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.os.Bundle
 import android.util.AttributeSet
+import android.util.Size
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.ImageButton
@@ -17,9 +20,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -29,9 +36,11 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.ZoomSuggestionOptions
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -47,9 +56,7 @@ class MlKitScannerActivity : AppCompatActivity() {
     private lateinit var preview: PreviewView
     private lateinit var torch: Button
     private val analysis = Executors.newSingleThreadExecutor()
-    private val scanner: BarcodeScanner by lazy {
-        BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
-    }
+    private lateinit var scanner: BarcodeScanner
     private val delivered = AtomicBoolean(false)
     private var camera: Camera? = null
     private var torchOn = false
@@ -63,6 +70,13 @@ class MlKitScannerActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = false
         }
         preview = findViewById(R.id.scanner_preview)
+        preview.setOnTouchListener { view, event ->
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                view.performClick()
+                focusAt(event.x, event.y)
+            }
+            true
+        }
         val controls = findViewById<View>(R.id.scanner_controls)
         ViewCompat.setOnApplyWindowInsetsListener(controls) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -89,17 +103,59 @@ class MlKitScannerActivity : AppCompatActivity() {
         if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) start() else finish()
     }
 
+    private fun focusAt(x: Float, y: Float) {
+        val active = camera ?: return
+        if (preview.width == 0 || preview.height == 0) return
+        val point = preview.meteringPointFactory.createPoint(x, y)
+        val focus = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+            .setAutoCancelDuration(2, TimeUnit.SECONDS)
+            .build()
+        if (active.cameraInfo.isFocusMeteringSupported(focus)) active.cameraControl.startFocusAndMetering(focus)
+    }
+
+    private fun createScanner(active: Camera): BarcodeScanner {
+        val options = BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+        val maxZoom = minOf(active.cameraInfo.zoomState.value?.maxZoomRatio ?: 1f, 3f)
+        if (maxZoom > 1f) {
+            val zoom = ZoomSuggestionOptions.Builder { ratio ->
+                if (isFinishing || isDestroyed || delivered.get() || ratio !in 1f..maxZoom) {
+                    false
+                } else {
+                    val result = active.cameraControl.setZoomRatio(ratio)
+                    result.addListener({
+                        if (!isFinishing && !isDestroyed) focusAt(preview.width / 2f, preview.height / 2f)
+                    }, ContextCompat.getMainExecutor(this))
+                    true
+                }
+            }.setMaxSupportedZoomRatio(maxZoom).build()
+            options.setZoomSuggestionOptions(zoom)
+        }
+        return BarcodeScanning.getClient(options.build())
+    }
+
     private fun start() {
         val provider = ProcessCameraProvider.getInstance(this)
         provider.addListener({
+            if (isFinishing || isDestroyed) return@addListener
             runCatching {
                 val instance = provider.get()
                 val previewUseCase = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
-                val analysisUseCase = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-                analysisUseCase.setAnalyzer(analysis, ::analyze)
+                val lowRam = getSystemService(ActivityManager::class.java).isLowRamDevice
+                val size = if (lowRam) Size(1280, 720) else Size(1920, 1080)
+                val resolution = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+                    .build()
+                val analysisUseCase = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolution)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
                 instance.unbindAll()
-                camera = instance.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, analysisUseCase)
-            }
+                val active = instance.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, analysisUseCase)
+                camera = active
+                scanner = createScanner(active)
+                analysisUseCase.setAnalyzer(analysis, ::analyze)
+            }.onFailure { finish() }
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -121,7 +177,7 @@ class MlKitScannerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         analysis.shutdown()
-        scanner.close()
+        if (::scanner.isInitialized) scanner.close()
         super.onDestroy()
     }
 }

@@ -303,7 +303,7 @@
       const url = nextUrl ?? pairing?.url ?? target.url;
       const credential = nextUrl && pairing ? pairing.credential : await createPairingCode(current.remote);
       if (signal.aborted) return;
-      const text = encodePairingPayload({ url, certificate: target.certificate, code: credential.token });
+      const text = await encodePairingPayload({ url, certificate: target.certificate, code: credential.token });
       const qr = await QRCode.toDataURL(text, QR_OPTIONS);
       if (signal.aborted) return;
       pairing = { credential, url, text, qr };
@@ -317,8 +317,10 @@
       const raw = scan ? (await invoke<{ content: string | null }>('plugin:taskrail-mobile|scan')).content : pairInput;
       if (!raw || signal.aborted) return;
       const { code, ...target } = decodePairingPayload(raw);
-      const signedIn = await pairDevice(code, target);
-      if (!signal.aborted) await applySignedIn(target, signedIn, signal);
+      const { verifiedCertificate, ...signedIn } = await pairDevice(code, target);
+      if (signal.aborted) return;
+      const certificate = verifiedCertificate ?? target.certificate;
+      await applySignedIn({ url: target.url, certificate }, signedIn, signal);
     });
   }
 

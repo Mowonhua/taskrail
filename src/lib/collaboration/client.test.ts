@@ -6,7 +6,7 @@ import {
 } from './client';
 import { ConnectionVault } from './vault';
 import { ServiceTopics } from '../session/service-topics';
-import { createRemoteConnection, decodePairingPayload, encodePairingPayload, serviceScopeKey } from './connections';
+import { createRemoteConnection, serviceScopeKey } from './connections';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }));
 
@@ -112,9 +112,6 @@ describe('协作服务 IPC', () => {
   it('配对和登录只向所选地址发送对应凭据', async () => {
     const endpoint = { url: 'https://one.test', certificate: 'YQ==' };
     const remote = { ...endpoint, token: 'old' };
-    const payload = encodePairingPayload({ ...remote, code: 'pair' });
-    expect(decodePairingPayload(payload)).toEqual({ ...endpoint, code: 'pair' });
-    expect(payload).not.toContain('old');
     const login = { name: '小满', password: 'long password' };
     await pairDevice('pair', remote);
     await loginAccount(login, remote);

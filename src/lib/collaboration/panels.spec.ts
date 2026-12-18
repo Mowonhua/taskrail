@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import QRCode from 'qrcode';
+import { webcrypto } from 'node:crypto';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { clipboard } from '../clipboard';
 import { AgentPanel, ServicePanel, SharePanel, serviceScopeKey, type Profile, type RemoteService } from './index';
@@ -20,7 +21,7 @@ const other = { url: 'https://two.test', token: 'other' };
 const session = { id: 's', token: 'session', purpose: 'session', expires: 1900000000 };
 const topic = { topicId: 't', topicName: '速记', topicServiceKey: serviceScopeKey(remote, owner.id) };
 const grant = { profile: agent, hasValidCredential: true, rights: { canManage: true, canUse: true } };
-const pair = { url: remote.url, certificate: remote.certificate, code: 'once' };
+const pair = { url: remote.url, certificate: 'sha256:ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=', code: 'once' };
 const unbound = { state: 'none', bindingId: null, expires: null };
 const httpBinding = { ...unbound, state: 'http' };
 const bindingId = '313a1a23-4567-4890-8123-456789123456';
@@ -47,6 +48,7 @@ beforeEach(() => {
 afterEach(async () => {
   await unmount(component);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
   target.replaceChildren();
@@ -122,10 +124,11 @@ describe('服务与连接', () => {
     expect(target.querySelector('.tr-service-setting .icon-button')).toBeNull();
   });
 
-  it('手动开启局域网后二维码只包含 HTTPS 地址、证书和一次性配对码', async () => {
+  it('局域网二维码与复制内容只含 HTTPS 地址、证书指纹和一次性配对码', async () => {
+    vi.stubGlobal('crypto', webcrypto);
     replies.topic_service_info = { running: true, lan: false, urls: ['http://127.0.0.1'] };
     const alternate = 'https://192.168.52.1:8421';
-    replies.start_topic_service = { running: true, lan: true, urls: [pair.url, alternate, 'http://127.0.0.1'], certificate: pair.certificate };
+    replies.start_topic_service = { running: true, lan: true, urls: [pair.url, alternate, 'http://127.0.0.1'], certificate: remote.certificate };
     replies.pairing_code = { ...session, purpose: 'pair', token: pair.code };
     replies.stop_topic_service = { running: false, lan: false, urls: [] };
     component = mount(ServicePanel, { target, props: { localProfile: local, desktop: true } });
@@ -149,7 +152,7 @@ describe('服务与连接', () => {
     expect(clipboard.writeText).toHaveBeenCalledWith(pair.url);
     click('复制证书');
     await vi.waitFor(() => expect(button('生成配对二维码').disabled).toBe(false));
-    expect(clipboard.writeText).toHaveBeenCalledWith(pair.certificate);
+    expect(clipboard.writeText).toHaveBeenCalledWith(remote.certificate);
     click('生成配对二维码');
     await displayed('复制配对信息');
     click('复制配对信息');
@@ -191,7 +194,7 @@ describe('服务与连接', () => {
   it('扫码和粘贴并列连接，切换与断开不上传主题，注销只撤销所选会话', async () => {
     const onSignedIn = vi.fn(), onLogout = vi.fn(), onDisconnect = vi.fn(), onSelectConnection = vi.fn();
     replies['plugin:taskrail-mobile|scan'] = { content: JSON.stringify(pair) };
-    replies.pair = { profile: owner, session };
+    replies.pair = { profile: owner, session, verifiedCertificate: remote.certificate };
     component = mount(ServicePanel, { target, props: {
       desktop: false, localProfile: local, onSignedIn, onLogout, onDisconnect, onSelectConnection,
     } });
