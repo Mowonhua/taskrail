@@ -3,12 +3,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { classify, plan } from './ci-scope.mjs';
 
-const light = { frontend: false, rust: false, mobile: false };
-const full = { frontend: true, rust: true, mobile: true };
+const light = { release: false, frontend: false, rust: false, mobile: false };
+const full = { release: true, frontend: true, rust: true, mobile: true };
 const push = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: 'head' };
 
-test('仅普通文档和展示图片走轻量检查，打包资源与未知路径不能豁免', () => {
-  assert.deepEqual(classify(['AGENTS.md', 'README.md', 'docs/发布.md', 'features/mobile.md', 'assets/readme/mobile.png']), light);
+test('普通文档、展示图片和轻量检查自身无需构建，打包资源与未知路径不能豁免', () => {
+  assert.deepEqual(classify(['AGENTS.md', 'README.md', 'docs/发布.md', 'features/mobile.md', 'assets/readme/mobile.png',
+    'scripts/check-docs.mjs', 'scripts/ci-scope.mjs', 'scripts/ci-scope.test.mjs']), light);
   for (const file of ['docs/releases/v1.0.0.md', 'docs/licenses/icons/SOURCES.md', 'themes/paper.json',
     'package-lock.json', 'src-tauri/Cargo.toml', 'src/lib/collaboration/agent-guide.json', 'src/lib/contracts.ts',
     'src-tauri/src/topics/rpc.rs', 'vite.config.ts', '.github/workflows/ci.yml', 'new-component/file']) {
@@ -17,14 +18,26 @@ test('仅普通文档和展示图片走轻量检查，打包资源与未知路�
   assert.deepEqual(classify(['assets/skills/taskrail/SKILL.md']), { ...light, rust: true });
 });
 
+test('独立发布脚本只加跑发布检查，混合提交保留其他检查', () => {
+  const release = { ...light, release: true };
+  for (const script of ['release.mjs', 'release.test.mjs', 'release-policy.mjs', 'release-policy.test.mjs',
+    'release-github.mjs', 'release-github.test.mjs', 'release-fixture.mjs']) {
+    assert.deepEqual(classify(['docs/发布.md', `scripts/${script}`]), release, script);
+  }
+  const policy = 'scripts/release-policy.mjs';
+  assert.deepEqual(classify([policy, 'src-tauri/src/storage.rs']), { ...release, rust: true });
+  assert.deepEqual(classify(['src/App.svelte', policy]), { ...release, frontend: true, mobile: true });
+  assert.deepEqual(classify([policy, 'scripts/release-unknown.mjs']), full);
+});
+
 test('混合提交合并各自检查，移动界面不能漏跑前端', () => {
   const desktop = 'src/lib/WindowControls.svelte';
   const rust = 'src-tauri/src/storage.rs';
   assert.deepEqual(classify([desktop]), { ...light, frontend: true });
   assert.deepEqual(classify([rust]), { ...light, rust: true });
-  assert.deepEqual(classify([desktop, rust]), { ...full, mobile: false });
-  assert.deepEqual(classify(['src/app.css']), { ...full, rust: false });
-  assert.deepEqual(classify(['src/App.svelte', rust]), full);
+  assert.deepEqual(classify([desktop, rust]), { ...light, frontend: true, rust: true });
+  assert.deepEqual(classify(['src/app.css']), { ...light, frontend: true, mobile: true });
+  assert.deepEqual(classify(['src/App.svelte', rust]), { ...full, release: false });
   assert.deepEqual(classify(['src-tauri/plugins/mobile/src/lib.rs']), full);
 });
 

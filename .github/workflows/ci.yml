@@ -47,6 +47,12 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           FULL_CHECK: ${{ inputs.full }}
         run: node scripts/ci-scope.mjs
+      - name: Validate release versions
+        if: steps.scope.outputs.release == 'true'
+        run: node scripts/release.mjs validate
+      - name: Test release boundaries
+        if: steps.scope.outputs.release == 'true'
+        run: node --test scripts/release-policy.test.mjs scripts/release.test.mjs scripts/release-github.test.mjs
 
   check:
     name: Windows checks
@@ -75,10 +81,6 @@ jobs:
           shared-key: windows
       - run: npm ci
         if: needs.plan.outputs.frontend == 'true'
-      - name: Validate release versions
-        run: node scripts/release.mjs validate
-      - name: Test release boundaries
-        run: node --test scripts/release-policy.test.mjs scripts/release.test.mjs scripts/release-github.test.mjs
       - name: Check frontend
         if: needs.plan.outputs.frontend == 'true'
         run: npm run check

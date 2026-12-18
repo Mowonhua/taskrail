@@ -2,8 +2,24 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-const full = { frontend: true, rust: true, mobile: true };
-const light = { frontend: false, rust: false, mobile: false };
+const full = { release: true, frontend: true, rust: true, mobile: true };
+const light = { release: false, frontend: false, rust: false, mobile: false };
+
+const lightweightScripts = new Set([
+  'scripts/check-docs.mjs',
+  'scripts/ci-scope.mjs',
+  'scripts/ci-scope.test.mjs',
+]);
+
+const releaseScripts = new Set([
+  'scripts/release.mjs',
+  'scripts/release.test.mjs',
+  'scripts/release-policy.mjs',
+  'scripts/release-policy.test.mjs',
+  'scripts/release-github.mjs',
+  'scripts/release-github.test.mjs',
+  'scripts/release-fixture.mjs',
+]);
 
 const sharedFiles = new Set([
   'src/lib/contracts.ts',
@@ -32,12 +48,17 @@ function isDocumentation(file) {
     /^assets\/readme\/.+\.(?:png|webp|gif|svg|jpe?g)$/i.test(file);
 }
 
-export function classify(files) {
+export function classify(files, log) {
   const checks = { ...light };
   for (const file of files) {
-    if (isDocumentation(file)) continue;
+    if (isDocumentation(file) || lightweightScripts.has(file)) continue;
+    if (releaseScripts.has(file)) {
+      checks.release = true;
+      continue;
+    }
     if (sharedFiles.has(file) || file.startsWith('src/lib/files/') || file.startsWith('src/lib/updater/') ||
         /\.config\.[cm]?[jt]s$/.test(file)) {
+      log?.(`共享代码或配置触发全量检查 ${JSON.stringify(file)}`);
       return full;
     }
     if (file.startsWith('src-tauri/src/') || file.startsWith('src-tauri/tests/') || file.startsWith('assets/skills/')) {
@@ -50,6 +71,7 @@ export function classify(files) {
       checks.frontend = true;
       checks.mobile = true;
     } else {
+      log?.(`未单独分流的路径触发全量检查 ${JSON.stringify(file)}`);
       return full;
     }
   }
@@ -86,7 +108,7 @@ export function plan(env, listRuns = runs, gitCommand = git) {
   gitCommand('merge-base', '--is-ancestor', base, head);
   const files = gitCommand('diff', '--name-only', '--no-renames', '-z', base, head, '--').split('\0').filter(Boolean);
   console.log(`检查范围 ${base}..${head}，共 ${files.length} 个文件`);
-  return classify(files);
+  return classify(files, console.log);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
