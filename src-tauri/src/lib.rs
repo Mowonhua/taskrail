@@ -399,10 +399,8 @@ pub fn run() {
             topics::client::topic_rpc,
             topics::client::vault::read_topic_connections,
             topics::client::vault::write_topic_connections,
-            #[cfg(not(target_os = "android"))]
-            topics::client::vault::registration::read_agent_registration,
-            #[cfg(not(target_os = "android"))]
-            topics::client::vault::registration::set_agent_registration,
+            topics::client::vault::read_agent_registration,
+            topics::client::vault::set_agent_registration,
             topics::server::topic_service_info,
             topics::server::start_topic_service,
             topics::server::stop_topic_service,

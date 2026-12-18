@@ -284,6 +284,70 @@ pub(crate) fn agent_services() -> Result<HashMap<String, String>> {
     Ok(index.agent_services)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RegistrationSetting {
+    service_id: String,
+    enabled: bool,
+}
+
+impl Snapshot {
+    fn setting(&self) -> RegistrationSetting {
+        RegistrationSetting {
+            service_id: self.selected.clone(),
+            enabled: self.enabled.contains(&self.selected),
+        }
+    }
+}
+
+impl Vault {
+    fn set_registration(&self, id: String, enabled: Option<bool>) -> Result<RegistrationSetting> {
+        let mut snapshot = self.snapshot()?;
+        if id != crate::topics::LOCAL_ACTOR
+            && !snapshot.connections.iter().any(|item| item.id == id)
+        {
+            return Err(invalid());
+        }
+        if let Some(allow) = enabled {
+            if cfg!(target_os = "android") {
+                return Err(invalid());
+            }
+            if id != snapshot.selected {
+                return Err(TopicError::new(
+                    "TOPIC_CONFLICT",
+                    "当前服务已切换，请重新打开服务设置。",
+                ));
+            }
+            if allow {
+                snapshot.enabled.insert(id);
+            } else {
+                snapshot.enabled.remove(&id);
+            }
+        } else {
+            snapshot.selected = id;
+        }
+        self.persist(&snapshot)?;
+        Ok(snapshot.setting())
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn read_agent_registration(webview: Webview) -> Result<RegistrationSetting> {
+    access(webview, |vault, _| Ok(vault.snapshot()?.setting())).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_agent_registration(
+    webview: Webview,
+    service_id: String,
+    enabled: Option<bool>,
+) -> Result<RegistrationSetting> {
+    access(webview, move |vault, _| {
+        vault.set_registration(service_id, enabled)
+    })
+    .await
+}
+
 fn check_window(label: &str) -> Result<()> {
     if label != "main" {
         return Err(TopicError::new(

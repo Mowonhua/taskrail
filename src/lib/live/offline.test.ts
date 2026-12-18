@@ -40,6 +40,28 @@ async function fixture(text = '甲\n\n乙') {
 }
 
 describe('远端主题缓存', () => {
+  it('切换服务时中止正在重放的草稿，迟到的读取不触发上传，切回后可继续重放', async () => {
+    const { topics, base, port, id, rpc } = await fixture();
+    rpc.mockRejectedValueOnce(network);
+    await topics.save(edit(base, '等待切回'));
+    let release!: () => void;
+    const reading = new Promise<void>(resolve => { release = resolve; });
+    rpc.mockImplementationOnce(async () => {
+      await reading;
+      return 'editor';
+    });
+    const pending = topics.syncPending();
+    try {
+      await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(3));
+      topics.pause();
+    } finally { release(); }
+    await pending;
+    expect(await port.read(id)).toEqual(base);
+    expect(await topics.draft(id)).toMatchObject({ text: '等待切回' });
+    await topics.syncPending();
+    expect((await port.read(id)).text).toBe('等待切回');
+  });
+
   it('离线期间恢复编辑权，同版本也要确认本机草稿，断网重开可见两份', async () => {
     const { topics, base, port, id, rpc, options, access } = await fixture();
     rpc.mockRejectedValueOnce(network);

@@ -101,6 +101,11 @@ export class OfflineTopicPort implements TopicPort {
     });
   }
 
+  pause() {
+    this.generation++;
+    this.baselines.clear();
+  }
+
   async dispose() {
     if (this.closed) return;
     this.closed = true;
@@ -115,6 +120,7 @@ export class OfflineTopicPort implements TopicPort {
   list(): Promise<TopicSummary[]> {
     return this.run(null, async check => {
       const rows = await this.cache.summaries();
+      check();
       let topics: TopicSummary[];
       try {
         topics = await this.options.port.list();
@@ -153,7 +159,9 @@ export class OfflineTopicPort implements TopicPort {
   }
 
   async syncPending() {
+    const generation = this.generation;
     const rows = await this.run(null, () => this.cache.summaries());
+    if (generation !== this.generation) return [];
     return Promise.allSettled(rows.filter(item => item.pending).map(item => this.read(item.id)));
   }
 

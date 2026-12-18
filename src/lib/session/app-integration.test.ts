@@ -20,6 +20,7 @@ import { exportTopicZip } from './topic-transfer';
 import { SaveCoordinator } from './save-coordinator';
 import { serviceScopeKey, type ServiceConnection } from '../collaboration/connections';
 import type { AgentGrant } from '../collaboration/client';
+import type { InboxEntry } from '../assignments';
 
 const canvasBoundary = vi.hoisted(() => ({
   addImage: null as null | (() => void),
@@ -3092,6 +3093,7 @@ describe('主界面多服务接线', () => {
   let agents: AgentGrant[];
   let localAgentReads: number;
   let loadingList: Promise<void> | undefined;
+  let remoteNotices: InboxEntry[];
   let pull: ((value: unknown) => void) | undefined;
   const requests: string[] = [];
 
@@ -3112,6 +3114,7 @@ describe('主界面多服务接线', () => {
     agents = [];
     localAgentReads = 0;
     loadingList = undefined;
+    remoteNotices = [];
     pull = undefined;
     remote = new BrowserTopicPort({ dbName: crypto.randomUUID() });
     const text = '- [ ] 远端待办\n';
@@ -3161,7 +3164,8 @@ describe('主界面多服务接线', () => {
       if (action === 'logout') return null;
       if (action === 'collab_pull') return new Promise(resolve => { pull = resolve; });
       if (action === 'collab_leave') return null;
-      if (action === 'task_activity' || action === 'agents' || action === 'inbox') return [];
+      if (action === 'inbox') return remoteNotices;
+      if (action === 'task_activity' || action === 'agents') return [];
       if (action === 'list_topics') { await loadingList; return remote.list(); }
       if (action === 'role') return role;
       if (action === 'profile') return profile;
@@ -3200,9 +3204,10 @@ describe('主界面多服务接线', () => {
   async function connect() {
     await openServices();
     await submitPairing();
-    await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(2));
+    await vi.waitFor(() => expect(document.querySelector('.project-list button[data-topic-id^="r_"]')).not.toBeNull());
+    expect(document.querySelectorAll('.project-list button')).toHaveLength(1);
     button('关闭对话框').click(); await tick();
-    const row = document.querySelectorAll<HTMLButtonElement>('.project-list button')[1];
+    const row = document.querySelector<HTMLButtonElement>('.project-list button')!;
     return { id: row.dataset.topicId!, name: '远端主题' };
   }
 
@@ -3210,7 +3215,19 @@ describe('主界面多服务接线', () => {
     await openServices();
     document.querySelector<HTMLButtonElement>('.tr-connections .icon-button')!.click(); await tick();
     button('断开').click();
-    await vi.waitFor(() => expect(document.querySelectorAll('.project-list button')).toHaveLength(1));
+    await waitForLocalTopics();
+    button('关闭对话框').click(); await tick();
+  }
+
+  async function waitForLocalTopics() {
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLButtonElement>('.project-list button')]
+      .map(row => row.dataset.topicId)).toEqual([firstTopic.id]));
+  }
+
+  async function switchToLocal() {
+    await openServices();
+    button('切换').click();
+    await waitForLocalTopics();
     button('关闭对话框').click(); await tick();
   }
 
@@ -3221,6 +3238,54 @@ describe('主界面多服务接线', () => {
   function currentServiceRow(): string | undefined {
     return document.querySelector('.tr-connections .tr-collab-row-active')?.textContent;
   }
+
+  it('Android 切到本机后从头像重进服务页仍选中本机', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android 15');
+    await remount();
+    button('展开主题导航').click(); await tick();
+    const topic = await connect();
+    await switchTopic(topic);
+    button('展开主题导航').click(); await tick();
+    await openServices();
+    expect(currentServiceRow()).toContain('service.example');
+    button('切换').click();
+    await vi.waitFor(() => expect(currentServiceRow()).toContain('本机内嵌'));
+    button('关闭对话框').click(); await tick();
+    button('个人资料').click(); await tick();
+    button('服务').click(); await tick();
+    expect(currentServiceRow()).toContain('本机内嵌');
+    await waitForLocalTopics();
+    expect(documentInput().textContent).not.toContain('远端');
+    requests.length = 0;
+    await remount();
+    button('展开主题导航').click(); await tick();
+    await waitForLocalTopics();
+    await openServices();
+    expect(currentServiceRow()).toContain('本机内嵌');
+    expect(stored.map(item => item.id)).toEqual([remoteId]);
+    expect(requests).toEqual([]);
+  });
+
+  it('临时查看其他服务的通知不能将主题带回当前列表或误标已读', async () => {
+    await connect();
+    await switchToLocal();
+    remoteNotices.push({
+      id: 1, kind: 'timeout', topic: firstTopic.id, task: 'task', createdAt: Date.now(),
+      assignmentId: null, commentId: null, comments: [],
+    });
+    requests.length = 0;
+    button('通知').click(); await tick();
+    const picker = document.querySelector<HTMLSelectElement>('select[aria-label="服务与连接"]')!;
+    picker.value = remoteId;
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector('.notification .assignment-link')).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('.notification .assignment-link')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('请先切换'));
+    expect(requests).not.toContain('read_topic');
+    expect(requests).not.toContain('ack');
+    await waitForLocalTopics();
+    expect(registrationService).toBe('local');
+  });
 
   it('自动注册按当前服务持久化，凭据落盘后切换，断开后恢复本机关闭', async () => {
     await openServices();
@@ -3373,13 +3438,13 @@ describe('主界面多服务接线', () => {
     const labels = [...document.querySelectorAll('.settings-nav button')].map(item => item.getAttribute('aria-label'));
     expect(labels).toEqual(['外观', '编辑器', '账户', '服务', 'Agent', '系统']);
     expect(button('账户').getAttribute('aria-current')).toBe('page');
-    expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain(profile.name);
     button('服务').click(); await tick();
     expect(currentServiceRow()).toContain('service.example');
     button('账户').click(); await tick();
-    expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
-    button('切换').click(); await tick();
     expect(document.querySelector('.tr-current-account')?.textContent).toContain(profile.name);
+    button('切换').click(); await tick();
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
     button('添加账户').click(); await tick();
     expect(document.querySelector('.settings-content input[type=password]')).not.toBeNull();
     button('返回').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -3393,7 +3458,7 @@ describe('主界面多服务接线', () => {
     expect(document.querySelector('.settings-content')?.textContent).not.toContain('退出登录');
     expect(button('配对设备')).toBeDefined();
     button('账户').click(); await tick();
-    expect(document.querySelector('.tr-current-account')?.textContent).toContain(profile.name);
+    expect(document.querySelector('.tr-current-account')?.textContent).toContain('本机用户');
   });
 
   it.each(['viewer', 'commenter'])('%s 同 UUID 可搜索和阅读，正文、源码、快捷键与聚合均不可写', async nextRole => {
@@ -3413,8 +3478,9 @@ describe('主界面多服务接线', () => {
     button('更多操作').click(); await tick();
     button(/全部待办/).click();
     await vi.waitFor(() => expect(button('完成任务：远端待办').disabled).toBe(true));
-    expect(button('完成任务：本机待办').disabled).toBe(false);
+    expect(findButton('完成任务：本机待办')).toBeUndefined();
     expect(requests).not.toContain('save_topic');
+    await switchToLocal();
     await switchTopic(firstTopic);
     expect(documentInput().getAttribute('contenteditable')).toBe('true');
   });
@@ -3500,6 +3566,29 @@ describe('主界面多服务接线', () => {
     await vi.waitFor(() => expect(documentInput().textContent).toContain('另一端'));
   });
 
+  it('切到本机后联网、聚焦和重启都不重放远端草稿，切回后恢复同步', async () => {
+    const topic = await connect();
+    await switchTopic(topic);
+    offline = true;
+    await paste('等待切回');
+    await switchToLocal();
+    expect(documentInput().textContent).not.toContain('等待切回');
+    offline = false;
+    requests.length = 0;
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    await remount();
+    await waitForLocalTopics();
+    await openServices();
+    expect(currentServiceRow()).toContain('本机内嵌');
+    expect(requests).toEqual([]);
+    expect((await remote.read(firstTopic.id)).text).not.toContain('等待切回');
+    button('切换').click();
+    await vi.waitFor(async () => expect((await remote.read(firstTopic.id)).text).toContain('等待切回'));
+    expect(requests).not.toContain('pair');
+    expect(document.querySelector(`[data-topic-id="${topic.id}"]`)).not.toBeNull();
+  });
+
   it('离线编辑期间权限恢复，重开后显示两份异段修改，确认保留当前编辑才提交', async () => {
     role = 'editor';
     grantId = 'initial';
@@ -3560,13 +3649,14 @@ describe('主界面多服务接线', () => {
     try {
       await remount();
       expect(documentInput().getAttribute('contenteditable')).toBe('true');
-      expect(document.querySelectorAll('.project-list button')).toHaveLength(1);
-      if (typed) await paste('本机新输入');
+      expect(document.querySelectorAll('.project-list button')).toHaveLength(0);
+      if (typed) await paste('新输入');
     } finally { release(); }
     await vi.waitFor(() => expect(document.querySelector(`[data-topic-id="${topic.id}"]`)).not.toBeNull());
     if (typed) {
-      await vi.waitFor(async () => expect(await topicStore.list()).toHaveLength(2));
-      expect(documentInput().textContent).toContain('本机新输入');
+      await vi.waitFor(async () => expect(await remote.list()).toHaveLength(2));
+      expect(await topicStore.list()).toHaveLength(1);
+      expect(documentInput().textContent).toContain('新输入');
     } else {
       await vi.waitFor(() => expect(crumbName()).toBe('远端主题'));
       expect(documentInput().textContent).toContain('远端待办');
@@ -3584,12 +3674,14 @@ describe('主界面多服务接线', () => {
       await disconnect();
     } finally { release(); }
     await remote.list(); await tick();
-    expect(crumbName()).toBe(firstTopic.name);
+    await waitForLocalTopics();
     expect(documentInput().textContent).not.toContain('远端');
   });
 
   it('主动选择迁移目标后才复制正文并分配新任务身份，保留本机原件', async () => {
     await connect();
+    await switchToLocal();
+    await switchTopic(firstTopic);
     const original = await topicStore.read(firstTopic.id);
     button('更多操作').click(); await tick();
     button('迁移主题').click(); await tick();

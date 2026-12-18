@@ -689,7 +689,7 @@
               <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working}
                 onclick={() => copyText(certificate)}>{$t('复制证书')}</button>
             {/if}
-            {#if onRefresh}
+            {#if active && onRefresh}
               <button type="button" class="tr-collab-btn" disabled={working}
                 onclick={() => void runTask(() => onRefresh!(item))}>{$t('刷新主题')}</button>
             {/if}
