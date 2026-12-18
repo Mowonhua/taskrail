@@ -1,5 +1,8 @@
 use super::{decode, execute, vault::PendingSessions, LocalStore, Remote, Rpc, RpcError};
-use crate::topics::{accounts::opaque::Suite, Result, TopicError};
+use crate::topics::{
+    accounts::{opaque::Suite, Device},
+    Result, TopicError,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use opaque_ke::{
     rand::rngs::OsRng, ClientLogin, ClientLoginFinishParameters, ClientRegistration,
@@ -15,6 +18,7 @@ use zeroize::Zeroizing;
     tag = "action",
     content = "params",
     rename_all = "snake_case",
+    rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
 pub(super) enum Authentication {
@@ -31,6 +35,51 @@ pub(super) enum Authentication {
     SetLocalPassword {
         password: String,
     },
+    ChangePassword {
+        name: String,
+        old_password: String,
+        password: String,
+    },
+    ResetPassword {
+        password: String,
+    },
+    RecoverPassword {
+        name: String,
+        recovery_code: String,
+        password: String,
+    },
+}
+
+fn device() -> Device {
+    #[cfg(target_os = "android")]
+    let name = android_system_properties::AndroidSystemProperties::new().get("ro.product.model");
+    #[cfg(not(target_os = "android"))]
+    let name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok();
+    let platform = match std::env::consts::OS {
+        "windows" => "Windows",
+        "android" => "Android",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        other => other,
+    };
+    let name = name
+        .as_deref()
+        .unwrap_or(platform)
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect::<String>();
+    Device {
+        name: if name.is_empty() {
+            platform.to_owned()
+        } else {
+            name
+        },
+        platform: platform.to_owned(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -82,12 +131,12 @@ async fn enroll(
     Ok((response.credential_id, upload))
 }
 
-async fn login(
+async fn login_proof(
     state: &Result<Arc<LocalStore>>,
     endpoint: &Remote,
     name: String,
     password: Zeroizing<String>,
-) -> std::result::Result<Value, RpcError> {
+) -> std::result::Result<(String, String), RpcError> {
     let start = ClientLogin::<Suite>::start(&mut OsRng, password.as_bytes()).map_err(invalid)?;
     let request = STANDARD.encode(start.message.serialize());
     let challenge: Challenge = decode(
@@ -113,15 +162,7 @@ async fn login(
     })
     .await
     .map_err(TopicError::storage)??;
-    execute(
-        state,
-        Some(endpoint),
-        Rpc::OpaqueLoginFinish {
-            challenge_id: challenge.challenge_id,
-            finalization,
-        },
-    )
-    .await
+    Ok((challenge.challenge_id, finalization))
 }
 
 pub(super) async fn authenticate(
@@ -145,10 +186,21 @@ pub(super) async fn authenticate(
         )
         .await;
     };
-    remote.token = None;
+    let token = remote.token.take();
     let mut signed = match auth {
         Authentication::Login { name, password } => {
-            login(state, &remote, name, Zeroizing::new(password)).await?
+            let (challenge_id, finalization) =
+                login_proof(state, &remote, name, Zeroizing::new(password)).await?;
+            execute(
+                state,
+                Some(&remote),
+                Rpc::OpaqueLoginFinish {
+                    challenge_id,
+                    finalization,
+                    device: Some(device()),
+                },
+            )
+            .await?
         }
         Authentication::Register {
             name,
@@ -167,9 +219,65 @@ pub(super) async fn authenticate(
                     name,
                     invite,
                     avatar,
+                    device: Some(device()),
                 },
             )
             .await?
+        }
+        Authentication::ChangePassword {
+            name,
+            old_password,
+            password,
+        } => {
+            let password = Zeroizing::new(password);
+            let (challenge_id, finalization) =
+                login_proof(state, &remote, name, Zeroizing::new(old_password)).await?;
+            let (credential_id, upload) = enroll(state, Some(&remote), password).await?;
+            remote.token = token;
+            return execute(
+                state,
+                Some(&remote),
+                Rpc::OpaqueChangePassword {
+                    challenge_id,
+                    finalization,
+                    credential_id,
+                    upload,
+                },
+            )
+            .await;
+        }
+        Authentication::ResetPassword { password } => {
+            let (credential_id, upload) =
+                enroll(state, Some(&remote), Zeroizing::new(password)).await?;
+            remote.token = token;
+            return execute(
+                state,
+                Some(&remote),
+                Rpc::OpaqueResetPassword {
+                    credential_id,
+                    upload,
+                },
+            )
+            .await;
+        }
+        Authentication::RecoverPassword {
+            name,
+            recovery_code,
+            password,
+        } => {
+            let (credential_id, upload) =
+                enroll(state, Some(&remote), Zeroizing::new(password)).await?;
+            return execute(
+                state,
+                Some(&remote),
+                Rpc::OpaqueRecover {
+                    name,
+                    recovery_code,
+                    credential_id,
+                    upload,
+                },
+            )
+            .await;
         }
         Authentication::SetLocalPassword { .. } => {
             return Err(crate::topics::accounts::forbidden().into())
@@ -220,7 +328,7 @@ mod tests {
         );
         let profile = json!({"action":"profile","params":{}});
         assert_eq!(
-            dispatch(&state, &pending, profile, Some(session))
+            dispatch(&state, &pending, profile.clone(), Some(session.clone()))
                 .await
                 .unwrap()["name"],
             "member"
@@ -238,11 +346,65 @@ mod tests {
             &state,
             &pending,
             login("only on this device"),
-            Some(endpoint),
+            Some(endpoint.clone()),
         )
         .await
         .unwrap();
         assert_eq!(again["profile"], signed["profile"]);
         assert_ne!(again["session"]["token"], signed["session"]["token"]);
+        let other = json!({"url":EMBEDDED_URL,"token":again["session"]["token"]});
+        let devices = dispatch(
+            &state,
+            &pending,
+            json!({"action":"credentials","params":{}}),
+            Some(session.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(devices.as_array().unwrap().len(), 2);
+        assert_eq!(devices[0]["platform"], device().platform);
+        assert!(devices[0]["deviceName"].is_string());
+        let change = json!({"action":"change_password","params":{
+            "name":"member","oldPassword":"only on this device","password":"updated by device"
+        }});
+        assert!(Rpc::parse(change.clone()).is_err());
+        dispatch(&state, &pending, change, Some(session.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            dispatch(&state, &pending, profile.clone(), Some(other))
+                .await
+                .unwrap_err()
+                .code,
+            "UNAUTHORIZED"
+        );
+        let reset = json!({"action":"reset_password","params":{"password":"trusted device reset"}});
+        assert!(Rpc::parse(reset.clone()).is_err());
+        dispatch(&state, &pending, reset, Some(session.clone()))
+            .await
+            .unwrap();
+        let recover = json!({"action":"recover_password","params":{
+            "name":"member","recoveryCode":signed["recoveryCode"],"password":"recovered account"
+        }});
+        assert!(Rpc::parse(recover.clone()).is_err());
+        let rotated = dispatch(&state, &pending, recover.clone(), Some(endpoint.clone()))
+            .await
+            .unwrap();
+        assert!(rotated["recoveryCode"].is_string());
+        assert_ne!(rotated["recoveryCode"], signed["recoveryCode"]);
+        assert!(dispatch(&state, &pending, recover, Some(endpoint.clone()))
+            .await
+            .is_err());
+        assert_eq!(
+            dispatch(&state, &pending, profile, Some(session))
+                .await
+                .unwrap_err()
+                .code,
+            "UNAUTHORIZED"
+        );
+        let restored = dispatch(&state, &pending, login("recovered account"), Some(endpoint))
+            .await
+            .unwrap();
+        assert_eq!(restored["profile"], signed["profile"]);
     }
 }

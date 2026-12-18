@@ -67,6 +67,14 @@ CREATE TABLE IF NOT EXISTS opaque_passwords (
     password_file BLOB NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS account_security (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0,1)),
+    login_epoch INTEGER NOT NULL DEFAULT 0,
+    recovery_hash BLOB CHECK (length(recovery_hash) = 32),
+    CHECK (account_id <> 'local')
+);
+
 CREATE TABLE IF NOT EXISTS account_tokens (
     id TEXT PRIMARY KEY NOT NULL,
     account_id TEXT NOT NULL REFERENCES accounts(id),
@@ -76,6 +84,14 @@ CREATE TABLE IF NOT EXISTS account_tokens (
 );
 CREATE INDEX IF NOT EXISTS tokens_account ON account_tokens(account_id);
 CREATE INDEX IF NOT EXISTS tokens_expiry ON account_tokens(expires);
+
+CREATE TABLE IF NOT EXISTS session_devices (
+    token_id TEXT PRIMARY KEY NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,
+    device_name TEXT,
+    platform TEXT,
+    created_at INTEGER,
+    last_active_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS agent_bindings (
     id TEXT PRIMARY KEY NOT NULL,

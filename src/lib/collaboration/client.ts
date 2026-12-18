@@ -32,6 +32,10 @@ export interface CredentialInfo {
   id: string;
   purpose: string;
   expires: number;
+  deviceName?: string | null;
+  platform?: string | null;
+  createdAt?: number | null;
+  lastActiveAt?: number | null;
 }
 
 export interface Credential extends CredentialInfo {
@@ -41,6 +45,12 @@ export interface Credential extends CredentialInfo {
 export interface SignedIn {
   profile: Profile;
   session: Credential;
+  recoveryCode?: string;
+}
+
+export interface ServiceUser {
+  profile: Profile;
+  disabled: boolean;
 }
 
 export type RegistrationPolicy = 'closed' | 'invite' | 'open';
@@ -109,6 +119,14 @@ export type TopicRpcAction =
   | 'account_info'
   | 'set_registration_policy'
   | 'set_local_password'
+  | 'change_password'
+  | 'reset_password'
+  | 'recover_password'
+  | 'renew_recovery_code'
+  | 'users'
+  | 'set_user_disabled'
+  | 'revoke_user_sessions'
+  | 'revoke_other_sessions'
   | 'profile'
   | 'update_profile'
   | 'invite'
@@ -296,6 +314,51 @@ export function setRegistrationPolicy(registration: RegistrationPolicy, remote: 
 
 export function setLocalPassword(password: string): Promise<void> {
   return rpc('set_local_password', { password });
+}
+
+export function validatePassword(password: string, kind: 'current' | 'new'): void {
+  if (!password) throw new Error(translate('请输入密码。'));
+  if (kind === 'current') return;
+  const length = Array.from(password).length;
+  if (length < 12 || length > 128) throw new Error(translate('密码须为 12 至 128 字符。'));
+}
+
+export function changePassword(
+  params: { name: string; oldPassword: string; password: string },
+  remote: RemoteService,
+): Promise<void> {
+  return rpc('change_password', params, remote);
+}
+
+export function resetPassword(password: string, remote: RemoteService): Promise<void> {
+  return rpc('reset_password', { password }, remote);
+}
+
+export function recoverPassword(
+  params: { name: string; recoveryCode: string; password: string },
+  remote: RemoteService,
+): Promise<{ recoveryCode: string }> {
+  return rpc('recover_password', params, publicEndpoint(remote));
+}
+
+export function renewRecoveryCode(remote: RemoteService): Promise<{ recoveryCode: string }> {
+  return rpc('renew_recovery_code', {}, remote);
+}
+
+export function listUsers(remote: RemoteService | null): Promise<ServiceUser[]> {
+  return rpc('users', {}, remote);
+}
+
+export function setUserDisabled(account: string, disabled: boolean, remote: RemoteService | null): Promise<void> {
+  return rpc('set_user_disabled', { account, disabled }, remote);
+}
+
+export function revokeUserSessions(account: string, remote: RemoteService | null): Promise<void> {
+  return rpc('revoke_user_sessions', { account }, remote);
+}
+
+export function revokeOtherSessions(remote: RemoteService | null): Promise<void> {
+  return rpc('revoke_other_sessions', {}, remote);
 }
 
 export function registerAccount(

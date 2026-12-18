@@ -331,7 +331,14 @@ pub(super) async fn dispatch(
     let endpoint = remote.map(decode::<Remote>).transpose()?;
     if matches!(
         request["action"].as_str(),
-        Some("login" | "register" | "set_local_password")
+        Some(
+            "login"
+                | "register"
+                | "set_local_password"
+                | "change_password"
+                | "reset_password"
+                | "recover_password"
+        )
     ) {
         return authentication::authenticate(state, pending, endpoint, decode(request)?).await;
     }

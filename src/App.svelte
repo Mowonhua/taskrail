@@ -913,6 +913,11 @@
     });
   }
 
+  async function removeRevokedSessions(profileId: string): Promise<void> {
+    const session = connections.find(item => item.profile.id === profileId && belongsTo(item, currentService));
+    if (session) await changeConnections({ type: 'logout', connection: session });
+  }
+
   async function refreshService(connection: ServiceConnection): Promise<void> {
     const library = currentLibrary;
     if (connection.kind !== 'remote' || disposed || library?.connectionId !== connection.id) return;
@@ -3413,6 +3418,7 @@
               {beforeLeave} onRefresh={refreshService}
               onUseConnection={useConnection}
               onConnectionsChange={changeConnections}
+              onSessionsRevoked={removeRevokedSessions}
               agentRegistrationEnabled={agentRegistration?.serviceId === selectedConnection?.id ? agentRegistration?.enabled : undefined}
               onSetAgentRegistration={desktop ? setAgentRegistration : undefined}
               onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />

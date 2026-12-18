@@ -1,5 +1,5 @@
 use super::{
-    accounts::Registration,
+    accounts::{Device, Registration},
     assets::UploadChunk,
     backup::LocalStore,
     collab::{Presence, Pull},
@@ -34,6 +34,8 @@ pub(super) enum Rpc {
         invite: String,
         name: String,
         avatar: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device: Option<Device>,
     },
     OpaqueLoginStart {
         name: String,
@@ -42,6 +44,24 @@ pub(super) enum Rpc {
     OpaqueLoginFinish {
         challenge_id: String,
         finalization: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device: Option<Device>,
+    },
+    OpaqueRecover {
+        name: String,
+        recovery_code: String,
+        credential_id: String,
+        upload: String,
+    },
+    OpaqueChangePassword {
+        challenge_id: String,
+        finalization: String,
+        credential_id: String,
+        upload: String,
+    },
+    OpaqueResetPassword {
+        credential_id: String,
+        upload: String,
     },
     OpaqueSetLocalPassword {
         credential_id: String,
@@ -51,6 +71,15 @@ pub(super) enum Rpc {
         registration: Registration,
     },
     AccountInfo {},
+    Users {},
+    SetUserDisabled {
+        account: String,
+        disabled: bool,
+    },
+    RevokeUserSessions {
+        account: String,
+    },
+    RenewRecoveryCode {},
     PairAgent {
         binding_id: String,
         code: String,
@@ -77,6 +106,7 @@ pub(super) enum Rpc {
     },
     Invite {},
     Credentials {},
+    RevokeOtherSessions {},
     Revoke {
         id: String,
     },
@@ -292,6 +322,9 @@ impl Rpc {
         if ["input", "rights"]
             .iter()
             .any(|key| params.get(*key).is_some_and(|v| !v.is_object()))
+            || params
+                .get("device")
+                .is_some_and(|v| !v.is_null() && !v.is_object())
         {
             return Err(TopicError::invalid("请提供具名参数。"));
         }
@@ -361,9 +394,10 @@ impl Rpc {
                 invite,
                 name,
                 avatar,
+                device,
             } => {
                 let record = repo.opaque.finish_registration(&credential_id, &upload)?;
-                data(repo.register_record(record, &invite, &name, avatar.as_deref())?)
+                data(repo.register_record(record, &invite, &name, avatar.as_deref(), device)?)
             }
             Self::OpaqueLoginStart { name, request } => {
                 data(repo.opaque_login_start(&name, &request)?)
@@ -371,7 +405,34 @@ impl Rpc {
             Self::OpaqueLoginFinish {
                 challenge_id,
                 finalization,
-            } => data(repo.opaque_login_finish(&challenge_id, &finalization)?),
+                device,
+            } => data(repo.opaque_login_finish(&challenge_id, &finalization, device)?),
+            Self::OpaqueRecover {
+                name,
+                recovery_code,
+                credential_id,
+                upload,
+            } => data(repo.opaque_recover(&name, &recovery_code, &credential_id, &upload)?),
+            Self::OpaqueChangePassword {
+                challenge_id,
+                finalization,
+                credential_id,
+                upload,
+            } => {
+                access.opaque_update_password(
+                    Some((&challenge_id, &finalization)),
+                    &credential_id,
+                    &upload,
+                )?;
+                Ok(Value::Null)
+            }
+            Self::OpaqueResetPassword {
+                credential_id,
+                upload,
+            } => {
+                access.opaque_update_password(None, &credential_id, &upload)?;
+                Ok(Value::Null)
+            }
             Self::OpaqueSetLocalPassword {
                 credential_id,
                 upload,
@@ -384,6 +445,16 @@ impl Rpc {
                 Ok(Value::Null)
             }
             Self::AccountInfo {} => data(access.account_info()?),
+            Self::Users {} => data(access.users()?),
+            Self::SetUserDisabled { account, disabled } => {
+                access.set_user_disabled(&account, disabled)?;
+                Ok(Value::Null)
+            }
+            Self::RevokeUserSessions { account } => {
+                access.revoke_user_sessions(&account)?;
+                Ok(Value::Null)
+            }
+            Self::RenewRecoveryCode {} => data(access.renew_recovery_code()?),
             Self::PairAgent { binding_id, code } => data(repo.pair_agent(&binding_id, &code)?),
             Self::RefreshAgentBinding {
                 binding_id,
@@ -399,6 +470,10 @@ impl Rpc {
             }
             Self::Invite {} => data(access.invite()?),
             Self::Credentials {} => data(access.credentials()?),
+            Self::RevokeOtherSessions {} => {
+                access.revoke_other_sessions()?;
+                Ok(Value::Null)
+            }
             Self::Revoke { id } => data(access.revoke(&id)?),
             Self::Logout {} => data(access.logout()?),
             Self::FindUser { name } => data(access.find_user(&name)?),

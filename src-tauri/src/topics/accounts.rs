@@ -6,10 +6,12 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub(crate) mod opaque;
+mod security;
 #[cfg(test)]
 mod tests;
 
 const SESSION_SECONDS: i64 = 30 * 24 * 3600;
+const ACTIVITY_INTERVAL: i64 = 300;
 const INVITE_SECONDS: i64 = 24 * 3600;
 #[cfg(test)]
 const PAIR_SECONDS: i64 = 300;
@@ -49,6 +51,8 @@ pub struct Profile {
 pub struct SignedIn {
     #[serde(rename = "serviceKey", skip_serializing_if = "Option::is_none")]
     pub(super) service_key: Option<String>,
+    #[serde(rename = "recoveryCode", skip_serializing_if = "Option::is_none")]
+    pub recovery_code: Option<String>,
     pub profile: Profile,
     pub session: Credential,
 }
@@ -60,11 +64,41 @@ pub struct Credential {
     pub info: CredentialInfo,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Device {
+    pub name: String,
+    pub platform: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CredentialInfo {
     pub id: String,
     pub purpose: String,
     pub expires: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<i64>,
+}
+
+impl CredentialInfo {
+    pub(super) fn new(id: String, purpose: &str, expires: i64) -> Self {
+        Self {
+            id,
+            purpose: purpose.to_owned(),
+            expires,
+            device_name: None,
+            platform: None,
+            created_at: None,
+            last_active_at: None,
+        }
+    }
 }
 
 pub struct TopicAccess<'a> {
@@ -87,6 +121,18 @@ pub(super) fn forbidden() -> TopicError {
 
 fn invalid_credentials() -> TopicError {
     TopicError::new("INVALID_CREDENTIALS", "姓名或凭据不正确。")
+}
+
+fn require_owner(tx: &Transaction<'_>, actor: &str) -> Result<()> {
+    let owner: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND service_owner=1)",
+        [actor],
+        |row| row.get(0),
+    )?;
+    if !owner {
+        return Err(forbidden());
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<&str> {
@@ -274,13 +320,16 @@ fn issue(
 ) -> Result<Credential> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     tx.execute("DELETE FROM account_tokens WHERE expires<=unixepoch()", [])?;
-    let info = tx.query_row(
+    let expires = tx.query_row(
         "INSERT INTO account_tokens(id,account_id,purpose,token_hash,expires)
-         VALUES (?1,?2,?3,?4,unixepoch()+?5) RETURNING id,purpose,expires",
+         VALUES (?1,?2,?3,?4,unixepoch()+?5) RETURNING expires",
         params![id, actor, purpose, token_hash(&token), ttl],
-        credential_row,
+        |row| row.get(0),
     )?;
-    Ok(Credential { token, info })
+    Ok(Credential {
+        token,
+        info: CredentialInfo::new(id, purpose, expires),
+    })
 }
 
 fn credential_row(row: &Row<'_>) -> rusqlite::Result<CredentialInfo> {
@@ -288,6 +337,10 @@ fn credential_row(row: &Row<'_>) -> rusqlite::Result<CredentialInfo> {
         id: row.get(0)?,
         purpose: row.get(1)?,
         expires: row.get(2)?,
+        device_name: row.get(3)?,
+        platform: row.get(4)?,
+        created_at: row.get(5)?,
+        last_active_at: row.get(6)?,
     })
 }
 
@@ -312,6 +365,7 @@ pub(super) fn sign_in(tx: &Transaction<'_>, actor: &str) -> Result<SignedIn> {
     };
     Ok(SignedIn {
         service_key,
+        recovery_code: None,
         profile,
         session: issue(
             tx,
@@ -321,6 +375,32 @@ pub(super) fn sign_in(tx: &Transaction<'_>, actor: &str) -> Result<SignedIn> {
             Uuid::new_v4().to_string(),
         )?,
     })
+}
+
+fn sign_in_user(tx: &Transaction<'_>, actor: &str, device: Option<Device>) -> Result<SignedIn> {
+    let mut signed = sign_in(tx, actor)?;
+    let info = &mut signed.session.info;
+    if let Some(device) = device {
+        let valid = |value: &str, limit| {
+            !value.trim().is_empty()
+                && value.chars().count() <= limit
+                && !value.chars().any(char::is_control)
+        };
+        if !valid(&device.name, 128) || !valid(&device.platform, 64) {
+            return Err(TopicError::invalid("设备名称或平台无效。"));
+        }
+        info.device_name = Some(device.name);
+        info.platform = Some(device.platform);
+    }
+    let now: i64 = tx.query_row(
+        "INSERT INTO session_devices(token_id,device_name,platform,created_at,last_active_at)
+         VALUES (?1,?2,?3,unixepoch(),unixepoch()) RETURNING created_at",
+        params![info.id, info.device_name, info.platform],
+        |row| row.get(0),
+    )?;
+    info.created_at = Some(now);
+    info.last_active_at = Some(now);
+    Ok(signed)
 }
 
 fn consume(tx: &Transaction<'_>, purpose: &str, token: &str) -> Result<(String, String)> {
@@ -361,7 +441,13 @@ impl TopicRepository {
         password: &str,
         avatar: Option<&str>,
     ) -> Result<SignedIn> {
-        self.register_record(self.opaque.local_record(password)?, invite, name, avatar)
+        self.register_record(
+            self.opaque.local_record(password)?,
+            invite,
+            name,
+            avatar,
+            None,
+        )
     }
 
     pub(super) fn register_record(
@@ -370,6 +456,7 @@ impl TopicRepository {
         invite: &str,
         name: &str,
         avatar: Option<&str>,
+        device: Option<Device>,
     ) -> Result<SignedIn> {
         self.write(|tx| {
             let policy: String = tx.query_row(
@@ -386,7 +473,9 @@ impl TopicRepository {
             }
             let id = insert_account(tx, AccountKind::User, name, avatar)?;
             record.store(tx, &id)?;
-            sign_in(tx, &id)
+            let mut signed = sign_in_user(tx, &id, device)?;
+            signed.recovery_code = Some(security::rotate_recovery_code(tx, &id)?.recovery_code);
+            Ok(signed)
         })
     }
 
@@ -396,6 +485,7 @@ impl TopicRepository {
             let (id, actor) = consume(tx, "pair", code)?;
             Ok(SignedIn {
                 service_key: Some(service_key(tx, &actor)?),
+                recovery_code: None,
                 profile: profile(tx, &actor)?,
                 session: issue(tx, &actor, "session", SESSION_SECONDS, id)?,
             })
@@ -417,31 +507,80 @@ impl TopicAccess<'_> {
                 if actor.trim().is_empty() {
                     return Err(forbidden());
                 }
-                let kind: Option<String> = tx
-                    .query_row("SELECT kind FROM accounts WHERE id=?1", [actor], |row| {
-                        row.get(0)
-                    })
+                let allowed: Option<bool> = tx
+                    .query_row(
+                        "SELECT a.kind='user' AND coalesce(s.disabled,0)=0 FROM accounts a
+                         LEFT JOIN account_security s ON s.account_id=a.id WHERE a.id=?1",
+                        [actor],
+                        |row| row.get(0),
+                    )
                     .optional()?;
-                if kind.as_deref() == Some("agent") || (actor == LOCAL_ACTOR && kind.is_none()) {
+                if !allowed.unwrap_or(actor != LOCAL_ACTOR) {
                     return Err(forbidden());
                 }
                 Ok((actor.to_owned(), AccountKind::User))
             }
-            Source::Session(token) => tx
-                .query_row(
-                    "SELECT a.id,a.kind FROM account_tokens t JOIN accounts a ON a.id=t.account_id
-                     WHERE t.token_hash=?1 AND t.purpose='session' AND t.expires>unixepoch()
-                     UNION ALL
-                     SELECT a.id,a.kind FROM agent_binding_sessions s
-                     JOIN agent_bindings b ON b.id=s.binding_id JOIN accounts a ON a.id=b.agent_id
-                     WHERE s.token_hash=?1 AND s.expires>unixepoch()
-                       AND b.state='paired' AND b.expires>unixepoch() AND a.kind='agent'",
-                    [token_hash(token)],
-                    |row| Ok((row.get(0)?, account_kind(row)?)),
-                )
-                .optional()?
-                .ok_or_else(unauthorized),
+            Source::Session(token) => {
+                let (actor, kind, stale_device) = tx
+                    .query_row(
+                        "SELECT a.id,a.kind,CASE WHEN a.kind='user' AND
+                            (d.last_active_at IS NULL OR d.last_active_at<=unixepoch()-?2) THEN t.id END
+                         FROM account_tokens t JOIN accounts a ON a.id=t.account_id
+                         LEFT JOIN account_security s ON s.account_id=a.id
+                         LEFT JOIN session_devices d ON d.token_id=t.id
+                         WHERE t.token_hash=?1 AND t.purpose='session' AND t.expires>unixepoch()
+                           AND coalesce(s.disabled,0)=0
+                         UNION ALL
+                         SELECT a.id,a.kind,NULL FROM agent_binding_sessions s
+                         JOIN agent_bindings b ON b.id=s.binding_id JOIN accounts a ON a.id=b.agent_id
+                         WHERE s.token_hash=?1 AND s.expires>unixepoch()
+                           AND b.state='paired' AND b.expires>unixepoch() AND a.kind='agent'",
+                        params![token_hash(token), ACTIVITY_INTERVAL],
+                        |row| {
+                            Ok((
+                                row.get(0)?,
+                                account_kind(row)?,
+                                row.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .ok_or_else(unauthorized)?;
+                if let Some(id) = stale_device {
+                    self.record_activity(tx, &id)?;
+                }
+                Ok((actor, kind))
+            }
         }
+    }
+
+    fn record_activity(&self, tx: &Transaction<'_>, id: &str) -> Result<()> {
+        let writer;
+        let conn: &rusqlite::Connection =
+            if tx.transaction_state(None)? == rusqlite::TransactionState::Write {
+                tx
+            } else {
+                // WAL 只读快照会回滚。另用短连接记录活跃时间，写锁繁忙时留待下次访问。
+                writer = self.repo.connect()?;
+                writer.busy_timeout(std::time::Duration::ZERO)?;
+                &writer
+            };
+        if let Err(error) = conn.execute(
+            "INSERT INTO session_devices(token_id,last_active_at)
+             SELECT id,unixepoch() FROM account_tokens
+             WHERE id=?1 AND purpose='session' AND expires>unixepoch()
+             ON CONFLICT(token_id) DO UPDATE SET last_active_at=excluded.last_active_at
+             WHERE last_active_at<=unixepoch()-?2",
+            params![id, ACTIVITY_INTERVAL],
+        ) {
+            if !matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            ) {
+                return Err(error.into());
+            }
+        }
+        Ok(())
     }
 
     fn user_id(&self, tx: &Transaction<'_>) -> Result<String> {
@@ -498,14 +637,7 @@ impl TopicAccess<'_> {
 
     fn write_owner<T>(&self, op: impl FnOnce(&Transaction<'_>, &str) -> Result<T>) -> Result<T> {
         self.write_user(|tx, actor| {
-            let owner: bool = tx.query_row(
-                "SELECT service_owner FROM accounts WHERE id=?1",
-                [actor],
-                |row| row.get(0),
-            )?;
-            if !owner {
-                return Err(forbidden());
-            }
+            require_owner(tx, actor)?;
             op(tx, actor)
         })
     }
@@ -568,7 +700,9 @@ impl TopicAccess<'_> {
     pub fn credentials(&self) -> Result<Vec<CredentialInfo>> {
         self.read_user(|tx, actor| {
             let mut stmt = tx.prepare(
-                "SELECT id,purpose,expires FROM account_tokens WHERE account_id=?1 AND expires>unixepoch() ORDER BY rowid"
+                "SELECT t.id,t.purpose,t.expires,d.device_name,d.platform,d.created_at,d.last_active_at
+                 FROM account_tokens t LEFT JOIN session_devices d ON d.token_id=t.id
+                 WHERE t.account_id=?1 AND t.expires>unixepoch() ORDER BY t.rowid"
             )?;
             let rows = stmt.query_map([actor], credential_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

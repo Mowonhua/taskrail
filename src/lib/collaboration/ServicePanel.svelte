@@ -5,7 +5,10 @@
   import { clipboard } from '../clipboard';
   import Toast from '../Toast.svelte';
   import { errorMessage } from '../errors';
-  import { locale, t } from '../i18n';
+  import { t } from '../i18n';
+  import AccountCredentials from './AccountCredentials.svelte';
+  import AccountSecurity from './AccountSecurity.svelte';
+  import ServiceUsers from './ServiceUsers.svelte';
   import SettingsFlow from './SettingsFlow.svelte';
   import SecretDialog from './SecretDialog.svelte';
   import ActionDialog from './ActionDialog.svelte';
@@ -17,14 +20,14 @@
   import AccountAvatar from './AccountAvatar.svelte';
   import './collaboration.css';
   import {
-    createInvite, describeService, fetchAccountInfo, getTopicServiceInfo, listCredentials,
-    loginAccount, logoutSession, registerAccount, revokeCredential, setLocalPassword,
-    setRegistrationPolicy, startTopicService, stopTopicService, updateProfile,
-    type AccountInfo, type Credential, type CredentialInfo, type Profile, type RegistrationPolicy,
+    describeService, fetchAccountInfo, getTopicServiceInfo, loginAccount, logoutSession,
+    recoverPassword, registerAccount, setRegistrationPolicy, startTopicService, stopTopicService,
+    updateProfile, validatePassword,
+    type AccountInfo, type CredentialInfo, type Profile, type RegistrationPolicy,
     type RemoteService, type ServiceInfo, type SignedIn,
   } from './client';
   import {
-    createLocalConnection, createRemoteConnection, filterLanUrls, formatCredentialExpiry,
+    createLocalConnection, createRemoteConnection, filterLanUrls,
     LOCAL_CONNECTION_ID, serviceDisplayLabel, type ConnectionChange, type ServiceConnection,
   } from './connections';
   import { belongsTo, type ServiceDirectory, type ServiceEntry } from './directory';
@@ -46,6 +49,7 @@
     onUseConnection: (connection: ServiceConnection) => Promise<void>;
     onSignedIn?: (event: { connection: ServiceConnection; signedIn: SignedIn }) => void;
     onProfileUpdated?: (event: { connectionId: string; remote: RemoteService | null; profile: Profile }) => void;
+    onSessionsRevoked?: (profileId: string) => Promise<void>;
     onLogout?: (event: { connectionId: string; remote: RemoteService; profile: Profile }) => void;
     onConnectionsChange: (change: ConnectionChange) => Promise<void>;
     agentRegistrationEnabled?: boolean;
@@ -58,7 +62,7 @@
     canScan = enabled && !desktop,
     directory, connections, activeConnectionId, localProfile, initialInvite, page = 'services',
     onUseService, onRemoveService, onRefresh, beforeLeave, onUseConnection,
-    onSignedIn, onProfileUpdated, onLogout, onConnectionsChange,
+    onSignedIn, onProfileUpdated, onSessionsRevoked, onLogout, onConnectionsChange,
     agentRegistrationEnabled, onSetAgentRegistration,
   }: Props = $props();
 
@@ -98,7 +102,7 @@
   let metadataFailed = $state(false);
   let metadataRetry = $state(0);
   const canRegister = $derived(registration === 'open' || registration === 'invite');
-  const canInvite = $derived(accountInfo?.owner && canRegister);
+  const canInvite = $derived(!!accountInfo?.owner && canRegister);
 
   let saving = $state(false);
   let readingAvatar = $state(false);
@@ -107,7 +111,9 @@
   let scope = $state.raw<AbortSignal>(AbortSignal.abort());
   let subpage = $state<'connect' | 'profile' | 'password' | null>(null);
   const connectTitle = $derived(page === 'account' ? $t('添加账户') : $t('添加服务'));
-  const passwordTitle = $derived(accountInfo?.hasPassword ? $t('重设密码') : $t('设置密码'));
+  const passwordTitle = $derived(activeConnection?.kind === 'remote'
+    ? $t('修改密码')
+    : accountInfo?.hasPassword ? $t('重设密码') : $t('设置密码'));
   const detailTitle = $derived.by(() => {
     if (subpage === 'profile') return $t('编辑资料');
     if (subpage === 'password') return passwordTitle;
@@ -119,14 +125,15 @@
   let removing = $state<ServiceEntry | null>(null);
   let sharing = $state(false);
   let signingOut = $state(false);
-  let revoking = $state<CredentialInfo | null>(null);
-  let connectMode = $state<'login' | 'register'>('login');
+  let connectMode = $state<'login' | 'register' | 'recover'>('login');
+  let recoveryInput = $state('');
+  let recovery = $state<{ code: string; name: string; recovered: boolean } | null>(null);
+  let pendingRegistration: { serviceId: string; connection: ServiceConnection; code: string } | null = null;
   let authName = $state('');
   let authPassword = $state('');
   let inviteCodeInput = $state('');
   let profileName = $state('');
   let profileAvatar = $state<string | null>(null);
-  let issuedInvite = $state<Credential | null>(null);
   let credentials = $state<CredentialInfo[]>([]);
 
   $effect(() => {
@@ -138,6 +145,14 @@
     void activeToken;
     void page;
     scope = getAbortSignal();
+    // 注册保存连接会切换账户，只有刚签发的会话可接收这次恢复码。
+    const pending = pendingRegistration;
+    pendingRegistration = null;
+    recovery = native && page === 'account' && pending?.serviceId === current.id &&
+      pending.connection.id === activeConnectionId && pending.connection.remote?.token === activeToken
+      ? { code: pending.code, name: pending.connection.profile.name, recovered: false }
+      : null;
+    recoveryInput = '';
     readingAvatar = false;
     saving = false;
     closeDialog();
@@ -181,7 +196,7 @@
     void describeService(current).then(info => {
       if (signal.aborted) return;
       registration = info.registration;
-      if (info.registration === 'closed') switchMode('login');
+      if (info.registration === 'closed' && connectMode === 'register') switchMode('login');
     }).catch(failed);
     if (activeConnection) {
       void fetchAccountInfo(activeConnection.remote).then(info => {
@@ -193,6 +208,7 @@
   $effect(() => {
     if (page !== 'account' || !initialInvite || untrack(() => registration === 'closed')) return;
     authPassword = '';
+    recoveryInput = '';
     inviteCodeInput = initialInvite;
     connectMode = 'register';
     if (untrack(() => activeConnectionId)) subpage = 'connect';
@@ -237,56 +253,65 @@
   function switchMode(mode: typeof connectMode): void {
     if (mode === connectMode) return;
     connectMode = mode;
+    recoveryInput = '';
     authPassword = '';
     inviteCodeInput = '';
     error = '';
-  }
-
-  function takePassword(enroll: boolean): string {
-    const password = authPassword;
-    authPassword = '';
-    if (!password) throw new Error($t('请输入密码。'));
-    const length = Array.from(password).length;
-    if (enroll && (length < 12 || length > 128)) throw new Error($t('密码须为 12 至 128 字符。'));
-    return password;
   }
 
   function handleAuth(event: SubmitEvent): void {
     event.preventDefault();
     void runTask(async signal => {
       const register = connectMode === 'register';
-      const password = takePassword(register);
+      const password = authPassword;
+      const recoveryCode = recoveryInput.trim();
+      authPassword = '';
+      recoveryInput = '';
+      validatePassword(password, connectMode === 'login' ? 'current' : 'new');
       const name = authName.trim();
       if (!name) throw new Error($t('请输入有效的账户姓名。'));
       if (register && !canRegister) throw new Error($t('当前服务未开放注册。'));
       const invite = registration === 'invite' ? inviteCodeInput.trim() : '';
       if (register && registration === 'invite' && !invite) throw new Error($t('请输入邀请码。'));
       const endpoint = { url: current.url, certificate: current.certificate };
-      const signedIn = register
+      if (connectMode === 'recover') {
+        if (!recoveryCode) throw new Error($t('请输入恢复码。'));
+        const result = await recoverPassword({ name, password, recoveryCode }, endpoint);
+        if (signal.aborted) return;
+        switchMode('login');
+        recovery = { code: result.recoveryCode, name, recovered: true };
+        return;
+      }
+      const { recoveryCode: issuedCode, ...signedIn } = register
         ? await registerAccount({ invite, name, password }, endpoint)
         : await loginAccount({ name, password }, endpoint);
       if (signal.aborted) return;
       const next = createRemoteConnection(endpoint, signedIn, current.label);
-      const previous = connections.find(item => item.id === next.id);
-      if (previous && beforeLeave) await beforeLeave(previous);
-      if (signal.aborted) return;
-      await onConnectionsChange({ type: 'sign-in', connection: next });
-      if (signal.aborted) return;
-      navigate(null);
-      onSignedIn?.({ connection: next, signedIn });
+      if (register && issuedCode) {
+        pendingRegistration = { serviceId: current.id, connection: next, code: issuedCode };
+      }
+      try {
+        const previous = connections.find(item => item.id === next.id);
+        if (previous && beforeLeave) await beforeLeave(previous);
+        if (signal.aborted) return;
+        await onConnectionsChange({ type: 'sign-in', connection: next });
+        if (signal.aborted) return;
+        navigate(null);
+        onSignedIn?.({ connection: next, signedIn });
+      } finally {
+        if (!signal.aborted && pendingRegistration) {
+          recovery = { code: pendingRegistration.code, name: signedIn.profile.name, recovered: false };
+          pendingRegistration = null;
+        }
+      }
     });
   }
 
-  function handleSetPassword(event: SubmitEvent): void {
-    event.preventDefault();
-    if (activeConnection?.kind !== 'local' || !accountInfo?.owner) return;
-    void runTask(async signal => {
-      await setLocalPassword(takePassword(true));
-      if (signal.aborted) return;
-      accountInfo = { owner: true, hasPassword: true };
-      credentials = credentials.filter(item => item.purpose === 'invite');
-      navigate(null);
-    });
+  function passwordSaved(): void {
+    if (accountInfo) accountInfo = { ...accountInfo, hasPassword: true };
+    const sessionId = activeConnection?.kind === 'remote' ? activeConnection.sessionId : null;
+    credentials = credentials.filter(item => item.purpose === 'invite' || item.id === sessionId);
+    navigate(null);
   }
 
   async function removeSession(connection: ServiceConnection, signal: AbortSignal): Promise<void> {
@@ -331,19 +356,11 @@
     });
   }
 
-  async function loadCredentialsForActive(signal: AbortSignal): Promise<void> {
-    const current = activeConnection;
-    if (!current) return;
-    const list = await listCredentials(current.remote);
-    if (signal.aborted) return;
-    credentials = list;
-    if (issuedInvite && !list.some(item => item.id === issuedInvite?.id)) issuedInvite = null;
-  }
-
   function navigate(next: typeof subpage): void {
     error = '';
     authPassword = '';
     authName = '';
+    recoveryInput = '';
     inviteCodeInput = '';
     connectMode = 'login';
     profileName = activeConnection?.profile.name ?? '';
@@ -353,54 +370,10 @@
 
   function closeDialog(): void {
     signingOut = false;
-    revoking = null;
     removing = null;
     editing = null;
     sharing = false;
-    issuedInvite = null;
     error = '';
-  }
-
-  function handleToggleCredentials(event: Event, invites: boolean): void {
-    if ((event.currentTarget as HTMLDetailsElement).open) void runTask(loadCredentialsForActive);
-    else if (invites) issuedInvite = null;
-  }
-
-  function handleIssueInvite(): void {
-    const current = activeConnection;
-    if (!current || !canInvite) return;
-    void runTask(async signal => {
-      const result = await createInvite(current.remote);
-      if (signal.aborted) return;
-      issuedInvite = result;
-      await loadCredentialsForActive(signal);
-    });
-  }
-
-  function handleRevokeCredential(item: CredentialInfo): void {
-    const current = activeConnection;
-    if (!current) return;
-    void runTask(async signal => {
-      if (current.kind === 'remote' && item.id === current.sessionId) {
-        await beforeLeave?.(current);
-        if (signal.aborted) return;
-      }
-      await revokeCredential(item.id, current.remote);
-      if (signal.aborted) return;
-      if (current.kind === 'remote' && item.id === current.sessionId) {
-        await removeSession(current, signal);
-        return;
-      }
-      revoking = null;
-      if (issuedInvite?.id === item.id) issuedInvite = null;
-      await loadCredentialsForActive(signal);
-    });
-  }
-
-  function credentialPurposeLabel(purpose: string): string {
-    if (purpose === 'session') return $t('设备会话');
-    if (purpose === 'invite') return $t('邀请凭证');
-    return purpose;
   }
 </script>
 
@@ -446,18 +419,8 @@
         </button>
       </div>
     </form>
-  {:else if subpage === 'password'}
-    <form class="tr-auth-form" onsubmit={handleSetPassword}>
-      <label class="tr-collab-field">
-        <span>{$t('新密码')}</span>
-        <input type="password" data-first-field bind:value={authPassword} disabled={working}
-          placeholder={$t('至少 12 个字符')} autocomplete="new-password" />
-      </label>
-      <div class="tr-collab-actions">
-        <p class="tr-collab-note">{$t('保存后，其他设备上的此账户将退出登录。')}</p>
-        <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working}>{$t('保存')}</button>
-      </div>
-    </form>
+  {:else if subpage === 'password' && activeConnection}
+    <AccountSecurity connection={activeConnection} {working} {runTask} bind:error onSaved={passwordSaved} />
   {:else if page === 'account'}
     {@render auth()}
     {#if metadataFailed}{@render retryMetadata()}{/if}
@@ -478,7 +441,7 @@
 
 {#snippet auth()}
   <p class="tr-collab-note" style:overflow-wrap="anywhere">{$t('当前服务：{service}', { service: current.label })}</p>
-  {#if canRegister}
+  {#if canRegister && connectMode !== 'recover'}
     <div class="tr-collab-tabs" role="tablist" tabindex="-1" onkeydown={focusTab} aria-label={$t('添加账户')}>
       <button type="button" role="tab" class="tr-collab-tab" aria-selected={connectMode === 'login'}
         tabindex={connectMode === 'login' ? 0 : -1} disabled={working} onclick={() => switchMode('login')}>
@@ -504,14 +467,32 @@
         <input type="text" data-first-field bind:value={authName} disabled={working} placeholder={$t('输入姓名')} autocomplete="off" />
       </label>
       <label class="tr-collab-field">
-        <span>{$t('密码')}</span>
-        <input type="password" bind:value={authPassword} disabled={working}
-          placeholder={connectMode === 'register' ? $t('至少 12 个字符') : ''} autocomplete="off" />
+        {#if connectMode === 'recover'}
+          <span>{$t('恢复码')}</span>
+          <input type="password" bind:value={recoveryInput} disabled={working} autocomplete="off" />
+        {:else}
+          <span>{$t('密码')}</span>
+          <input type="password" bind:value={authPassword} disabled={working}
+            placeholder={connectMode === 'register' ? $t('至少 12 个字符') : ''} autocomplete="off" />
+        {/if}
       </label>
     </div>
+    {#if connectMode === 'recover'}
+      <label class="tr-collab-field">
+        <span>{$t('新密码')}</span>
+        <input type="password" bind:value={authPassword} disabled={working}
+          placeholder={$t('至少 12 个字符')} autocomplete="new-password" />
+      </label>
+    {/if}
     <div class="tr-collab-actions">
+      {#if connectMode !== 'register'}
+        <button type="button" class="tr-collab-btn tr-collab-btn-text" disabled={working}
+          onclick={() => switchMode(connectMode === 'login' ? 'recover' : 'login')}>
+          {connectMode === 'login' ? $t('忘记密码') : $t('返回登录')}
+        </button>
+      {/if}
       <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working || (connectMode === 'register' && !canRegister)}>
-        {connectMode === 'register' ? $t('注册并登录') : $t('登录')}
+        {connectMode === 'register' ? $t('注册并登录') : connectMode === 'recover' ? $t('重设密码') : $t('登录')}
       </button>
     </div>
   </form>
@@ -605,6 +586,12 @@
     </div>
   {/if}
 
+  {#if accountInfo?.owner && activeConnection}
+    {#key scope}
+      <ServiceUsers connection={activeConnection} {working} {runTask} bind:error {onSessionsRevoked} />
+    {/key}
+  {/if}
+
   {#if desktop}
     {@const registrationDisabled = !activeConnection || working || agentRegistrationEnabled === undefined || !onSetAgentRegistration}
     <div class="tr-collab-row tr-service-setting">
@@ -677,7 +664,7 @@
           </div>
         </div>
         <div class="tr-collab-actions">
-          {#if activeConnection.kind === 'local' && accountInfo?.owner}
+          {#if activeConnection.kind === 'remote' || accountInfo?.owner}
             <button type="button" class="tr-collab-btn" disabled={working}
               onclick={() => navigate('password')}>{passwordTitle}</button>
           {/if}
@@ -708,10 +695,9 @@
     {/if}
 
     {#if activeConnection}
-      {@render credentialSection(activeConnection, false)}
-      {#if canInvite}
-        {@render credentialSection(activeConnection, true)}
-      {/if}
+      <AccountCredentials connection={activeConnection} {canInvite} {shareUrls}
+        certificate={embedded ? serviceInfo?.certificate : current.certificate} {working} {runTask}
+        bind:error bind:credentials {beforeLeave} {removeSession} />
       {#if activeConnection.kind === 'remote'}
         <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger tr-sign-out"
           disabled={working} onclick={() => { error = ''; signingOut = true; }}>{$t('退出登录')}</button>
@@ -720,63 +706,13 @@
   {/key}
 {/snippet}
 
-{#snippet credentialSection(current: ServiceConnection, invites: boolean)}
-  {@const items = credentials.filter(item => item.purpose === (invites ? 'invite' : 'session'))}
-  <details class="tr-collab-details" ontoggle={event => handleToggleCredentials(event, invites)}>
-    <summary>
-      <ProjectIcon icon={invites ? 'lucide:ticket' : 'lucide:monitor-smartphone'} />
-      {invites ? $t('邀请码') : $t('设备会话')}
-    </summary>
-    <div class="tr-collab-details-body">
-      {#if invites}
-        <div class="tr-collab-actions">
-          <button type="button" class="tr-collab-btn" disabled={working} onclick={() => handleIssueInvite()}>
-            {$t('签发邀请码')}
-          </button>
-        </div>
-      {/if}
-      {#if items.length === 0}
-        <p class="tr-collab-note">{invites ? $t('暂无有效邀请码') : $t('暂无有效会话')}</p>
-      {:else}
-        <div class="tr-collab-list">
-          {#each items as item (item.id)}
-            {@const isCurrent = current.kind === 'remote' && current.sessionId === item.id}
-            <div class="tr-collab-row">
-              <div class="tr-collab-row-text">
-                <strong>
-                  {isCurrent ? $t('当前设备') : credentialPurposeLabel(item.purpose)}
-                </strong>
-                <span>
-                  {item.id.slice(0, 8)}
-                  {#if item.expires}
-                    {' '}{$t('有效期至 {time}', { time: formatCredentialExpiry(item.expires, $locale) })}
-                  {/if}
-                </span>
-              </div>
-              <div class="tr-collab-actions">
-                <button
-                  type="button"
-                  class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger"
-                  disabled={working}
-                  onclick={() => { error = ''; revoking = item; }}
-                >
-                  {$t('撤销凭证')}
-                </button>
-              </div>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  </details>
-{/snippet}
-
-{#if (sharing || issuedInvite) && shareUrls.length}
-  <ServiceQrDialog urls={shareUrls} certificate={embedded ? serviceInfo?.certificate : current.certificate}
-    invite={issuedInvite?.token} close={closeDialog} />
-{:else if issuedInvite}
-  <SecretDialog title={$t('邀请码')} description={$t('一次性邀请码（24 小时内有效）')}
-    token={issuedInvite.token} close={closeDialog} />
+{#if recovery}
+  <SecretDialog title={$t('恢复码')} token={recovery.code} close={() => recovery = null}
+    description={recovery.recovered
+      ? $t('密码已重设，请保存「{name}」的新恢复码，然后使用新密码登录。恢复码仅显示一次。', { name: recovery.name })
+      : $t('「{name}」的恢复码仅显示一次，请妥善保存。', { name: recovery.name })} />
+{:else if sharing && shareUrls.length}
+  <ServiceQrDialog urls={shareUrls} certificate={embedded ? serviceInfo?.certificate : current.certificate} close={closeDialog} />
 {:else if removing}
   {@const entry = removing}
   <ActionDialog title={$t('移除服务')} busy={working} {error} close={closeDialog}
@@ -810,14 +746,6 @@
   <ActionDialog title={$t('退出登录')} busy={working} {error} close={closeDialog}
     confirm={$t('确认退出')} onConfirm={() => handleLogoutConnection(connection)}>
     <p>{$t('退出后，需要重新登录才能在此设备使用「{service}」的账户「{name}」。', { service: current.label, name: connection.profile.name })}</p>
-  </ActionDialog>
-{:else if revoking}
-  {@const credential = revoking}
-  <ActionDialog title={$t('撤销凭证')} busy={working} {error} close={closeDialog}
-    confirm={$t('确认撤销')} onConfirm={() => handleRevokeCredential(credential)}>
-    <p>{activeConnection?.kind === 'remote' && activeConnection.sessionId === credential.id
-      ? $t('撤销后，此设备将退出登录。')
-      : $t('撤销后，{type}（{id}）将立即失效。', { type: credentialPurposeLabel(credential.purpose), id: credential.id.slice(0, 8) })}</p>
   </ActionDialog>
 {:else if error}
   <Toast message={error} close={() => error = ''} />

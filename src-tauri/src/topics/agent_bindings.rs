@@ -196,14 +196,11 @@ impl TopicRepository {
             Ok(PairedAgent {
                 signed_in: SignedIn {
                     service_key: None,
+                    recovery_code: None,
                     profile: profile(tx, &agent)?,
                     session: Credential {
                         token,
-                        info: CredentialInfo {
-                            id,
-                            purpose: "session".into(),
-                            expires,
-                        },
+                        info: CredentialInfo::new(id, "session", expires),
                     },
                 },
                 refresh_token,

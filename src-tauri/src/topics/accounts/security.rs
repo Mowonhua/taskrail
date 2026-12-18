@@ -1,0 +1,162 @@
+use super::{
+    forbidden, invalid_credentials, profile_row, require_owner, token_hash, Profile, Result,
+    TopicAccess, TopicError, TopicRepository, LOCAL_ACTOR,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use rand::{rngs::OsRng, RngCore};
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub(in crate::topics) struct User {
+    profile: Profile,
+    disabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::topics) struct RecoveryCode {
+    pub(super) recovery_code: String,
+}
+
+pub(super) fn rotate_recovery_code(tx: &Transaction<'_>, actor: &str) -> Result<RecoveryCode> {
+    let mut bytes = [0; 24];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(TopicError::storage)?;
+    let recovery_code = URL_SAFE_NO_PAD.encode(bytes);
+    tx.execute(
+        "INSERT INTO account_security(account_id,recovery_hash) VALUES (?1,?2)
+         ON CONFLICT(account_id) DO UPDATE SET recovery_hash=excluded.recovery_hash",
+        params![actor, token_hash(&recovery_code)],
+    )?;
+    Ok(RecoveryCode { recovery_code })
+}
+
+fn revoke_sessions(tx: &Transaction<'_>, actor: &str, keep: Option<[u8; 32]>) -> Result<()> {
+    tx.execute(
+        "DELETE FROM account_tokens WHERE account_id=?1 AND purpose='session' AND token_hash IS NOT ?2",
+        params![actor, keep],
+    )?;
+    Ok(())
+}
+
+fn require_managed_user(tx: &Transaction<'_>, account: &str) -> Result<()> {
+    let allowed: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND kind='user' AND service_owner=0)",
+        [account],
+        |row| row.get(0),
+    )?;
+    if !allowed {
+        return Err(forbidden());
+    }
+    Ok(())
+}
+
+impl TopicAccess<'_> {
+    pub(in crate::topics) fn users(&self) -> Result<Vec<User>> {
+        self.read_user(|tx, actor| {
+            require_owner(tx, actor)?;
+            let mut stmt = tx.prepare(
+                "SELECT a.id,a.kind,a.name,a.avatar,coalesce(s.disabled,0)
+                 FROM accounts a LEFT JOIN account_security s ON s.account_id=a.id
+                 WHERE a.kind='user' AND a.service_owner=0 ORDER BY a.name",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(User {
+                    profile: profile_row(row)?,
+                    disabled: row.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(in crate::topics) fn set_user_disabled(&self, account: &str, disabled: bool) -> Result<()> {
+        self.write_owner(|tx, _| {
+            require_managed_user(tx, account)?;
+            // 禁用后再启用也不能接受禁用前签发的登录挑战。
+            tx.execute(
+                "INSERT INTO account_security(account_id,disabled,login_epoch) VALUES (?1,?2,?2)
+                 ON CONFLICT(account_id) DO UPDATE SET disabled=excluded.disabled,
+                     login_epoch=login_epoch+excluded.disabled WHERE disabled<>excluded.disabled",
+                params![account, disabled],
+            )?;
+            if disabled {
+                tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [account])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::topics) fn revoke_user_sessions(&self, account: &str) -> Result<()> {
+        self.write_owner(|tx, _| {
+            require_managed_user(tx, account)?;
+            revoke_sessions(tx, account, None)
+        })
+    }
+
+    pub(in crate::topics) fn revoke_other_sessions(&self) -> Result<()> {
+        self.write_user(|tx, actor| revoke_sessions(tx, actor, self.session_hash()))
+    }
+
+    pub(in crate::topics) fn renew_recovery_code(&self) -> Result<RecoveryCode> {
+        self.write_user(|tx, actor| {
+            if actor == LOCAL_ACTOR || self.session_hash().is_none() {
+                return Err(forbidden());
+            }
+            rotate_recovery_code(tx, actor)
+        })
+    }
+
+    pub(in crate::topics) fn opaque_update_password(
+        &self,
+        proof: Option<(&str, &str)>,
+        credential_id: &str,
+        upload: &str,
+    ) -> Result<()> {
+        self.write_user(|tx, actor| {
+            let session = self.session_hash().ok_or_else(forbidden)?;
+            if let Some((challenge_id, finalization)) = proof {
+                if self.repo.verify_login(tx, challenge_id, finalization)? != actor {
+                    return Err(invalid_credentials());
+                }
+            } else if actor == LOCAL_ACTOR {
+                return Err(forbidden());
+            }
+            self.repo
+                .opaque
+                .finish_registration(credential_id, upload)?
+                .store(tx, actor)?;
+            revoke_sessions(tx, actor, Some(session))
+        })
+    }
+}
+
+impl TopicRepository {
+    pub(in crate::topics) fn opaque_recover(
+        &self,
+        name: &str,
+        recovery_code: &str,
+        credential_id: &str,
+        upload: &str,
+    ) -> Result<RecoveryCode> {
+        self.write(|tx| {
+            let actor: String = tx
+                .query_row(
+                    "SELECT a.id FROM accounts a JOIN account_security s ON s.account_id=a.id
+                     WHERE a.name=?1 AND a.kind='user' AND a.id<>?2
+                       AND s.disabled=0 AND s.recovery_hash=?3",
+                    params![name.trim(), LOCAL_ACTOR, token_hash(recovery_code)],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(invalid_credentials)?;
+            self.opaque
+                .finish_registration(credential_id, upload)?
+                .store(tx, &actor)?;
+            revoke_sessions(tx, &actor, None)?;
+            rotate_recovery_code(tx, &actor)
+        })
+    }
+}

@@ -1,4 +1,6 @@
-use super::{invalid_credentials, sign_in, Result, SignedIn, TopicError, TopicRepository};
+use super::{
+    invalid_credentials, sign_in_user, Device, Result, SignedIn, TopicError, TopicRepository,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use opaque_ke::{
     argon2::Argon2, generic_array::typenum::Unsigned, CipherSuite, ClientRegistration,
@@ -45,6 +47,7 @@ struct LoginAccount {
     id: String,
     name: String,
     credential_id: String,
+    login_epoch: i64,
 }
 
 pub(in crate::topics) struct Record {
@@ -220,6 +223,7 @@ impl Record {
                  password_file=excluded.password_file",
             params![actor, self.credential_id, bytes.as_slice()],
         )?;
+        tx.execute("DELETE FROM account_passwords WHERE account_id=?1", [actor])?;
         Ok(())
     }
 }
@@ -237,8 +241,10 @@ impl TopicRepository {
         let user = self
             .connect()?
             .query_row(
-                "SELECT a.id,a.name,p.credential_id,p.password_file FROM accounts a
-                 JOIN opaque_passwords p ON a.id=p.account_id WHERE a.kind='user' AND a.name=?1",
+                "SELECT a.id,a.name,p.credential_id,p.password_file,coalesce(s.login_epoch,0)
+                 FROM accounts a JOIN opaque_passwords p ON a.id=p.account_id
+                 LEFT JOIN account_security s ON s.account_id=a.id
+                 WHERE a.kind='user' AND a.name=?1 AND coalesce(s.disabled,0)=0",
                 [name],
                 |row| {
                     Ok((
@@ -246,6 +252,7 @@ impl TopicRepository {
                             id: row.get(0)?,
                             name: row.get(1)?,
                             credential_id: row.get(2)?,
+                            login_epoch: row.get(4)?,
                         },
                         row.get::<_, Vec<u8>>(3)?,
                     ))
@@ -288,7 +295,20 @@ impl TopicRepository {
         &self,
         challenge_id: &str,
         finalization: &str,
+        device: Option<Device>,
     ) -> Result<SignedIn> {
+        self.write(|tx| {
+            let actor = self.verify_login(tx, challenge_id, finalization)?;
+            sign_in_user(tx, &actor, device)
+        })
+    }
+
+    pub(super) fn verify_login(
+        &self,
+        tx: &Transaction<'_>,
+        challenge_id: &str,
+        finalization: &str,
+    ) -> Result<String> {
         let login = self.opaque.logins.take(challenge_id)?;
         let bytes = decode::<CredentialFinalizationLen<Suite>>(finalization)?;
         let proof = CredentialFinalization::<Suite>::deserialize(&bytes)
@@ -298,18 +318,23 @@ impl TopicRepository {
             .finish(proof, ServerLoginParameters::default())
             .map_err(|_| invalid_credentials())?;
         let account = login.account.ok_or_else(invalid_credentials)?;
-        self.write(|tx| {
-            let current: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM accounts a JOIN opaque_passwords p ON p.account_id=a.id
-                 WHERE a.kind='user' AND a.id=?1 AND a.name=?2 AND p.credential_id=?3)",
-                params![account.id, account.name, account.credential_id],
-                |row| row.get(0),
-            )?;
-            if !current {
-                return Err(invalid_credentials());
-            }
-            sign_in(tx, &account.id)
-        })
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts a JOIN opaque_passwords p ON p.account_id=a.id
+             LEFT JOIN account_security s ON s.account_id=a.id
+             WHERE a.kind='user' AND a.id=?1 AND a.name=?2 AND p.credential_id=?3
+               AND coalesce(s.disabled,0)=0 AND coalesce(s.login_epoch,0)=?4)",
+            params![
+                account.id,
+                account.name,
+                account.credential_id,
+                account.login_epoch
+            ],
+            |row| row.get(0),
+        )?;
+        if !current {
+            return Err(invalid_credentials());
+        }
+        Ok(account.id)
     }
 }
 

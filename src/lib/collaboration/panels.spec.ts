@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
-import { createRemoteConnection, EMBEDDED_URL } from './connections';
+import { createRemoteConnection, EMBEDDED_URL, type ConnectionChange, type ServiceConnection } from './connections';
 import { embeddedService, selectService, type ServiceDirectory } from './directory';
 import QRCode from 'qrcode';
 import { webcrypto } from 'node:crypto';
@@ -120,6 +120,12 @@ describe('服务与连接', () => {
       desktop: false, localProfile: local, directory: home, activeConnectionId: 'local', connections: [],
       onUseService: vi.fn(), onRemoveService: vi.fn(), onUseConnection: vi.fn(), onConnectionsChange: vi.fn(),
     };
+  }
+
+  function expand(title: string) {
+    const summary = Array.from(target.querySelectorAll('summary')).find(node => node.textContent?.trim() === title);
+    if (!summary) throw new Error('找不到分组 ' + title);
+    flushSync(() => summary.click());
   }
 
   beforeEach(() => {
@@ -429,6 +435,84 @@ describe('服务与连接', () => {
     expect(props.onConnectionsChange).toHaveBeenCalledWith({ type: 'sign-in', connection: expect.objectContaining({ remote, profile: guest }) });
   });
 
+  it('注册切换至新会话后仅展示一次恢复码，不写入连接或在切回时重现', async () => {
+    const active = fromStore(writable(alice.id));
+    const accounts = fromStore(writable<ServiceConnection[]>([alice]));
+    const onConnectionsChange = vi.fn(async (change: ConnectionChange) => {
+      flushSync(() => {
+        accounts.current = [alice, change.connection];
+        active.current = change.connection.id;
+      });
+    });
+    replies.register = { profile: guest, session, recoveryCode: 'register-secret' };
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', directory, initialInvite: 'once', onConnectionsChange,
+      get connections() { return accounts.current; },
+      get activeConnectionId() { return active.current; },
+    } });
+    await displayed('受邀注册');
+    fill(name, guest.name);
+    fill(password, 'long password');
+    click('注册并登录');
+    await copyAndClose('register-secret');
+    expect(onConnectionsChange).toHaveBeenCalledOnce();
+    expect(JSON.stringify(onConnectionsChange.mock.calls)).not.toContain('register-secret');
+    expect(active.current).toBe(bob.id);
+    flushSync(() => active.current = alice.id);
+    flushSync(() => active.current = bob.id);
+    expect(target.querySelector('dialog')).toBeNull();
+  });
+
+  it('注册保存期间切到其他账户，迟到的恢复码不会在任何账户重现', async () => {
+    const active = fromStore(writable(''));
+    let finish!: () => void;
+    const onConnectionsChange = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    replies.register = { profile: guest, session, recoveryCode: 'hidden-secret' };
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', directory, initialInvite: 'once', onConnectionsChange,
+      connections: [alice, bob], get activeConnectionId() { return active.current; },
+    } });
+    await displayed('受邀注册');
+    fill(name, guest.name);
+    fill(password, 'long password');
+    click('注册并登录');
+    await vi.waitFor(() => expect(onConnectionsChange).toHaveBeenCalledOnce());
+    flushSync(() => active.current = alice.id);
+    finish();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(target.textContent).not.toContain('hidden-secret');
+    flushSync(() => active.current = bob.id);
+    expect(target.textContent).not.toContain('hidden-secret');
+  });
+
+  it('关闭注册时仍可匿名找回密码，替换恢复码后回到登录表单', async () => {
+    const props = serviceProps();
+    replies.service_info = { serviceId: bindingId, registration: 'closed', verifiedCertificate: remote.certificate };
+    replies.recover_password = { recoveryCode: 'replacement-code' };
+    component = mount(ServicePanel, { target, props: {
+      ...props, page: 'account', directory, activeConnectionId: alice.id, connections: [alice],
+    } });
+    flushSync();
+    click('添加账户');
+    fill(name, guest.name);
+    fill(password, 'unused password');
+    click('忘记密码');
+    expect(target.querySelector<HTMLInputElement>(password)?.value).toBe('');
+    fill(password, ' old-code ');
+    fill('input[autocomplete="new-password"]', 'replacement password');
+    click('重设密码');
+    await displayed('使用新密码登录');
+    expect(requests.find(item => item.action === 'recover_password')).toEqual({
+      action: 'recover_password', params: { name: guest.name, recoveryCode: 'old-code', password: 'replacement password' },
+      remote: { url: remote.url, certificate: remote.certificate },
+    });
+    await copyAndClose('replacement-code');
+    expect(props.onConnectionsChange).not.toHaveBeenCalled();
+    expect(target.querySelector<HTMLInputElement>(name)?.value).toBe(guest.name);
+    expect(target.querySelector<HTMLInputElement>(password)?.value).toBe('');
+    expect(button('登录').disabled).toBe(false);
+  });
+
   it('从禁止注册的服务切换到受邀服务时，自动填入邀请码且不沿用旧密码', async () => {
     const selected = fromStore(writable<ServiceDirectory>(home));
     const invitation = fromStore(writable(''));
@@ -530,6 +614,176 @@ describe('服务与连接', () => {
     click('保存');
     await displayed('重设密码');
     expect(requests.at(-1)).toEqual({ action: 'set_local_password', params: { password: 'another password' }, remote: null });
+  });
+
+  it('内嵌普通账户用登录会话修改密码，重设和轮换恢复码须先确认', async () => {
+    const member = createRemoteConnection({ url: EMBEDDED_URL }, { profile: guest, session });
+    replies.account_info = { owner: false, hasPassword: true };
+    replies.renew_recovery_code = { recoveryCode: 'member-secret' };
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', activeConnectionId: member.id, connections: [member],
+    } });
+    await displayed('修改密码');
+    click('修改密码');
+    fill('input[autocomplete="current-password"]', 'old password');
+    fill('input[autocomplete="new-password"]', 'changed password');
+    click('保存');
+    await vi.waitFor(() => expect(target.querySelector('.tr-subpage')).toBeNull());
+    expect(requests.at(-1)).toEqual({
+      action: 'change_password', params: { name: guest.name, oldPassword: 'old password', password: 'changed password' },
+      remote: member.remote,
+    });
+    click('修改密码');
+    click('重新生成恢复码');
+    clickDialog('取消');
+    expect(requests.some(item => item.action === 'renew_recovery_code')).toBe(false);
+    click('重新生成恢复码');
+    clickDialog('确认生成');
+    await copyAndClose('member-secret');
+    expect(requests.at(-1)).toEqual({ action: 'renew_recovery_code', params: {}, remote: member.remote });
+    click('在此设备重设密码');
+    expect(target.querySelector('input[autocomplete="current-password"]')).toBeNull();
+    fill(password, 'reset password');
+    click('重设密码');
+    expect(requests.some(item => item.action === 'reset_password')).toBe(false);
+    clickDialog('确认重设');
+    await vi.waitFor(() => expect(target.querySelector('.tr-subpage')).toBeNull());
+    expect(requests.at(-1)).toEqual({ action: 'reset_password', params: { password: 'reset password' }, remote: member.remote });
+  });
+
+  it('切换服务后丢弃迟到的密码恢复回执，即使再切回也不显示恢复码', async () => {
+    const selected = fromStore(writable(directory));
+    let finish!: (value: { recoveryCode: string }) => void;
+    replies.recover_password = new Promise(resolve => { finish = resolve; });
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', activeConnectionId: '', get directory() { return selected.current; },
+    } });
+    await displayed('忘记密码');
+    click('忘记密码');
+    fill(name, guest.name);
+    fill(password, 'old-code');
+    fill('input[autocomplete="new-password"]', 'replacement password');
+    click('重设密码');
+    expect(requests.at(-1)?.action).toBe('recover_password');
+    flushSync(() => selected.current = selectService(directory, { id: replacementId, url: other.url, label: '工作' }));
+    flushSync(() => selected.current = directory);
+    finish({ recoveryCode: 'too-late' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(target.querySelector('dialog')).toBeNull();
+    expect(target.textContent).not.toContain('too-late');
+    expect(button('登录').disabled).toBe(false);
+  });
+
+  it('远程登录的内嵌所有者只能凭原密码修改密码', async () => {
+    const connection = createRemoteConnection(remote, { profile: local, session });
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', directory, activeConnectionId: connection.id, connections: [connection],
+    } });
+    await displayed('修改密码');
+    click('修改密码');
+    expect(findButton('在此设备重设密码')).toBeUndefined();
+    expect(findButton('重新生成恢复码')).toBeUndefined();
+    fill('input[autocomplete="current-password"]', 'old password');
+    fill('input[autocomplete="new-password"]', 'changed password');
+    click('保存');
+    await vi.waitFor(() => expect(target.querySelector('.tr-subpage')).toBeNull());
+    expect(requests.at(-1)).toEqual({
+      action: 'change_password', params: { name: local.name, oldPassword: 'old password', password: 'changed password' }, remote,
+    });
+  });
+
+  it('会话列表兼容旧设备，确认后仅撤销其他设备并重新读取当前账户会话', async () => {
+    const device = { ...session, deviceName: '工作手机', platform: 'Android', createdAt: 1710000000, lastActiveAt: 1720000000 };
+    replies.credentials = [device, { ...session, id: 'legacy-session' }];
+    replies.revoke_other_sessions = () => { replies.credentials = [device]; };
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), page: 'account', directory, activeConnectionId: alice.id, connections: [alice, bob],
+    } });
+    flushSync();
+    expand('设备会话');
+    await displayed('工作手机');
+    const row = button('撤销凭证').closest('.tr-collab-row')!;
+    expect(row.textContent).toMatch(/工作手机.*当前设备.*Android.*登录时间.*最近活跃/s);
+    expect(target.textContent).toContain('legacy-s');
+    click('撤销其他设备会话');
+    expect(requests.some(item => item.action === 'revoke_other_sessions')).toBe(false);
+    clickDialog('确认撤销');
+    await vi.waitFor(() => expect(target.textContent).not.toContain('legacy-s'));
+    expect(requests.at(-2)).toEqual({ action: 'revoke_other_sessions', params: {}, remote });
+    expect(requests.at(-1)).toEqual({ action: 'credentials', params: {}, remote });
+    expect(target.textContent).toContain('当前设备');
+    expect(findButton('撤销其他设备会话')).toBeUndefined();
+  });
+
+  it('用户管理只列其他用户，禁用和撤销全部会话成功后清除目标账户的本机登录', async () => {
+    const onSessionsRevoked = vi.fn();
+    replies.users = [owner, guest, agent].map(profile => ({ profile, disabled: false }));
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), directory, activeConnectionId: alice.id, connections: [alice, bob], onSessionsRevoked,
+    } });
+    await displayed('用户管理');
+    expand('用户管理');
+    await displayed('禁用账户');
+    expect(requests.at(-1)).toEqual({ action: 'users', params: {}, remote });
+    expect(target.textContent).toContain(guest.name);
+    expect(target.textContent).not.toContain(owner.name);
+    expect(target.textContent).not.toContain(agent.name);
+    click('禁用账户');
+    expect(requests.at(-1)?.action).toBe('users');
+    replies.set_user_disabled = () => { throw new Error('禁用失败'); };
+    clickDialog('确认禁用');
+    await displayed('禁用失败');
+    expect(onSessionsRevoked).not.toHaveBeenCalled();
+    clickDialog('取消');
+    click('禁用账户');
+    expect(target.textContent).not.toContain('禁用失败');
+    replies.set_user_disabled = null;
+    clickDialog('确认禁用');
+    await displayed('启用账户');
+    expect(requests.at(-1)).toEqual({ action: 'set_user_disabled', params: { account: guest.id, disabled: true }, remote });
+    expect(onSessionsRevoked).toHaveBeenCalledWith(guest.id);
+    click('启用账户');
+    expect(requests.at(-1)?.params).toEqual({ account: guest.id, disabled: true });
+    clickDialog('确认启用');
+    await displayed('禁用账户');
+    expect(requests.at(-1)).toEqual({ action: 'set_user_disabled', params: { account: guest.id, disabled: false }, remote });
+    expect(onSessionsRevoked).toHaveBeenCalledOnce();
+    click('撤销全部会话');
+    expect(requests.at(-1)?.action).toBe('set_user_disabled');
+    clickDialog('确认撤销');
+    await vi.waitFor(() => expect(onSessionsRevoked).toHaveBeenCalledTimes(2));
+    expect(onSessionsRevoked).toHaveBeenLastCalledWith(guest.id);
+    expect(requests.at(-1)).toEqual({ action: 'revoke_user_sessions', params: { account: guest.id }, remote });
+  });
+
+  it('切到无管理权的服务立即隐藏用户管理，忽略前一个服务的撤销回执', async () => {
+    const onSessionsRevoked = vi.fn();
+    const selected = fromStore(writable(directory));
+    const active = fromStore(writable(alice.id));
+    let finish!: () => void;
+    replies.users = [{ profile: guest, disabled: false }];
+    replies.revoke_user_sessions = new Promise<void>(resolve => { finish = resolve; });
+    component = mount(ServicePanel, { target, props: {
+      ...serviceProps(), connections: [alice, unrelated], onSessionsRevoked,
+      get directory() { return selected.current; }, get activeConnectionId() { return active.current; },
+    } });
+    await displayed('用户管理');
+    expand('用户管理');
+    await displayed('撤销全部会话');
+    click('撤销全部会话');
+    clickDialog('确认撤销');
+    expect(requests.at(-1)?.action).toBe('revoke_user_sessions');
+    replies.account_info = { owner: false, hasPassword: true };
+    flushSync(() => {
+      selected.current = selectService(directory, { id: replacementId, url: other.url, label: '工作' });
+      active.current = unrelated.id;
+    });
+    finish();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(target.textContent).not.toContain('用户管理');
+    expect(target.textContent).not.toContain(guest.name);
+    expect(requests.filter(item => item.action === 'users')).toHaveLength(1);
+    expect(onSessionsRevoked).not.toHaveBeenCalled();
   });
 
   it('当前服务所有者可切换注册策略，未登录禁用 Agent 自动注册', async () => {
