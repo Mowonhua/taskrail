@@ -1,4 +1,5 @@
 use super::{
+    accounts::Registration,
     assets::UploadChunk,
     backup::LocalStore,
     collab::{Presence, Pull},
@@ -24,19 +25,32 @@ use std::sync::Arc;
 )]
 pub(super) enum Rpc {
     ServiceInfo {},
-    Register {
+    OpaqueRegistrationStart {
+        request: String,
+    },
+    OpaqueRegister {
+        credential_id: String,
+        upload: String,
         invite: String,
         name: String,
-        password: String,
         avatar: Option<String>,
     },
-    Login {
+    OpaqueLoginStart {
         name: String,
-        password: String,
+        request: String,
     },
-    Pair {
-        code: String,
+    OpaqueLoginFinish {
+        challenge_id: String,
+        finalization: String,
     },
+    OpaqueSetLocalPassword {
+        credential_id: String,
+        upload: String,
+    },
+    SetRegistrationPolicy {
+        registration: Registration,
+    },
+    AccountInfo {},
     PairAgent {
         binding_id: String,
         code: String,
@@ -62,7 +76,6 @@ pub(super) enum Rpc {
         avatar: Option<String>,
     },
     Invite {},
-    PairingCode {},
     Credentials {},
     Revoke {
         id: String,
@@ -339,14 +352,38 @@ impl Rpc {
                     }))
                 },
             )?),
-            Self::Register {
+            Self::OpaqueRegistrationStart { request } => {
+                data(repo.opaque.start_registration(&request)?)
+            }
+            Self::OpaqueRegister {
+                credential_id,
+                upload,
                 invite,
                 name,
-                password,
                 avatar,
-            } => data(repo.register(&invite, &name, &password, avatar.as_deref())?),
-            Self::Login { name, password } => data(repo.login(&name, &password)?),
-            Self::Pair { code } => data(repo.pair(&code)?),
+            } => {
+                let record = repo.opaque.finish_registration(&credential_id, &upload)?;
+                data(repo.register_record(record, &invite, &name, avatar.as_deref())?)
+            }
+            Self::OpaqueLoginStart { name, request } => {
+                data(repo.opaque_login_start(&name, &request)?)
+            }
+            Self::OpaqueLoginFinish {
+                challenge_id,
+                finalization,
+            } => data(repo.opaque_login_finish(&challenge_id, &finalization)?),
+            Self::OpaqueSetLocalPassword {
+                credential_id,
+                upload,
+            } => {
+                access.opaque_set_local_password(&credential_id, &upload)?;
+                Ok(Value::Null)
+            }
+            Self::SetRegistrationPolicy { registration } => {
+                access.set_registration_policy(registration)?;
+                Ok(Value::Null)
+            }
+            Self::AccountInfo {} => data(access.account_info()?),
             Self::PairAgent { binding_id, code } => data(repo.pair_agent(&binding_id, &code)?),
             Self::RefreshAgentBinding {
                 binding_id,
@@ -361,7 +398,6 @@ impl Rpc {
                 data(access.update_profile(&name, avatar.as_deref())?)
             }
             Self::Invite {} => data(access.invite()?),
-            Self::PairingCode {} => data(access.pairing_code()?),
             Self::Credentials {} => data(access.credentials()?),
             Self::Revoke { id } => data(access.revoke(&id)?),
             Self::Logout {} => data(access.logout()?),
@@ -534,6 +570,10 @@ mod tests {
     #[test]
     fn requires_named_parameters_and_explicit_null_to_revoke() {
         for value in [
+            json!({"action":"register","params":{"invite":"x","name":"test","password":"test"}}),
+            json!({"action":"login","params":{"name":"test","password":"test"}}),
+            json!({"action":"set_registration_policy","params":{"registration":"unknown"}}),
+            json!({"action":"opaque_login_start","params":{"name":"test","request":"x","password":"test"}}),
             json!({"action":"profile","params":[]}),
             json!({"action":"profile","params":{"actor":"local"}}),
             json!({"action":"profile","params":{},"token":"local"}),

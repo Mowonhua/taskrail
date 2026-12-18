@@ -21,9 +21,10 @@ use std::{sync::Arc, time::Duration};
 use tauri::State;
 use url::{Host, Url};
 
+mod authentication;
 pub(crate) mod vault;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Remote {
     url: String,
@@ -198,7 +199,7 @@ impl Remote {
         }
         if let Some(pin) = &self.certificate {
             if self.uses_fingerprint() {
-                if !matches!(rpc, Rpc::Pair { .. } | Rpc::ServiceInfo {}) || self.token.is_some() {
+                if !matches!(rpc, Rpc::ServiceInfo {}) || self.token.is_some() {
                     return Err(invalid_certificate());
                 }
                 client = client.tls_info(true);
@@ -257,26 +258,15 @@ async fn send(
     Ok(serde_json::from_slice(&bytes).map_err(|_| invalid())?)
 }
 
-async fn exchange(remote: Value, request: Value) -> std::result::Result<(Remote, Value), RpcError> {
-    let (mut endpoint, request) = tauri::async_runtime::spawn_blocking(move || {
-        if !remote.is_object() {
-            return Err(TopicError::invalid("请提供服务连接参数。"));
-        }
-        let endpoint = decode::<Remote>(remote)?;
-        let request = endpoint.request(&Rpc::parse(request)?)?;
-        Ok((endpoint, request))
-    })
-    .await
-    .map_err(TopicError::storage)??;
-    let result = send(request, &mut endpoint).await?;
-    Ok((endpoint, result))
-}
-
+#[cfg(not(target_os = "android"))]
 pub(super) async fn remote_rpc(
     remote: Value,
     request: Value,
 ) -> std::result::Result<Value, RpcError> {
-    Ok(exchange(remote, request).await?.1)
+    let mut endpoint: Remote = decode(remote)?;
+    let rpc = Rpc::parse(request)?;
+    let request = endpoint.request(&rpc)?;
+    send(request, &mut endpoint).await
 }
 
 #[tauri::command]
@@ -338,57 +328,46 @@ pub(super) async fn dispatch(
     request: Value,
     remote: Option<Value>,
 ) -> std::result::Result<Value, RpcError> {
-    if let Some(remote) = remote {
-        if remote["url"] == vault::EMBEDDED_URL {
-            let endpoint: Remote = decode(remote)?;
-            if endpoint.certificate.is_some() {
+    let endpoint = remote.map(decode::<Remote>).transpose()?;
+    if matches!(
+        request["action"].as_str(),
+        Some("login" | "register" | "set_local_password")
+    ) {
+        return authentication::authenticate(state, pending, endpoint, decode(request)?).await;
+    }
+    execute(state, endpoint.as_ref(), Rpc::parse(request)?).await
+}
+
+async fn execute(
+    state: &Result<Arc<LocalStore>>,
+    endpoint: Option<&Remote>,
+    rpc: Rpc,
+) -> std::result::Result<Value, RpcError> {
+    let identity = match endpoint {
+        None => Identity::Local,
+        Some(target) if target.url == vault::EMBEDDED_URL => {
+            if target.certificate.is_some() {
                 return Err(invalid_certificate().into());
             }
-            let store = state.clone()?;
-            let identity = Identity::Session(endpoint.token.clone().unwrap_or_default());
-            let rpc = Rpc::parse(request)?;
-            let login = matches!(rpc, Rpc::Register { .. } | Rpc::Login { .. });
-            let mut result =
-                tauri::async_runtime::spawn_blocking(move || rpc.embedded(&store, identity))
-                    .await
-                    .map_err(TopicError::storage)??;
-            if login {
-                pending.remember(endpoint, &result)?;
+            Identity::Session(target.token.clone().unwrap_or_default())
+        }
+        Some(target) => {
+            let describe = matches!(rpc, Rpc::ServiceInfo {});
+            let mut remote = target.clone();
+            let request = remote.request(&rpc)?;
+            let mut result = send(request, &mut remote).await?;
+            if describe {
                 if let Some(fields) = result.as_object_mut() {
-                    fields.remove("serviceKey");
+                    fields.insert("verifiedCertificate".into(), remote.certificate.into());
                 }
             }
             return Ok(result);
         }
-        if request["action"] == "service_info" {
-            let (endpoint, mut result) = exchange(remote, request).await?;
-            if let Some(fields) = result.as_object_mut() {
-                fields.insert("verifiedCertificate".into(), endpoint.certificate.into());
-            }
-            return Ok(result);
-        }
-        if matches!(
-            request["action"].as_str(),
-            Some("register" | "login" | "pair")
-        ) {
-            let pair = request["action"] == "pair";
-            let (endpoint, mut signed) = exchange(remote, request).await?;
-            let certificate = endpoint.certificate.clone();
-            pending.remember(endpoint, &signed)?;
-            if let Some(fields) = signed.as_object_mut() {
-                fields.remove("serviceKey");
-                if pair {
-                    fields.insert("verifiedCertificate".into(), certificate.into());
-                }
-            }
-            return Ok(signed);
-        }
-        return remote_rpc(remote, request).await;
-    }
+    };
     let store = state.clone()?;
-    Ok(tauri::async_runtime::spawn_blocking(move || {
-        Rpc::parse(request)?.embedded(&store, Identity::Local)
-    })
-    .await
-    .map_err(TopicError::storage)??)
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || rpc.embedded(&store, identity))
+            .await
+            .map_err(TopicError::storage)??,
+    )
 }

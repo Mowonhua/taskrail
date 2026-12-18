@@ -229,7 +229,7 @@ fn management_requires_rights_and_pending_codes_are_bound_and_replaceable() {
         "UNAUTHORIZED"
     );
     let pending = issue();
-    let device = call(&repo, "pairing_code", json!({}));
+    let device = call(&repo, "invite", json!({}));
     assert_eq!(
         rpc(
             &repo,
@@ -242,13 +242,26 @@ fn management_requires_rights_and_pending_codes_are_bound_and_replaceable() {
         "UNAUTHORIZED"
     );
     assert_eq!(
-        rpc(&repo, Some(""), "pair", json!({"code":pending["code"]}))
-            .unwrap_err()
-            .code,
+        repo.register(
+            pending["code"].as_str().unwrap(),
+            "访客",
+            "temporary-password",
+            None
+        )
+        .err()
+        .unwrap()
+        .code,
         "INVALID_CREDENTIALS"
     );
-    let user_device = rpc(&repo, Some(""), "pair", json!({"code":device["token"]})).unwrap();
-    assert_eq!(user_device["profile"]["kind"], "user");
+    let member = repo
+        .register(
+            device["token"].as_str().unwrap(),
+            "访客",
+            "temporary-password",
+            None,
+        )
+        .unwrap();
+    assert_eq!(member.profile.name, "访客");
     assert_eq!(status()["bindingId"], pending["bindingId"]);
 }
 

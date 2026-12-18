@@ -72,15 +72,26 @@ fn invited_accounts_keep_identity_and_sessions_expire_independently() {
     assert_eq!(other_device.profile().unwrap(), updated);
 
     let conn = repo.connect().unwrap();
-    let (hash, digest): (String, Vec<u8>) = conn
+    let (file, digest): (Vec<u8>, Vec<u8>) = conn
         .query_row(
-            "SELECT p.password_hash,t.token_hash FROM account_passwords p
+            "SELECT p.password_file,t.token_hash FROM opaque_passwords p
          JOIN account_tokens t ON p.account_id=t.account_id WHERE t.id=?1",
             [&first.session.info.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert!(hash.starts_with("$argon2id$"));
+    opaque_ke::ServerRegistration::<accounts::opaque::Suite>::deserialize(&file).unwrap();
+    assert!(!file
+        .windows(PASSWORD.len())
+        .any(|part| part == PASSWORD.as_bytes()));
+    let legacy_count: i64 = conn
+        .query_row("SELECT count(*) FROM account_passwords", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(legacy_count, 0);
+    assert_eq!(repo.login("小林", PASSWORD).unwrap().profile, updated);
+    assert!(repo.login("小陈", PASSWORD).is_err());
     assert_eq!(digest.len(), 32);
     assert_ne!(digest, first.session.token.as_bytes());
     user.logout().unwrap();

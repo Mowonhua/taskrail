@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone)]
 pub struct TopicRepository {
     pub(super) path: PathBuf,
+    pub(super) opaque: Arc<super::accounts::opaque::Server>,
     pub(super) collab: Arc<super::collab::Collaboration>,
     pub(super) uploads: Arc<super::assets::Uploads>,
     #[cfg(not(target_os = "android"))]
@@ -45,14 +46,7 @@ impl TopicRepository {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(TopicError::storage)?;
         }
-        let repo = Self {
-            path,
-            collab: Arc::default(),
-            uploads: Arc::default(),
-            #[cfg(not(target_os = "android"))]
-            inbox_events: tokio::sync::broadcast::channel(128).0,
-        };
-        let mut conn = repo.connect()?;
+        let mut conn = Self::open_connection(&path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("schema.sql"))?;
@@ -63,13 +57,25 @@ impl TopicRepository {
         tx.execute_batch(include_str!("assignments.sql"))?;
         tx.execute_batch(include_str!("discussion.sql"))?;
         super::reading::purge(&tx)?;
-        super::accounts::initialize_owner(&tx, owner)?;
+        let opaque = super::accounts::opaque::Server::open(&tx)?;
+        super::accounts::initialize_owner(&tx, owner, &opaque)?;
         tx.commit()?;
-        Ok(repo)
+        Ok(Self {
+            path,
+            opaque: Arc::new(opaque),
+            collab: Arc::default(),
+            uploads: Arc::default(),
+            #[cfg(not(target_os = "android"))]
+            inbox_events: tokio::sync::broadcast::channel(128).0,
+        })
     }
 
     pub(super) fn connect(&self) -> Result<Connection> {
-        let conn = Connection::open(&self.path)?;
+        Self::open_connection(&self.path)
+    }
+
+    fn open_connection(path: &Path) -> Result<Connection> {
+        let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(conn)

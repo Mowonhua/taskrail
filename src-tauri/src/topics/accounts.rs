@@ -1,18 +1,33 @@
 use super::{Result, TopicError, TopicRepository, LOCAL_ACTOR};
-use argon2::{
-    password_hash::{PasswordHash, SaltString},
-    Argon2, PasswordHasher, PasswordVerifier,
-};
-use rand::{rngs::OsRng, seq::SliceRandom};
+use rand::seq::SliceRandom;
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::OnceLock;
 use uuid::Uuid;
+
+pub(crate) mod opaque;
+#[cfg(test)]
+mod tests;
 
 const SESSION_SECONDS: i64 = 30 * 24 * 3600;
 const INVITE_SECONDS: i64 = 24 * 3600;
+#[cfg(test)]
 const PAIR_SECONDS: i64 = 300;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Registration {
+    Closed,
+    Invite,
+    Open,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountInfo {
+    owner: bool,
+    has_password: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -130,40 +145,11 @@ fn random_avatar(kind: AccountKind) -> String {
     }
 }
 
-fn password_hash(password: &str) -> Result<String> {
-    if !(12..=128).contains(&password.chars().count()) {
-        return Err(TopicError::invalid("密码须为 12 至 128 字符。"));
-    }
-    Argon2::default()
-        .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
-        .map(|hash| hash.to_string())
-        .map_err(TopicError::storage)
-}
-
-fn verify_password(password: &str, hash: Option<&str>) -> Result<()> {
-    static DUMMY: OnceLock<String> = OnceLock::new();
-    let encoded = match hash {
-        Some(hash) => hash,
-        None => {
-            if DUMMY.get().is_none() {
-                let _ = DUMMY.set(password_hash("taskrail-unavailable-account")?);
-            }
-            DUMMY.get().expect("占位密码摘要已初始化")
-        }
-    };
-    let parsed = PasswordHash::new(encoded).map_err(TopicError::storage)?;
-    if Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
-        && hash.is_some()
-    {
-        Ok(())
-    } else {
-        Err(invalid_credentials())
-    }
-}
-
-pub(super) fn initialize_owner(tx: &Transaction<'_>, owner: Option<(&str, &str)>) -> Result<()> {
+pub(super) fn initialize_owner(
+    tx: &Transaction<'_>,
+    owner: Option<(&str, &str)>,
+    opaque: &opaque::Server,
+) -> Result<()> {
     let existing: Option<String> = tx
         .query_row("SELECT id FROM accounts WHERE service_owner=1", [], |row| {
             row.get(0)
@@ -176,7 +162,8 @@ pub(super) fn initialize_owner(tx: &Transaction<'_>, owner: Option<(&str, &str)>
         return Ok(());
     }
     if let Some((name, password)) = owner {
-        let id = insert_user(tx, valid_name(name)?, None, &password_hash(password)?)?;
+        let id = insert_account(tx, AccountKind::User, name, None)?;
+        opaque.local_record(password)?.store(tx, &id)?;
         tx.execute("UPDATE accounts SET service_owner=1 WHERE id=?1", [id])?;
     } else {
         tx.execute(
@@ -212,20 +199,6 @@ pub(super) fn insert_account(
     )? == 0 {
         return Err(name_taken());
     }
-    Ok(id)
-}
-
-fn insert_user(
-    tx: &Transaction<'_>,
-    name: &str,
-    avatar: Option<&str>,
-    hash: &str,
-) -> Result<String> {
-    let id = insert_account(tx, AccountKind::User, name, avatar)?;
-    tx.execute(
-        "INSERT INTO account_passwords(account_id,password_hash) VALUES (?1,?2)",
-        params![id, hash],
-    )?;
     Ok(id)
 }
 
@@ -380,6 +353,7 @@ impl TopicRepository {
         }
     }
 
+    #[cfg(test)]
     pub fn register(
         &self,
         invite: &str,
@@ -387,47 +361,36 @@ impl TopicRepository {
         password: &str,
         avatar: Option<&str>,
     ) -> Result<SignedIn> {
-        let name = valid_name(name)?;
-        validate_avatar(avatar)?;
-        let valid: bool = self.connect()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM account_tokens WHERE purpose='invite' AND token_hash=?1 AND expires>unixepoch())",
-            [token_hash(invite)], |row| row.get(0)
-        )?;
-        if !valid {
-            return Err(invalid_credentials());
-        }
-        let hash = password_hash(password)?;
-        self.write(|tx| {
-            consume(tx, "invite", invite)?;
-            let id = insert_user(tx, name, avatar, &hash)?;
-            sign_in(tx, &id)
-        })
+        self.register_record(self.opaque.local_record(password)?, invite, name, avatar)
     }
 
-    pub fn login(&self, name: &str, password: &str) -> Result<SignedIn> {
-        if password.len() > 512 {
-            return Err(invalid_credentials());
-        }
-        let user: Option<(String, String)> = self.connect()?.query_row(
-            "SELECT a.id,p.password_hash FROM accounts a JOIN account_passwords p ON a.id=p.account_id
-             WHERE a.kind='user' AND a.name=?1",
-            [name.trim()], |row| Ok((row.get(0)?, row.get(1)?))
-        ).optional()?;
-        verify_password(password, user.as_ref().map(|(_, hash)| hash.as_str()))?;
-        let (id, hash) = user.ok_or_else(invalid_credentials)?;
+    pub(super) fn register_record(
+        &self,
+        record: opaque::Record,
+        invite: &str,
+        name: &str,
+        avatar: Option<&str>,
+    ) -> Result<SignedIn> {
         self.write(|tx| {
-            let current: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM account_passwords p JOIN accounts a ON a.id=p.account_id
-                 WHERE a.id=?1 AND p.password_hash=?2 AND a.name=?3)",
-                params![id, hash, name.trim()], |row| row.get(0)
+            let policy: String = tx.query_row(
+                "SELECT registration FROM service_settings WHERE singleton=1",
+                [],
+                |row| row.get(0),
             )?;
-            if !current {
-                return Err(invalid_credentials());
+            match policy.as_str() {
+                "open" if invite.is_empty() => {}
+                "invite" | "open" => {
+                    consume(tx, "invite", invite)?;
+                }
+                _ => return Err(forbidden()),
             }
+            let id = insert_account(tx, AccountKind::User, name, avatar)?;
+            record.store(tx, &id)?;
             sign_in(tx, &id)
         })
     }
 
+    #[cfg(test)]
     pub fn pair(&self, code: &str) -> Result<SignedIn> {
         self.write(|tx| {
             let (id, actor) = consume(tx, "pair", code)?;
@@ -514,7 +477,26 @@ impl TopicAccess<'_> {
         self.write_user(|tx, actor| set_profile(tx, actor, name, avatar))
     }
 
-    pub fn invite(&self) -> Result<Credential> {
+    pub(super) fn account_info(&self) -> Result<AccountInfo> {
+        let mut conn = self.repo.connect()?;
+        let tx = conn.transaction()?;
+        let (actor, _) = self.identity(&tx)?;
+        tx.query_row(
+            "SELECT service_owner, EXISTS(SELECT 1 FROM opaque_passwords WHERE account_id=a.id)
+             FROM accounts a WHERE id=?1",
+            [actor],
+            |row| {
+                Ok(AccountInfo {
+                    owner: row.get(0)?,
+                    has_password: row.get(1)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(unauthorized)
+    }
+
+    fn write_owner<T>(&self, op: impl FnOnce(&Transaction<'_>, &str) -> Result<T>) -> Result<T> {
         self.write_user(|tx, actor| {
             let owner: bool = tx.query_row(
                 "SELECT service_owner FROM accounts WHERE id=?1",
@@ -524,6 +506,48 @@ impl TopicAccess<'_> {
             if !owner {
                 return Err(forbidden());
             }
+            op(tx, actor)
+        })
+    }
+
+    pub(super) fn set_registration_policy(&self, registration: Registration) -> Result<()> {
+        self.write_owner(|tx, _| {
+            let policy = match registration {
+                Registration::Closed => "closed",
+                Registration::Invite => "invite",
+                Registration::Open => "open",
+            };
+            tx.execute(
+                "UPDATE service_settings SET registration=?1 WHERE singleton=1",
+                [policy],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn opaque_set_local_password(
+        &self,
+        credential_id: &str,
+        upload: &str,
+    ) -> Result<()> {
+        if !matches!(self.source, Source::Trusted(LOCAL_ACTOR)) {
+            return Err(forbidden());
+        }
+        self.write_owner(|tx, actor| {
+            self.repo
+                .opaque
+                .finish_registration(credential_id, upload)?
+                .store(tx, actor)?;
+            tx.execute(
+                "DELETE FROM account_tokens WHERE account_id=?1 AND purpose IN ('session','pair')",
+                [actor],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn invite(&self) -> Result<Credential> {
+        self.write_owner(|tx, actor| {
             issue(
                 tx,
                 actor,
@@ -534,6 +558,7 @@ impl TopicAccess<'_> {
         })
     }
 
+    #[cfg(test)]
     pub fn pairing_code(&self) -> Result<Credential> {
         self.write_user(|tx, actor| {
             issue(tx, actor, "pair", PAIR_SECONDS, Uuid::new_v4().to_string())

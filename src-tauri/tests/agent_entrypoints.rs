@@ -1,5 +1,7 @@
 #![cfg(not(target_os = "android"))]
 
+mod support;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -22,6 +24,7 @@ use std::{
     },
     time::Duration,
 };
+use support::{data, opaque_login, opaque_register, service_rpc};
 use taskrail_lib::{
     agent_mcp::{McpBody, McpService},
     topics::{TopicError, TopicRepository},
@@ -34,6 +37,10 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 
 type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+
+const SERVICE_DB_NAME: &str = "test.sqlite";
+const SERVICE_OWNER_NAME: &str = "Test Owner";
+const SERVICE_OWNER_PASSWORD: &str = "temporary-owner-password";
 
 struct Server {
     url: String,
@@ -324,33 +331,6 @@ impl Drop for LinkedServer {
     }
 }
 
-async fn service_rpc(
-    client: &reqwest::Client,
-    url: &str,
-    token: Option<&str>,
-    action: &str,
-    params: Value,
-) -> reqwest::Response {
-    let mut request = client
-        .post(format!("{url}/api/v1/rpc"))
-        .json(&json!({"action":action,"params":params}));
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    request.send().await.unwrap()
-}
-
-async fn data(response: reqwest::Response) -> Value {
-    let status = response.status();
-    let value: Value = response.json().await.unwrap();
-    assert!(
-        status.is_success(),
-        "HTTP {status}，错误码 {}",
-        value["code"]
-    );
-    value
-}
-
 fn http_client() -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
@@ -362,13 +342,12 @@ fn http_client() -> reqwest::Client {
 
 async fn launch_service(dir: &Path) -> (LinkedServer, String, reqwest::Client, Value) {
     let server_path = env!("CARGO_BIN_EXE_taskrail-server");
-    let password = format!("Test-{}", uuid::Uuid::new_v4());
     let mut server = LinkedServer(
         Command::new(server_path)
             .arg("--db")
-            .arg(dir.join("test.sqlite"))
-            .args(["--bind", "127.0.0.1:0", "--owner", "Test Owner"])
-            .env("TASKRAIL_OWNER_PASSWORD", &password)
+            .arg(dir.join(SERVICE_DB_NAME))
+            .args(["--bind", "127.0.0.1:0", "--owner", SERVICE_OWNER_NAME])
+            .env("TASKRAIL_OWNER_PASSWORD", SERVICE_OWNER_PASSWORD)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -384,17 +363,9 @@ async fn launch_service(dir: &Path) -> (LinkedServer, String, reqwest::Client, V
     assert_eq!(address.host_str(), Some("127.0.0.1"));
 
     let client = http_client();
-    let owner = data(
-        service_rpc(
-            &client,
-            url,
-            None,
-            "login",
-            json!({"name":"Test Owner","password":password}),
-        )
-        .await,
-    )
-    .await;
+    let owner = opaque_login(&client, url, SERVICE_OWNER_NAME, SERVICE_OWNER_PASSWORD)
+        .await
+        .unwrap();
     (server, url.to_owned(), client, owner)
 }
 
@@ -1845,27 +1816,36 @@ async fn cli_and_stdio_share_operations_and_bindings_are_scoped() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn http_mcp_revalidates_the_bearer_for_every_request() {
     let dir = tempfile::tempdir().unwrap();
-    let repo = TopicRepository::open(dir.path().join("db.sqlite")).unwrap();
-    let human = repo
-        .register(
-            &repo.local().invite().unwrap().token,
-            "Human",
-            "temporary-test-password",
-            None,
-        )
-        .unwrap();
-    let executor = repo.local().create_agent("Executor", None).unwrap();
-    let reviewer = repo.local().create_agent("Reviewer", None).unwrap();
+    let (service, url, client, owner) = launch_service(dir.path()).await;
+    let owner_token = owner["session"]["token"].as_str().unwrap();
+    let invite =
+        data(service_rpc(&client, &url, Some(owner_token), "invite", json!({})).await).await;
+    let human = opaque_register(
+        &client,
+        &url,
+        invite["token"].as_str().unwrap(),
+        "Human",
+        "temporary-test-password",
+    )
+    .await;
+    let human_token = human["session"]["token"].as_str().unwrap();
+    drop(service);
+
+    let repo = TopicRepository::open_standalone(
+        dir.path().join(SERVICE_DB_NAME),
+        SERVICE_OWNER_NAME,
+        SERVICE_OWNER_PASSWORD,
+    )
+    .unwrap();
+    let owner_access = repo.session(owner_token);
+    let executor = owner_access.create_agent("Executor", None).unwrap();
+    let reviewer = owner_access.create_agent("Reviewer", None).unwrap();
     let server = start(repo.clone(), None).await;
-    let client = http_client();
     let url = &server.url;
     assert_error(
-        env_cli(url, &human.session.token)
-            .arg("profile")
-            .output()
-            .unwrap(),
+        env_cli(url, human_token).arg("profile").output().unwrap(),
         "FORBIDDEN",
-        &human.session.token,
+        human_token,
     );
     let unauthorized = mcp(&client, url, None, initialize()).await;
     assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
@@ -1877,7 +1857,7 @@ async fn http_mcp_revalidates_the_bearer_for_every_request() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        mcp(&client, url, Some(&human.session.token), initialize())
+        mcp(&client, url, Some(human_token), initialize())
             .await
             .status(),
         StatusCode::FORBIDDEN
@@ -1958,7 +1938,7 @@ async fn http_mcp_revalidates_the_bearer_for_every_request() {
         .await
         .unwrap();
     assert_eq!(origin.status(), StatusCode::FORBIDDEN);
-    repo.local()
+    owner_access
         .rotate_agent_session(&executor.profile.id)
         .unwrap();
     assert_eq!(

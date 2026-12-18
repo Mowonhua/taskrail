@@ -43,6 +43,19 @@ export interface SignedIn {
   session: Credential;
 }
 
+export type RegistrationPolicy = 'closed' | 'invite' | 'open';
+
+export interface ServiceDescription {
+  serviceId: string;
+  registration: RegistrationPolicy;
+  verifiedCertificate?: string | null;
+}
+
+export interface AccountInfo {
+  owner: boolean;
+  hasPassword: boolean;
+}
+
 export type Role = 'viewer' | 'commenter' | 'editor' | 'owner';
 export type ShareableRole = Exclude<Role, 'owner'>;
 
@@ -252,6 +265,32 @@ export class RemoteTopicPort implements TopicPort {
 
 function publicEndpoint({ url, certificate }: RemoteService): RemoteService {
   return { url, certificate };
+}
+
+export async function describeService(target: RemoteService): Promise<ServiceDescription> {
+  const remote = target.certificate?.startsWith('sha256:')
+    ? { url: normalizeServiceUrl(target.url), certificate: target.certificate }
+    : sanitizeRemote(publicEndpoint(target));
+  const info = await serviceCommand<ServiceDescription>('topic_rpc', {
+    request: { action: 'service_info', params: {} }, remote,
+  });
+  if (!info?.serviceId || !['closed', 'invite', 'open'].includes(info.registration) ||
+      (target.certificate && !info.verifiedCertificate)) {
+    throw new TopicError('TOPIC_PROTOCOL', translate('主题服务响应无效。'));
+  }
+  return info;
+}
+
+export function fetchAccountInfo(remote: RemoteService | null): Promise<AccountInfo> {
+  return rpc('account_info', {}, remote);
+}
+
+export function setRegistrationPolicy(registration: RegistrationPolicy, remote: RemoteService | null): Promise<void> {
+  return rpc('set_registration_policy', { registration }, remote);
+}
+
+export function setLocalPassword(password: string): Promise<void> {
+  return rpc('set_local_password', { password });
 }
 
 export function registerAccount(

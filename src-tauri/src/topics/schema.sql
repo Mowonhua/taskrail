@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS account_passwords (
     CHECK (account_id <> 'local')
 );
 
+CREATE TABLE IF NOT EXISTS opaque_server (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    setup BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS opaque_passwords (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    credential_id TEXT NOT NULL UNIQUE,
+    password_file BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS account_tokens (
     id TEXT PRIMARY KEY NOT NULL,
     account_id TEXT NOT NULL REFERENCES accounts(id),

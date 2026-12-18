@@ -65,6 +65,7 @@ export const collaborationMessages: Readonly<Record<string, string>> = {
   "无法保存 Agent 自动注册设置。": "Could not save automatic agent registration settings.",
   "无法切换服务。": "Could not switch services.",
   "无法读取当前服务。": "Could not read the current service.",
+  "主题服务响应无效。": "Invalid response from the topic service.",
   "请先切换到该主题所属的服务。": "Switch to the service that owns this topic first.",
   "已复制到 {service}。": "Copied to {service}.",
   "已导入本机内嵌服务。": "Imported into the local service.",

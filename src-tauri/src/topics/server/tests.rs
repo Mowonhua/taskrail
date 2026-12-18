@@ -131,7 +131,7 @@ async fn agent_events_recheck_sessions_and_wake_only_the_recipient_after_commit(
 }
 
 #[tokio::test]
-async fn loopback_service_requires_pairing_and_releases_the_port() {
+async fn loopback_service_requires_authentication_and_releases_the_port() {
     let dir = tempfile::tempdir().unwrap();
     let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
     let mut service = Service::default();
@@ -150,19 +150,37 @@ async fn loopback_service_requires_pairing_and_releases_the_port() {
         .await
         .unwrap_err();
     assert_eq!(json!(error)["code"], "UNAUTHORIZED");
-    let code = store.repo.local().pairing_code().unwrap();
-    let signed = remote_rpc(
-        json!({"url":url}),
-        json!({"action":"pair","params":{"code":code.token}}),
+    use crate::topics::client::{dispatch, vault::PendingSessions};
+    let pending = PendingSessions::default();
+    let state = Ok(store.clone());
+    let password = "local password";
+    let login = json!({"action":"login","params":{"name":"本机用户","password":password}});
+    assert!(
+        dispatch(&state, &pending, login.clone(), Some(json!({"url":url})))
+            .await
+            .is_err()
+    );
+    dispatch(
+        &state,
+        &pending,
+        json!({"action":"set_local_password","params":{"password":password}}),
+        None,
     )
     .await
     .unwrap();
+    let signed = dispatch(&state, &pending, login, Some(json!({"url":url})))
+        .await
+        .unwrap();
     let remote = json!({"url":url,"token":signed["session"]["token"]});
     assert_eq!(
         remote_rpc(remote.clone(), profile.clone()).await.unwrap()["id"],
         "local"
     );
-    store.repo.local().revoke(&code.info.id).unwrap();
+    store
+        .repo
+        .local()
+        .revoke(signed["session"]["id"].as_str().unwrap())
+        .unwrap();
     assert!(remote_rpc(remote, profile).await.is_err());
     service.stop().await;
     assert!(!service.info().running);
@@ -170,7 +188,7 @@ async fn loopback_service_requires_pairing_and_releases_the_port() {
 }
 
 #[tokio::test]
-async fn pinned_tls_checks_the_selected_certificate_before_sending_a_pair_code() {
+async fn pinned_tls_checks_the_selected_certificate_before_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
     let ip = Ipv4Addr::LOCALHOST;
@@ -200,8 +218,7 @@ async fn pinned_tls_checks_the_selected_certificate_before_sending_a_pair_code()
         Some(acceptor),
         Arc::new(Backend::Embedded(store.clone())),
     ));
-    let code = store.repo.local().pairing_code().unwrap();
-    let request = json!({"action":"pair","params":{"code":code.token}});
+    let request = json!({"action":"service_info","params":{}});
     assert!(
         remote_rpc(json!({"url":url,"certificate":wrong}), request.clone())
             .await
@@ -210,12 +227,11 @@ async fn pinned_tls_checks_the_selected_certificate_before_sending_a_pair_code()
     let signed = remote_rpc(json!({"url":url,"certificate":certificate}), request)
         .await
         .unwrap();
-    assert_eq!(signed["profile"]["id"], "local");
+    assert_eq!(signed["registration"], "invite");
 
     use crate::topics::client::{dispatch, vault::PendingSessions};
     use sha2::{Digest, Sha256};
-    let code = store.repo.local().pairing_code().unwrap();
-    let request = json!({"action":"pair","params":{"code":code.token}});
+    let request = json!({"action":"service_info","params":{}});
     let pin = |der: &str| {
         let digest = Sha256::digest(STANDARD.decode(der).unwrap());
         json!({"url":url,"certificate":format!("sha256:{}", STANDARD.encode(digest))})
@@ -235,16 +251,30 @@ async fn pinned_tls_checks_the_selected_certificate_before_sending_a_pair_code()
     assert!(remote_rpc(pin(&certificate), profile.clone())
         .await
         .is_err());
-    let remote = json!({"url":url,"certificate":certificate,"token":signed["session"]["token"]});
-    assert_eq!(remote_rpc(remote, profile).await.unwrap()["id"], "local");
+    let registration = json!({"action":"register","params":{
+        "name":"测试用户", "password":"temporary-password",
+        "invite": state.as_ref().unwrap().repo.local().invite().unwrap().token
+    }});
+    let account = dispatch(
+        &state,
+        &pending,
+        registration,
+        Some(json!({"url":url,"certificate":certificate})),
+    )
+    .await
+    .unwrap();
+    let remote = json!({"url":url,"certificate":certificate,"token":account["session"]["token"]});
+    assert_eq!(
+        remote_rpc(remote, profile).await.unwrap()["name"],
+        "测试用户"
+    );
     server.abort();
     let _ = server.await;
 }
 
 #[tokio::test]
 async fn proxy_rejects_unsafe_targets_and_does_not_follow_redirects() {
-    let request =
-        json!({"action":"login","params":{"name":"测试","password":"temporary-password"}});
+    let request = json!({"action":"service_info","params":{}});
     for remote in [
         json!({"url":"http://192.168.1.1"}),
         json!({"url":"http://127.0.0.1","certificate":"base64"}),
