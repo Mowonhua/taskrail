@@ -143,7 +143,7 @@ describe('远端主题缓存', () => {
     const restart = new OfflineTopicPort(options);
     expect(await restart.read(id)).toEqual(second);
     vi.spyOn(port, 'list').mockRejectedValueOnce(network);
-    expect(await restart.list()).toMatchObject([{ id }]);
+    expect(await restart.list()).toMatchObject([{ id, updateOrder: base.updateOrder }]);
     for (const scope of [id + ':other', 'other:account']) {
       const other = new OfflineTopicPort({ ...options, scope });
       await expect(other.read(id)).rejects.toEqual(network);

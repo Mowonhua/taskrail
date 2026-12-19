@@ -30,6 +30,11 @@ interface CachedSummary extends TopicSummary {
   pending: boolean;
 }
 
+export function topicSummary(doc: TopicSummary): TopicSummary {
+  const { id, name, icon, archived, revision, updateOrder } = doc;
+  return { id, name, icon, archived, revision, updateOrder };
+}
+
 const queues = new Map<string, Promise<unknown>>();
 
 export class TopicCache {
@@ -101,8 +106,7 @@ export class TopicCache {
     await this.transaction('readwrite', (rows, operations, summaries) => {
       if (operationId && receipt) operations.put(receipt, [entry.id, operationId]);
       if (entry.remote) {
-        const { id, name, icon, archived, revision } = entry.remote;
-        summaries.put({ id, name, icon, archived, revision, pending: !!entry.draft && !entry.draft.blocked });
+        summaries.put({ ...topicSummary(entry.remote), pending: !!entry.draft && !entry.draft.blocked });
       }
       return rows.put(entry);
     });

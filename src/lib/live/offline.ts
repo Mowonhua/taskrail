@@ -1,6 +1,6 @@
 import { TopicError, topicErrorCode } from '../topics/errors';
 import type { CreateTopicInput, SaveTopicInput, TaskAnchor, TopicDocument, TopicPort, TopicSummary, UpdateTopicInput } from '../topics/types';
-import { TopicCache, type Entry } from './cache';
+import { TopicCache, topicSummary, type Entry } from './cache';
 import { mergeTopic, sameBody } from './merge';
 import { revoked, type GrantedSave, type LiveClient, type LiveDocument, type LiveRole } from './protocol';
 
@@ -16,11 +16,6 @@ export interface OfflineOptions {
   onSaved?: (doc: TopicDocument) => void;
 }
 
-function summary(doc: TopicSummary): TopicSummary {
-  const { id, name, icon, archived, revision } = doc;
-  return { id, name, icon, archived, revision };
-}
-
 function snapshotAnchors(anchors: readonly TaskAnchor[]) {
   return anchors.map(({ id, from, marker, to, parentId }) => ({ id, from, marker, to, parentId }));
 }
@@ -28,7 +23,7 @@ function snapshotAnchors(anchors: readonly TaskAnchor[]) {
 function snapshot(id: string, doc: TopicDocument): TopicDocument {
   if (doc.id !== id || !Number.isSafeInteger(doc.revision) || doc.revision < 1 || typeof doc.text !== 'string'
     || !Array.isArray(doc.anchors)) throw new TopicError('TOPIC_INVALID', '主题版本或标识无效。');
-  return { ...summary(doc), text: doc.text, anchors: snapshotAnchors(doc.anchors) };
+  return { ...topicSummary(doc), text: doc.text, anchors: snapshotAnchors(doc.anchors) };
 }
 
 function canEdit(role?: LiveRole) {
@@ -128,7 +123,7 @@ export class OfflineTopicPort implements TopicPort {
         check();
         if (topicErrorCode(error) !== 'TOPIC_NETWORK') throw error;
         this.connection(true);
-        return rows.map(summary);
+        return rows.map(topicSummary);
       }
       check();
       this.connection(false);
@@ -188,7 +183,7 @@ export class OfflineTopicPort implements TopicPort {
       const updated = await this.options.port.update(data);
       check();
       if (entry?.remote?.revision === data.expectedRevision) {
-        entry.remote = { ...entry.remote, ...summary(updated) };
+        entry.remote = { ...entry.remote, ...topicSummary(updated) };
         await this.cache.put(entry);
       }
       this.connection(false);
@@ -273,7 +268,7 @@ export class OfflineTopicPort implements TopicPort {
       const accepted = sameBody(result, local) ? result : local;
       if (entry.draft) {
         entry.draft.request = undefined;
-        await this.cache.put(entry, operationId, { digest: hash, summary: summary(accepted) });
+        await this.cache.put(entry, operationId, { digest: hash, summary: topicSummary(accepted) });
       }
       return accepted;
     });
@@ -414,7 +409,7 @@ export class OfflineTopicPort implements TopicPort {
     entry.remote = remote;
     entry.draft = undefined;
     const result = sameBody(local, remote) ? remote : local;
-    const receipt = request && { digest: request.digest, summary: summary(result) };
+    const receipt = request && { digest: request.digest, summary: topicSummary(result) };
     await this.cache.put(entry, request?.operationId, receipt);
     check();
     this.baselines.set(entry.id, [{ revision: remote.revision, grantId: entry.grantId }]);
