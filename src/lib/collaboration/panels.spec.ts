@@ -390,7 +390,11 @@ describe('服务与连接', () => {
     expect(target.querySelector('.toast')).toBeNull();
     expect(onProfileUpdated).toHaveBeenCalledWith({ remote: null, connectionId: 'local', profile: updated });
     expect(requests.at(-1)).toEqual({ action: 'update_profile', params: { name: updated.name, avatar: updated.avatar }, remote: null });
-    button('签发邀请码').closest('details')!.querySelector('summary')!.click();
+    expect(findButton('签发邀请码')).toBeUndefined();
+    await unmount(component);
+    component = mount(ServicePanel, { target, props: serviceProps() });
+    await displayed('签发邀请码');
+    expand('邀请码');
     await vi.waitFor(() => expect(requests.at(-1)?.action).toBe('credentials'));
     replies.credentials = [invitation];
     click('签发邀请码');
@@ -756,7 +760,8 @@ describe('服务与连接', () => {
       ...serviceProps(), directory, activeConnectionId: alice.id, connections: [alice, bob], onSessionsRevoked,
     } });
     await displayed('用户管理');
-    expand('用户管理');
+    click('用户管理');
+    expect(target.querySelector('.tr-subpage h3')?.textContent).toBe('用户管理');
     await displayed('禁用账户');
     expect(requests.at(-1)).toEqual({ action: 'users', params: {}, remote });
     expect(target.textContent).toContain(guest.name);
@@ -802,7 +807,8 @@ describe('服务与连接', () => {
       get directory() { return selected.current; }, get activeConnectionId() { return active.current; },
     } });
     await displayed('用户管理');
-    expand('用户管理');
+    click('用户管理');
+    expect(target.querySelector('.tr-subpage h3')?.textContent).toBe('用户管理');
     await displayed('撤销全部会话');
     click('撤销全部会话');
     clickDialog('确认撤销');
@@ -826,6 +832,8 @@ describe('服务与连接', () => {
       ...props, directory, activeConnectionId: alice.id, connections: [alice],
     } });
     await displayed('注册策略');
+    expect(button('开放注册').closest('details')?.open).toBe(false);
+    expand('注册');
     click('开放注册');
     await vi.waitFor(() => expect(button('开放注册').getAttribute('aria-pressed')).toBe('true'));
     expect(requests.at(-1)).toEqual({ action: 'set_registration_policy', params: { registration: 'open' }, remote });
@@ -835,6 +843,7 @@ describe('服务与连接', () => {
       ...props, desktop: true, directory, activeConnectionId: '', agentRegistrationEnabled: true, onSetAgentRegistration: vi.fn(),
     } });
     await displayed('仅本机');
+    expand('注册');
     expect(findButton('开放注册')).toBeUndefined();
     expect(target.querySelector('#agent-auto-registration')).toMatchObject({ checked: false, disabled: true });
   });
@@ -845,9 +854,10 @@ describe('服务与连接', () => {
     replies.invite = invitation;
     replies.credentials = [invitation];
     component = mount(ServicePanel, { target, props: {
-      ...serviceProps(), page: 'account', directory, activeConnectionId: alice.id, connections: [alice],
+      ...serviceProps(), page: 'services', directory, activeConnectionId: alice.id, connections: [alice],
     } });
     await displayed('签发邀请码');
+    expand('邀请码');
     click('签发邀请码');
     await vi.waitFor(() => expect(button('复制邀请信息').disabled).toBe(false));
     click('复制邀请信息');

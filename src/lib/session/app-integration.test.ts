@@ -3276,7 +3276,10 @@ describe('主界面多服务接线', () => {
   }
 
   function registrationSwitch(): HTMLInputElement {
-    return document.querySelector<HTMLInputElement>('#agent-auto-registration')!;
+    const control = document.querySelector<HTMLInputElement>('#agent-auto-registration')!;
+    const registration = control.closest('details')!;
+    if (!registration.open) registration.querySelector('summary')!.click();
+    return control;
   }
 
   function currentServiceRow(): string | undefined {

@@ -110,12 +110,13 @@
   const working = $derived(saving || readingAvatar);
   let error = $state('');
   let scope = $state.raw<AbortSignal>(AbortSignal.abort());
-  let subpage = $state<'connect' | 'profile' | 'password' | null>(null);
+  let subpage = $state<'connect' | 'profile' | 'password' | 'users' | null>(null);
   const connectTitle = $derived(page === 'account' ? $t('添加账户') : $t('添加服务'));
   const passwordTitle = $derived(activeConnection?.kind === 'remote'
     ? $t('修改密码')
     : accountInfo?.hasPassword ? $t('重设密码') : $t('设置密码'));
   const detailTitle = $derived.by(() => {
+    if (subpage === 'users') return $t('用户管理');
     if (subpage === 'profile') return $t('编辑资料');
     if (subpage === 'password') return passwordTitle;
     return subpage === 'connect' ? connectTitle : '';
@@ -178,7 +179,7 @@
   $effect(() => {
     const signal = getAbortSignal();
     serviceInfo = null;
-    if (!native || !desktop || (page !== 'services' && !embedded)) return;
+    if (!native || !desktop || page !== 'services') return;
     void serviceQueryRetry;
     initializing = true;
     void getTopicServiceInfo().then(info => {
@@ -336,7 +337,7 @@
   function passwordSaved(): void {
     if (accountInfo) accountInfo = { ...accountInfo, hasPassword: true };
     const sessionId = activeConnection?.kind === 'remote' ? activeConnection.sessionId : null;
-    credentials = credentials.filter(item => item.purpose === 'invite' || item.id === sessionId);
+    credentials = credentials.filter(item => item.id === sessionId);
     navigate(null);
   }
 
@@ -445,6 +446,10 @@
         </button>
       </div>
     </form>
+  {:else if subpage === 'users'}
+    {#if accountInfo?.owner && activeConnection}
+      <ServiceUsers connection={activeConnection} {working} {runTask} bind:error {onSessionsRevoked} />
+    {/if}
   {:else if subpage === 'password' && activeConnection}
     <AccountSecurity connection={activeConnection} {working} {runTask} bind:error onSaved={passwordSaved} />
   {:else if page === 'account'}
@@ -597,44 +602,57 @@
     {/each}
   </div>
 
-  {#if accountInfo?.owner && registration}
-    <div class="tr-collab-row tr-service-setting">
-      <ProjectIcon icon="lucide:user-plus" />
-      <div class="tr-collab-row-text"><strong>{$t('注册策略')}</strong></div>
-      <div class="tr-collab-actions">
-        <div class="tr-service-modes" role="group" aria-label={$t('注册策略')}>
-          {#each policies as policy (policy.value)}
-            <button type="button" class="tr-collab-btn" aria-pressed={registration === policy.value}
-              disabled={working} onclick={() => changePolicy(policy.value)}>{$t(policy.label)}</button>
-          {/each}
-        </div>
-      </div>
-    </div>
+  {#if accountInfo?.owner && activeConnection}
+    <button type="button" class="tr-agent-profile-link" disabled={working} onclick={() => navigate('users')}>
+      <ProjectIcon icon="lucide:users" />{$t('用户管理')}
+      <ProjectIcon icon="lucide:chevron-right" />
+    </button>
+    {#if canInvite}
+      {#key scope}
+        <AccountCredentials connection={activeConnection} invites {shareUrls}
+          certificate={embedded ? serviceInfo?.certificate : current.certificate} {working} {runTask}
+          bind:error bind:credentials {beforeLeave} {removeSession} />
+      {/key}
+    {/if}
   {/if}
 
-  {#if accountInfo?.owner && activeConnection}
-    {#key scope}
-      <ServiceUsers connection={activeConnection} {working} {runTask} bind:error {onSessionsRevoked} />
-    {/key}
+  {#if desktop || (accountInfo?.owner && registration)}
+    <details class="tr-collab-details">
+      <summary><ProjectIcon icon="lucide:user-plus" />{$t('注册')}</summary>
+      {#if accountInfo?.owner && registration}
+        <div class="tr-collab-row tr-service-setting">
+          <div class="tr-collab-row-text"><strong>{$t('注册策略')}</strong></div>
+          <div class="tr-collab-actions">
+            <div class="tr-service-modes" role="group" aria-label={$t('注册策略')}>
+              {#each policies as policy (policy.value)}
+                <button type="button" class="tr-collab-btn" aria-pressed={registration === policy.value}
+                  disabled={working} onclick={() => changePolicy(policy.value)}>{$t(policy.label)}</button>
+              {/each}
+            </div>
+          </div>
+        </div>
+      {/if}
+      {#if desktop}
+        {@const registrationDisabled = !activeConnection || working || agentRegistrationEnabled === undefined || !onSetAgentRegistration}
+        <div class="tr-collab-row tr-service-setting">
+          <label class="tr-collab-row-text" for="agent-auto-registration"><strong>{$t('允许 Agent 自动注册')}</strong></label>
+          <div class="settings-switch-control tr-collab-actions">
+            <label class="settings-switch" class:settings-switch-disabled={registrationDisabled}>
+              <input id="agent-auto-registration" type="checkbox" role="switch" checked={!!activeConnection && !!agentRegistrationEnabled}
+                disabled={registrationDisabled} onchange={event => {
+                  const enabled = event.currentTarget.checked;
+                  event.currentTarget.checked = agentRegistrationEnabled ?? false;
+                  if (onSetAgentRegistration) void runTask(() => onSetAgentRegistration(activeConnectionId, enabled));
+                }} />
+              <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+      {/if}
+    </details>
   {/if}
 
   {#if desktop}
-    {@const registrationDisabled = !activeConnection || working || agentRegistrationEnabled === undefined || !onSetAgentRegistration}
-    <div class="tr-collab-row tr-service-setting">
-      <ProjectIcon icon="lucide:bot" />
-      <label class="tr-collab-row-text" for="agent-auto-registration"><strong>{$t('允许 Agent 自动注册')}</strong></label>
-      <div class="settings-switch-control tr-collab-actions">
-        <label class="settings-switch" class:settings-switch-disabled={registrationDisabled}>
-          <input id="agent-auto-registration" type="checkbox" role="switch" checked={!!activeConnection && !!agentRegistrationEnabled}
-            disabled={registrationDisabled} onchange={event => {
-              const enabled = event.currentTarget.checked;
-              event.currentTarget.checked = agentRegistrationEnabled ?? false;
-              if (onSetAgentRegistration) void runTask(() => onSetAgentRegistration(activeConnectionId, enabled));
-            }} />
-          <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
     <div class="tr-collab-row tr-service-setting">
       <ProjectIcon icon="lucide:network" />
       <div class="tr-collab-row-text">
@@ -721,8 +739,7 @@
     {/if}
 
     {#if activeConnection}
-      <AccountCredentials connection={activeConnection} {canInvite} {shareUrls}
-        certificate={embedded ? serviceInfo?.certificate : current.certificate} {working} {runTask}
+      <AccountCredentials connection={activeConnection} {working} {runTask}
         bind:error bind:credentials {beforeLeave} {removeSession} />
       {#if activeConnection.kind === 'remote'}
         <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger tr-sign-out"

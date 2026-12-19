@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from '../i18n';
-  import ProjectIcon from '../ProjectIcon.svelte';
+  import { onMount } from 'svelte';
   import AccountAvatar from './AccountAvatar.svelte';
   import ActionDialog from './ActionDialog.svelte';
   import { listUsers, revokeUserSessions, setUserDisabled, type ServiceUser } from './client';
@@ -27,10 +27,10 @@
     pending = next;
   }
 
-  function load(event: Event): void {
-    if (!(event.currentTarget as HTMLDetailsElement).open) return;
+  onMount(load);
+
+  function load(): void {
     void runTask(async signal => {
-      users = undefined;
       const result = await listUsers(connection.remote);
       if (signal.aborted) return;
       users = result.filter(({ profile }) => profile.kind === 'user' && profile.id !== connection.profile.id);
@@ -55,37 +55,36 @@
   }
 </script>
 
-<details class="tr-collab-details" ontoggle={load}>
-  <summary><ProjectIcon icon="lucide:users" />{$t('用户管理')}</summary>
-  <div class="tr-collab-details-body">
-    {#if users?.length === 0}
-      <p class="tr-collab-note">{$t('暂无其他用户')}</p>
-    {:else if users}
-      <div class="tr-collab-list">
-        {#each users as user (user.profile.id)}
-          {@const action = user.disabled ? 'enable' : 'disable'}
-          <div class="tr-collab-row">
-            <div class="tr-collab-row-main">
-              <AccountAvatar name={user.profile.name} avatar={user.profile.avatar} size="sm" />
-              <div class="tr-collab-row-text">
-                <strong>{user.profile.name}</strong>
-                {#if user.disabled}<span>{$t('已禁用')}</span>{/if}
-              </div>
-            </div>
-            <div class="tr-collab-actions">
-              <button type="button" class="tr-collab-btn" disabled={working}
-                onclick={() => setConfirmation({ user, action })}>
-                {actions[action].title}
-              </button>
-              <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger" disabled={working}
-                onclick={() => setConfirmation({ user, action: 'revoke' })}>{actions.revoke.title}</button>
-            </div>
+{#if users?.length === 0}
+  <p class="tr-collab-note">{$t('暂无其他用户')}</p>
+{:else if users}
+  <div class="tr-collab-list">
+    {#each users as user (user.profile.id)}
+      {@const action = user.disabled ? 'enable' : 'disable'}
+      <div class="tr-collab-row">
+        <div class="tr-collab-row-main">
+          <AccountAvatar name={user.profile.name} avatar={user.profile.avatar} size="sm" />
+          <div class="tr-collab-row-text">
+            <strong>{user.profile.name}</strong>
+            {#if user.disabled}<span>{$t('已禁用')}</span>{/if}
           </div>
-        {/each}
+        </div>
+        <div class="tr-collab-actions">
+          <button type="button" class="tr-collab-btn" disabled={working}
+            onclick={() => setConfirmation({ user, action })}>
+            {actions[action].title}
+          </button>
+          <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger" disabled={working}
+            onclick={() => setConfirmation({ user, action: 'revoke' })}>{actions.revoke.title}</button>
+        </div>
       </div>
-    {/if}
+    {/each}
   </div>
-</details>
+{:else if working}
+  <p class="tr-collab-note">{$t('正在加载…')}</p>
+{:else}
+  <button type="button" class="tr-collab-btn" onclick={load}>{$t('重试')}</button>
+{/if}
 
 {#if pending}
   {@const name = pending.user.profile.name}
