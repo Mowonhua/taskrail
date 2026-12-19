@@ -63,18 +63,25 @@ fn command() -> Command {
                 .value_name("UUID")
                 .help("按独立绑定 ID 配对或恢复 Bot 身份")));
     for action in ACTIONS {
-        command = command.subcommand(
-            Command::new(action.name)
-                .about(action.summary)
-                .long_about(action.description)
-                .after_help(action.parameters_help())
-                .arg(
-                    Arg::new("json")
-                        .long("json")
-                        .action(ArgAction::SetTrue)
-                        .help("从标准输入读取参数 JSON 对象"),
-                ),
-        );
+        let mut subcommand = Command::new(action.name)
+            .about(action.summary)
+            .long_about(action.description)
+            .after_help(action.parameters_help())
+            .arg(
+                Arg::new("json")
+                    .long("json")
+                    .action(ArgAction::SetTrue)
+                    .help("从标准输入读取参数 JSON 对象"),
+            );
+        if action.name == "rename" {
+            subcommand = subcommand.arg(
+                Arg::new("name")
+                    .value_name("新名称")
+                    .required_unless_present("json")
+                    .conflicts_with("json"),
+            );
+        }
+        command = command.subcommand(subcommand);
     }
     command
 }
@@ -168,6 +175,9 @@ async fn run_command() -> Result<(), ToolError> {
         .map(|action| {
             let parameters = if params.get_flag("json") {
                 read_parameters()?
+            } else if name == "rename" {
+                let name = params.get_one::<String>("name").expect("必填新名称");
+                Map::from_iter([("name".into(), Value::String(name.clone()))])
             } else {
                 Map::new()
             };

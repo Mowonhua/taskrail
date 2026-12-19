@@ -4,23 +4,24 @@
 
 ## F-AGT-001 Agent 命令行与工作区连接管理
 
-提供 `taskrail-agent` 命令行入口，支持环境变量注入与按工作区及服务源隔离的本机连接绑定（`connect`/`disconnect`/`unregister`），在验证 Agent 身份、校验固定 TLS 证书并拒绝重定向后通过 `--json` 调用 16 项委托与评论操作并脱敏令牌。
+提供 `taskrail-agent` 命令行入口，支持环境变量注入与按工作区及服务源隔离的本机连接绑定（`connect`/`disconnect`/`unregister`），在验证 Agent 身份、校验固定 TLS 证书并拒绝重定向后通过 `--json` 调用 17 项 Agent 操作并脱敏令牌。
 
 ### 行为规则
 
 - S-01 `connect` 仅从标准输入管道读取令牌并验证 Agent 身份，按规范化工作区路径与服务源持久化到外部配置目录（绑定仅保存服务标识、Agent ID 与令牌，直连服务地址与证书存于独立服务配置），stdout 仅输出 `Profile` 且不回显令牌；未绑定该服务的工作区访问返回 `AGENT_CONFIG_ERROR`。
-- S-02 顶层与子命令 `--help` 说明命令、参数与 `--json` 用法（`comments --help` 另列自动选取条件、排序与分页限制）；命令行支持 16 项 Agent 操作并在 stdout 输出 RPC 数据（委托图片保存到本机缓存并返回绝对路径）；`resume` 递增 `fence`，旧 `fence` 心跳返回 `STALE_LEASE`。
+- S-02 顶层与子命令 `--help` 说明命令、参数与 `--json` 用法（`comments --help` 另列自动选取条件、排序与分页限制）；命令行支持 17 项 Agent 操作并在 stdout 输出 RPC 数据（委托图片保存到本机缓存并返回绝对路径）；`resume` 递增 `fence`，旧 `fence` 心跳返回 `STALE_LEASE`。
 - S-03 环境变量模式拒绝非 Agent 会话（返回 `FORBIDDEN`）；连接局域网 HTTPS 前先校验固定 DER 证书精确匹配与证书链，不匹配者在发出令牌前即以 `CONNECTION_FAILED` 中止；遇到 HTTP 重定向以 `UNEXPECTED_REDIRECT` 拒绝且不跟随。
 - S-04 `disconnect` 移除本机绑定并返回 `null`；`TASKRAIL_AGENT_CONFIG_DIR` 拒绝含 `..` 或位于 Git 工作树内的路径；`connect` 拒绝交互式终端输入；设置 `TASKRAIL_AGENT_TOKEN` 时禁止同时使用 `--url`、`connect` 或 `disconnect`；服务端返回与绑定不符的 Agent ID 时返回 `AGENT_IDENTITY_MISMATCH`。
 - S-05 `taskrail-agent unregister --binding <UUID>` 仅使用对应已配对本机绑定注销自身（不读环境会话或工作区），桌面端更换回环端口后仍可注销并释放名称；成功后清理对应凭证并返回仅移除该绑定 MCP 配置的指引（`--json` 含 `agentId`、`bindingId`、`unregistered`、`credentialsRemoved`、`guide`），不改写宿主配置也不新增 MCP 工具。
+- S-06 CLI 支持 `rename <新名称>` 或 `rename --json` 从标准输入读取 `{name}`。两种 MCP 提供 `taskrail_rename`，只接受必填的 `name`，成功返回更新后的身份资料。
 
 ## F-AGT-002 STDIO MCP 接入
 
-通过 `taskrail-agent mcp [--binding <UUID>]` 为独立 Bot 提供私密配对与身份恢复，省略绑定参数时沿用环境或工作区配置，对 16 项业务工具执行严格具名参数校验、结构化返回与令牌脱敏。
+通过 `taskrail-agent mcp [--binding <UUID>]` 为独立 Bot 提供私密配对与身份恢复，省略绑定参数时沿用环境或工作区配置，对 17 项业务工具执行严格具名参数校验、结构化返回与令牌脱敏。
 
 ### 行为规则
 
-- S-01 完成 `initialize` 与 `tools/list` 后暴露 16 项 `taskrail_<action>` 工具（不暴露委托发起、读主题、建 Agent 等用户能力），`inputSchema` 禁止未知字段，与 CLI 共用业务校验与分派，默认在 `structuredContent.data` 返回精简结果、`content` 返回摘要，含视觉附件的接取、详情或评论查询另附编号、正文和图片块。
+- S-01 完成 `initialize` 与 `tools/list` 后暴露 17 项 `taskrail_<action>` 工具（不暴露委托发起、读主题、建 Agent 等用户能力），`inputSchema` 禁止未知字段，与 CLI 共用业务校验与分派，默认在 `structuredContent.data` 返回精简结果、`content` 返回摘要，含视觉附件的接取、详情或评论查询另附编号、正文和图片块。
 - S-02 传入未知参数或缺失必填字段返回 `INVALID_ARGUMENT`；传入旧 `assignmentId` 或过期 `fence` 返回 `STALE_LEASE` 且标记 `isError: true`；非指定验收者调用 `taskrail_accept` 返回 `TOPIC_FORBIDDEN`。
 - S-03 响应体意外出现当前会话令牌时自动脱敏为 `[已隐藏]`；服务端撤销该 Agent 会话后，既有 STDIO 进程后续调用立即返回 `UNAUTHORIZED`。
 - S-04 仅未配对的 STDIO 绑定在初始化说明中提示调用 `taskrail_pair`，已配对重连省略该提示；全新 UUID 仅允许通过本地 `taskrail_pair` 提交服务地址、配对码与可选证书且仅可兑换一次，成功后同进程可继续调用业务工具；HTTP 与普通 STDIO 不开放配对工具。
@@ -38,7 +39,7 @@
 
 ### 行为规则
 
-- S-01 `/mcp` 以无状态 JSON 模式处理 `initialize`、`tools/list` 与 `tools/call`（不发放 `Mcp-Session-Id`），与 `/api/v1/rpc` 共用业务分派并按当前 Bearer 身份执行 16 项 `taskrail_<action>` 工具，与 STDIO 共用精简输出及 `textOnly` 选项。
+- S-01 `/mcp` 以无状态 JSON 模式处理 `initialize`、`tools/list` 与 `tools/call`（不发放 `Mcp-Session-Id`），与 `/api/v1/rpc` 共用业务分派并按当前 Bearer 身份执行 17 项 `taskrail_<action>` 工具，与 STDIO 共用精简输出及 `textOnly` 选项。
 - S-02 每次请求前置校验 `Authorization: Bearer`：缺失、非法或已轮换令牌返回 `401 UNAUTHORIZED` 并附 `WWW-Authenticate: Bearer`，人类会话返回 `403 FORBIDDEN`，单 Agent 令牌轮换不影响其他 Agent。
 - S-03 拒绝非公布源 `Origin`（`403 FORBIDDEN`）与未知工具参数（`INVALID_ARGUMENT`），越权读取或执行者自验返回 `TOPIC_FORBIDDEN`，指定验收 Agent 经 `/mcp` 调用 `taskrail_accept` 将已交付委托转为 `completed`。
 - S-04 `/mcp` 与 `/api/v1/rpc` 共享监听器 32 并发连接、30 秒超时与 8 并发任务信号量（满载返回 `503 TOPIC_LOCKED`），拒绝重复 `Host`/`Origin` 头（`403 FORBIDDEN`），响应附带 `Cache-Control: no-store` 且令牌脱敏为 `[已隐藏]`。

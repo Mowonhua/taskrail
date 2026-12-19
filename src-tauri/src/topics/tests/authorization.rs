@@ -397,6 +397,8 @@ fn agent_grants_are_independent_of_membership_and_of_each_other() {
     let id = &issued.profile.id;
     let agent = repo.session(&issued.session.token);
     assert_eq!(agent.profile().unwrap().kind, AccountKind::Agent);
+    denied(user.rename_self("改名"));
+    denied(agent.update_agent(id, "改名", None));
     assert!(owner.find_user("小墨").unwrap().is_none());
     let candidates = owner.agent_grant_candidates(id).unwrap();
     assert_eq!(candidates.len(), 1);

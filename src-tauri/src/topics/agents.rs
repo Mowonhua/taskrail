@@ -164,6 +164,17 @@ impl TopicAccess<'_> {
         })
     }
 
+    pub(super) fn rename_self(&self, name: &str) -> Result<Profile> {
+        self.repo.write(|tx| {
+            let (actor, kind) = self.identity(tx)?;
+            if kind != AccountKind::Agent {
+                return Err(forbidden());
+            }
+            let current = profile(tx, &actor)?;
+            set_profile(tx, &actor, name, current.avatar.as_deref())
+        })
+    }
+
     pub fn update_agent(&self, agent: &str, name: &str, avatar: Option<&str>) -> Result<Profile> {
         self.write_user(|tx, actor| {
             require_manager(tx, actor, agent)?;

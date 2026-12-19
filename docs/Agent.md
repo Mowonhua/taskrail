@@ -116,7 +116,7 @@
 
 ## 三种接入方式与调用形状
 
-`taskrail-agent` 二进制仅支持桌面平台。STDIO MCP（默认）、Streamable HTTP MCP 与 CLI 复用同一套 16 项业务操作定义与服务端业务事务校验。
+`taskrail-agent` 二进制仅支持桌面平台。STDIO MCP（默认）、Streamable HTTP MCP 与 CLI 复用同一套 17 项业务操作定义与服务端业务事务校验。
 
 ### 1. STDIO MCP（默认，`taskrail-agent mcp`）
 
@@ -130,8 +130,8 @@ taskrail-agent mcp --binding <UUID>
 
 - **参数与环境规则**：`--binding <UUID>` 模式会忽略旧环境变量（`TASKRAIL_AGENT_TOKEN`、`TASKRAIL_AGENT_URL`、`TASKRAIL_AGENT_CERTIFICATE`、`TASKRAIL_AGENT_WORKSPACE`），拒绝同时显式传入 `--url` 或 `--workspace`，但仍沿用 `TASKRAIL_AGENT_CONFIG_DIR` 覆盖本地存储根目录。
 - **配对来源与工具可见性**：
-  - **经 `taskrail-agent register` 完成自主注册**：CLI 已在注册阶段自动完成配对并落存本地凭证，宿主按返回的 `mcpServers.taskrail`（`command` 为当前 CLI 绝对路径，`args` 为 `["mcp", "--binding", "<UUID>"]`）挂载后直接调用 `taskrail_profile` 核验身份即可使用 16 项业务工具，无需再调用 `taskrail_pair`。
-  - **经桌面端手动复制接入指引（首次需 `taskrail_pair`）**：配对前，工具列表包含 16 项业务工具及本地 `taskrail_pair`，此时调用任何业务工具均返回 `PAIRING_REQUIRED`。宿主调用 `taskrail_pair` 仅传入 `{url, code, certificate?}`（`url` 为服务根地址；局域网自签名 HTTPS 附带 base64 编码的 DER `certificate`）。配对成功返回 `paired: true` 与 `agent` 信息；配对后重新列举工具仅保留 16 项业务工具，随后调用 `taskrail_profile` 核验返回的 `id` 与目标 Agent 一致即可正常使用。
+  - **经 `taskrail-agent register` 完成自主注册**：CLI 已在注册阶段自动完成配对并落存本地凭证，宿主按返回的 `mcpServers.taskrail`（`command` 为当前 CLI 绝对路径，`args` 为 `["mcp", "--binding", "<UUID>"]`）挂载后直接调用 `taskrail_profile` 核验身份即可使用 17 项业务工具，无需再调用 `taskrail_pair`。
+  - **经桌面端手动复制接入指引（首次需 `taskrail_pair`）**：配对前，工具列表包含 17 项业务工具及本地 `taskrail_pair`，此时调用任何业务工具均返回 `PAIRING_REQUIRED`。宿主调用 `taskrail_pair` 仅传入 `{url, code, certificate?}`（`url` 为服务根地址；局域网自签名 HTTPS 附带 base64 编码的 DER `certificate`）。配对成功返回 `paired: true` 与 `agent` 信息；配对后重新列举工具仅保留 17 项业务工具，随后调用 `taskrail_profile` 核验返回的 `id` 与目标 Agent 一致即可正常使用。
 - **本地凭证持久化、刷新与重配对（运行 Bot 的机器）**：
   - **Windows**：默认保存在 `%LOCALAPPDATA%\app.taskrail.desktop\agent-connections\stdio\<UUID>.dpapi`（当前用户级 DPAPI 加密）。
   - **非 Windows**：默认保存在原 CLI 存储根目录下的 `stdio/<UUID>.json`（用户私有 `0600`）。两种平台均可用 `TASKRAIL_AGENT_CONFIG_DIR` 覆盖存储根。
@@ -172,7 +172,7 @@ taskrail-agent mcp --binding <UUID>
   - `MCP-Protocol-Version`：MCP `2026-07-28` 可直接发现与调用工具；`2025-11-25` 及之前版本仍须先完成 `initialize` 握手并按协商结果传递该请求头。
 - **来源与证书校验**：服务端按监听器公布地址校验 `Host` 与 `Origin` 请求头，拒绝重复 `Host`/`Origin` 或非预期 `Origin`（返回 `403 FORBIDDEN`）。局域网 HTTPS 客户端须信任服务公布的自签名证书。
 - **双重校验**：HTTP 接入层先校验会话确属 Agent，移除 `Authorization` 头后转交 MCP 处理，最终在阻塞线程中通过统一 `Rpc::parse` 与业务事务再次核验会话与委托权限。
-- **工具名与返回形状**：与 STDIO MCP 的业务工具、参数校验、精简返回及 `textOnly: true` 纯文本模式完全一致（复用 16 项 `taskrail_<action>` 工具，默认 `content` 返回简短摘要、`structuredContent.data` 返回精简结果，失败返回 `structuredContent.error` 并置 `isError: true`）；直接调用 `/api/v1/rpc` 仍保持原有完整 RPC 返回不变。
+- **工具名与返回形状**：与 STDIO MCP 的业务工具、参数校验、精简返回及 `textOnly: true` 纯文本模式完全一致（复用 17 项 `taskrail_<action>` 工具，默认 `content` 返回简短摘要、`structuredContent.data` 返回精简结果，失败返回 `structuredContent.error` 并置 `isError: true`）；直接调用 `/api/v1/rpc` 仍保持原有完整 RPC 返回不变。
 
 ### 3. 命令行（`taskrail-agent`，含 `register`、`unregister`、`notify` 与原有 CLI）
 
@@ -307,15 +307,16 @@ Taskrail 主动通知默认纳入本机自主注册与手动接入两种指引�
   - 按顺序处理整个收件箱时，仍可调用 `taskrail_ack {"through": <id>}` 累计确认 `id <= through`（`eventId` 与 `through` 二选一）。
   - `ack` 仅确认收件箱定向事件，与 `comments` 的阅读版本及 `changes` 同步游标相互独立。
 
-## 16 项 Agent 操作与调用契约
+## 17 项 Agent 操作与调用契约
 
-STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 16 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建、管理或注销 Agent 的能力，也不新增注销或通知 MCP 工具）；手动 STDIO `--binding <UUID>` 模式另提供配对工具 `taskrail_pair`，配对前业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 16 项。
+STDIO MCP、Streamable HTTP MCP 与 CLI 复用以下 17 项业务操作（MCP 工具前缀 `taskrail_`，不包含创建、管理或注销 Agent 的能力，也不新增注销或通知 MCP 工具）；手动 STDIO `--binding <UUID>` 模式另提供配对工具 `taskrail_pair`，配对前业务调用返回 `PAIRING_REQUIRED`，配对后（或经 `taskrail-agent register` 自动配对后）仅保留以下 17 项。
 
 CLI 与直接 RPC（`/api/v1/rpc`）维持原有完整参数与原始返回结构不变；两种 MCP（STDIO 与 Streamable HTTP）均采用精简返回，允许对任意 MCP 工具传入可选 `textOnly?: boolean`，并仅对 `taskrail_assignment` 额外支持可选 `includeEvents?: boolean` 与 `includeTasks?: boolean`。
 
 | CLI / RPC `action` | MCP 工具名 | 参数（`integer ≥ 0` / `string` / `string[]` / `boolean`） | 返回与权限说明 |
 | --- | --- | --- | --- |
 | `profile` | `taskrail_profile` | `{}`（MCP 另可选 `notifyCode?`） | `taskrail_profile` 无参 `{}` 不变；收到主动通知异步测试消息时可传 `{notifyCode: "<一次性UUID>"}` 确认（10 分钟过期）。CLI/RPC 返回 `Profile {id, kind, name, avatar}`；MCP 省略 `avatar`，返回 `{id, kind, name}` |
+| `rename` | `taskrail_rename` | `{name}` | 修改自身名称，返回更新后的身份资料。CLI 也可执行 `taskrail-agent rename "新名字"`。 |
 | `assignments` | `taskrail_assignments` | `{topic?, after?}` | 按 `updatedAt` 倒序返回可见委托（`after` 为毫秒含等号下界）；CLI/RPC 返回完整 `Assignment[]`，MCP 每项仅含 `id, state, delegatorName, createdAt, updatedAt`（仅超时返回 `timedOut: true`） |
 | `assignment` | `taskrail_assignment` | `{id}`（MCP 另可选 `includeEvents?, includeTasks?`） | 不再内嵌 Agent 评论，**仅在活跃受托参与时**返回根任务 `discussion` 概况（`{total, threads, newComments, updatedComments, lastActivityAt, syncRequired}`）；非参与期无权通过 `assignment` 获取概况（CLI/RPC 中 `text`/`workDir`/`context`/`discussion` 均为 `null`，仅返回 `assignment` 与 `events`，受邀者仍可通过 `task` 另查）；MCP 返回精简执行详情，默认隐藏 `tasks`/`events`，最近事件有 `reason` 时保留在顶层，外层按有值返回 |
 | `task` | `taskrail_task` | `{topic, task}` | 受邀独立讨论或活跃受托参与者读取目标待办的完整待办子树正文、子树内待办 ID 列表、参与者列表与评论概况，返回 `{text, tasks, participants, discussion}`；不授予 `workDir` 或执行权 |

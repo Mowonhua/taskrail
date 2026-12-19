@@ -101,6 +101,9 @@ pub(super) enum Rpc {
         refresh_token: String,
     },
     Profile {},
+    Rename {
+        name: String,
+    },
     NotifyStatus {
         status: String,
         challenge: Option<String>,
@@ -520,6 +523,7 @@ impl Rpc {
                 refresh_token,
             } => data(repo.refresh_agent_binding(&binding_id, &refresh_token)?),
             Self::Profile {} => data(access.profile()?),
+            Self::Rename { name } => data(access.rename_self(&name)?),
             Self::NotifyStatus { status, challenge } => {
                 access.notify_status(&status, challenge.as_deref())
             }

@@ -134,6 +134,7 @@ pub(crate) static PAIR: Action = action(
 
 pub(crate) static ACTIONS: &[Action] = &[
     action("profile", "查看当前 Agent 身份", &[]),
+    action("rename", "修改当前 Agent 自己的名称", &[Field("name", Kind::Text, true)]),
     action("assignments", "列出当前会话可见的委托", &[Field("topic", Kind::Text, false), AFTER]),
     action("assignment", "查看可见委托详情和讨论概况", &[ID, Field("image", Kind::Integer, false)])
         .describe("用 image 指定附件编号读取高清原图，CLI 请用看图工具打开 path。用 comments 读取评论。"),

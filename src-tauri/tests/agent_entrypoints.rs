@@ -959,6 +959,64 @@ async fn invited_agent_reads_discussion_and_recovers_expired_sync() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn agent_renames_itself_through_cli_and_http_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, url, client, owner) = launch_service(dir.path()).await;
+    let owner_token = owner["session"]["token"].as_str().unwrap();
+    let create = |name: &'static str| {
+        service_rpc(
+            &client,
+            &url,
+            Some(owner_token),
+            "create_agent",
+            json!({"name":name}),
+        )
+    };
+    let agent = data(create("Executor").await).await;
+    let reviewer = data(create("Reviewer").await).await;
+    let token = agent["session"]["token"].as_str().unwrap();
+    let renamed = result(
+        env_cli(&url, token)
+            .args(["rename", "新执行者"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(renamed["id"], agent["profile"]["id"]);
+    assert_eq!(renamed["name"], "新执行者");
+    assert_eq!(renamed["avatar"], agent["profile"]["avatar"]);
+    let mut duplicate = env_cli(&url, token);
+    duplicate.args(["rename", "--json"]);
+    assert_error(
+        cli_input(duplicate, r#"{"name":"reviewer"}"#),
+        "NAME_TAKEN",
+        token,
+    );
+
+    let rename = |id, args| mcp(&client, &url, Some(token), tool(id, "rename", args));
+    let rejected: Value = rename(22, json!({"name":"越权","agent":reviewer["profile"]["id"]}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        rejected["result"]["structuredContent"]["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    let renamed: Value = rename(23, json!({"name":"新名称"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        renamed["result"]["structuredContent"]["data"]["name"],
+        "新名称"
+    );
+
+    let current = result(env_cli(&url, token).arg("profile").output().unwrap());
+    assert_eq!(current["name"], "新名称");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn stdio_pairing_is_private_to_each_binding() {
     let dir = tempfile::tempdir().unwrap();
     let (_server, url, client, owner) = launch_service(dir.path()).await;
@@ -1030,6 +1088,9 @@ async fn stdio_pairing_is_private_to_each_binding() {
             data(rpc("agent_binding", target).await).await["state"],
             "paired"
         );
+        agent["name"] = json!(format!("{name} 新名"));
+        let renamed = host.exchange(tool(7, "rename", json!({"name":agent["name"]})));
+        assert_eq!(renamed["result"]["structuredContent"]["data"], agent);
         let mut file = store.join("stdio").join(id);
         file.set_extension(if cfg!(windows) { "dpapi" } else { "json" });
         let bytes = std::fs::read(&file).unwrap();
@@ -1054,7 +1115,7 @@ async fn stdio_pairing_is_private_to_each_binding() {
                 .as_array()
                 .unwrap()
                 .len(),
-            16
+            17
         );
         assert_ne!(std::fs::read(&file).unwrap(), bytes);
         agents.push((agent, id.to_owned(), file, restarted));
