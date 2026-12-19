@@ -10,6 +10,7 @@
 
   let { session, version = 0, navigate, label }: PanelProps = $props();
   let groups = $state.raw<Assignment[][]>([]);
+  let expanded = $state([true, true, true, false]);
   let error = $state('');
   let retry = $state(0);
   let loading = $state(true);
@@ -56,8 +57,14 @@
   {/if}
   {#each groups as group, index}
     {#if group.length}
-      <h2>{titles[index]} <span>{group.length}</span></h2>
-      {#each group as item (item.id)}
+      <h2>
+        <button type="button" class="assignment-toggle" aria-expanded={expanded[index]}
+          onclick={() => expanded[index] = !expanded[index]}>
+          <ProjectIcon icon="lucide:chevron-right" />
+          {titles[index]} <span>{group.length}</span>
+        </button>
+      </h2>
+      {#each expanded[index] ? group : [] as item (item.id)}
         <button type="button" class="assignment-link" onclick={() => jump(item)}>
           <Avatar profile={item.agent} />
           <span class="assignment-text">

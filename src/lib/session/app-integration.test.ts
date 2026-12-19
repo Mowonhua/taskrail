@@ -2922,8 +2922,16 @@ describe('主界面任务讨论与委托', () => {
     };
     await vi.waitFor(() => expect(document.querySelector('.cm-line[data-task-id]')).not.toBeNull());
     button('委托列表').click();
-    await vi.waitFor(() => expect(document.querySelector('.assignments .assignment-link')?.textContent).toContain('已取消的任务'));
-    expect(document.querySelector('.assignments h2')?.textContent).toContain('已结束');
+    await vi.waitFor(() => expect(document.querySelector('.assignments h2')?.textContent).toContain('已结束'));
+    const ended = document.querySelector<HTMLButtonElement>('.assignments h2 button')!;
+    expect(ended.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('.assignments .assignment-link')).toBeNull();
+    ended.click();
+    await tick();
+    expect(document.querySelector('.assignments .assignment-link')?.textContent).toContain('已取消的任务');
+    ended.click();
+    await tick();
+    expect(document.querySelector('.assignments .assignment-link')).toBeNull();
   });
 
   it('默认 Agent 快捷键先保存正文，再按稳定待办身份与已保存版本委托', async () => {

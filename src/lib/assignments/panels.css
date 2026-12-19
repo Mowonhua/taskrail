@@ -23,6 +23,16 @@
 .assignment-panel time { font-variant-numeric: tabular-nums; }
 
 .assignments .assignment-panel h2:not(:first-child) { margin-top: 28px; }
+.assignments .assignment-panel h2 { padding-bottom: 0; }
+.assignment-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 0;
+  border-radius: var(--nav-radius, 5px);
+}
+.assignment-toggle[aria-expanded="true"] > .project-icon { transform: rotate(90deg); }
 .assignments .assignment-panel .assignment-link { align-items: center; gap: 14px; padding: 12px 10px; }
 .assignments .assignment-text { flex: 1; }
 .assignments .assignment-title { font-size: 14px; font-weight: 500; }
