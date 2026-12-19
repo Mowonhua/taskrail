@@ -32,6 +32,7 @@ interface StoredSummary {
   icon?: string;
   archived: boolean;
   revision: number;
+  updateOrder?: number;
   createdOrder: number;
 }
 
@@ -46,6 +47,7 @@ interface StoredOperation {
   operationId: string;
   expectedRevision: number;
   revision: number;
+  updateOrder?: number;
   payloadDigest: string;
   name: string;
   icon?: string;
@@ -191,12 +193,13 @@ async function computePayloadDigest(text: string, anchors: readonly TaskAnchor[]
   }
 }
 
-function toTopicSummary(record: TopicSummary): TopicSummary {
+function toTopicSummary(record: TopicSummary & { createdOrder?: number }): TopicSummary {
   const summary: TopicSummary = {
     id: record.id,
     name: record.name,
     archived: record.archived,
     revision: record.revision,
+    updateOrder: record.updateOrder ?? record.createdOrder,
   };
   if (record.icon !== undefined) summary.icon = record.icon;
   return summary;
@@ -486,6 +489,7 @@ export class BrowserTopicPort implements TopicPort {
                   icon: existingOperation.icon,
                   archived: existingOperation.archived,
                   revision: existingOperation.revision,
+                  updateOrder: existingOperation.updateOrder,
                 },
                 text,
                 anchors,
@@ -501,6 +505,7 @@ export class BrowserTopicPort implements TopicPort {
             const nextSummary: StoredSummary = {
               ...summary,
               revision: summary.revision + 1,
+              updateOrder: this.nextOrder(),
             };
             const nextBody: StoredBody = { id, text, anchors };
             const operation: StoredOperation = {
@@ -508,6 +513,7 @@ export class BrowserTopicPort implements TopicPort {
               operationId,
               expectedRevision,
               revision: nextSummary.revision,
+              updateOrder: nextSummary.updateOrder,
               payloadDigest,
               name: nextSummary.name,
               archived: nextSummary.archived,
@@ -550,6 +556,7 @@ export class BrowserTopicPort implements TopicPort {
           name,
           archived,
           revision: summary.revision + 1,
+          updateOrder: this.nextOrder(),
           createdOrder: summary.createdOrder,
         };
         if (icon === undefined) {

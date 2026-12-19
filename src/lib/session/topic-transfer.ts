@@ -76,6 +76,7 @@ export function sortTopics(
   summaries: readonly TopicSummary[],
   pinnedIds?: readonly string[],
   orderIds?: readonly string[],
+  byUpdate = false,
 ): TopicSummary[] {
   const pinnedRank = new Map<string, number>();
   pinnedIds?.forEach((id, index) => { if (!pinnedRank.has(id)) pinnedRank.set(id, index); });
@@ -88,6 +89,10 @@ export function sortTopics(
     const leftPinned = pinnedRank.has(left.id);
     const rightPinned = pinnedRank.has(right.id);
     if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
+    if (byUpdate) {
+      const difference = (right.updateOrder ?? 0) - (left.updateOrder ?? 0);
+      if (difference) return difference;
+    }
     if (leftPinned && rightPinned) {
       return (pinnedRank.get(left.id)! - pinnedRank.get(right.id)!) || (baseRank.get(left.id)! - baseRank.get(right.id)!);
     }

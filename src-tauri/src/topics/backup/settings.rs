@@ -15,6 +15,7 @@ const PREFERENCES: &[&str] = &[
     "sidebarView",
     "sidebarOpen",
     "headingAdd",
+    "sortTopicsByUpdate",
     "canvasPreview",
 ];
 const FIELDS: &[&str] = &[

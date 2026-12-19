@@ -99,7 +99,7 @@ function isConflictError(error: unknown): boolean {
 function toPersistedTopicSnapshot(doc: TopicDocument, recoveryPath: string): PersistedSnapshot {
   return {
     path: recoveryPath,
-    summary: { id: doc.id, name: doc.name, icon: doc.icon, archived: doc.archived, revision: doc.revision },
+    summary: { id: doc.id, name: doc.name, icon: doc.icon, archived: doc.archived, revision: doc.revision, updateOrder: doc.updateOrder },
     text: doc.text,
     anchors: cloneTaskAnchors(doc.anchors),
     revision: String(doc.revision),

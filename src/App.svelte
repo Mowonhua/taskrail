@@ -268,7 +268,8 @@
     selectedTheme.appearance?.[resolvedThemeMode]?.['window-material'] ?? 'opaque') as WindowMaterial);
   let recovery = $state<{ topic: TopicSummary; disk: PersistedSnapshot; text: string; anchors?: TaskAnchor[] } | null>(null);
 
-  const orderedTopics = $derived(sortTopics(topicSummaries, config.pinnedTopicIds, config.topicOrder));
+  const sortByUpdate = $derived(config.preferences.sortTopicsByUpdate ?? false);
+  const orderedTopics = $derived(sortTopics(topicSummaries, config.pinnedTopicIds, config.topicOrder, sortByUpdate));
   const availableTopics = $derived(orderedTopics.filter(topic => !topic.archived));
   const archivedTopics = $derived(orderedTopics.filter(topic => topic.archived));
   const pinnedTopicIds = $derived(new Set(config.pinnedTopicIds ?? []));
@@ -1034,7 +1035,7 @@
   }
 
   function toSummary(doc: TopicDocument | TopicSummary): TopicSummary {
-    const summary: TopicSummary = { id: doc.id, name: doc.name, archived: doc.archived, revision: doc.revision };
+    const summary: TopicSummary = { id: doc.id, name: doc.name, archived: doc.archived, revision: doc.revision, updateOrder: doc.updateOrder };
     if (doc.icon !== undefined) summary.icon = doc.icon;
     return summary;
   }
@@ -1123,6 +1124,10 @@
     document.documentElement.style.setProperty('--paragraph-indent', `${p.paragraphIndent}em`);
     if (ready) scheduleConfig();
   });
+  $effect(() => {
+    void sortByUpdate;
+    if (ready) scheduleConfig();
+  });
   $effect(() => { void query; void includeArchived; void tasksOnly; if (ready && (searchOpen || screen === 'all')) scheduleIndex(); });
   $effect(() => {
     if (!configReady) return;
@@ -1176,7 +1181,7 @@
    * Windows 上依赖窗口配置 dragDropEnabled=false，避免原生文件拖放拦截 HTML 拖放事件。
    */
   function startTopicDrag(event: DragEvent, id: string): void {
-    if (!event.dataTransfer) return;
+    if (sortByUpdate || !event.dataTransfer) return;
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('application/x-taskrail-topic', id);
     draggedTopicId = id;
@@ -2319,7 +2324,7 @@
       results = results.filter(item => item.projectId !== topic.id);
       aggregateResults = aggregateResults.filter(item => item.projectId !== topic.id);
       topicActionBusy = false;
-      const next = sortTopics(topicSummaries, config.pinnedTopicIds, config.topicOrder).find(item => !item.archived);
+      const next = availableTopics[0];
       if (replaceActive && screen === 'project') {
         if (next) await openTopic(next);
         else await openBlankDraft();
@@ -3040,7 +3045,7 @@
             class:project-dragging={draggedTopicId === topic.id}
             class:project-drop-before={topicDropTarget?.id === topic.id && !topicDropTarget.after}
             class:project-drop-after={topicDropTarget?.id === topic.id && topicDropTarget.after}
-            draggable="true" ondragstart={event => startTopicDrag(event, topic.id)}
+            draggable={!sortByUpdate} ondragstart={event => startTopicDrag(event, topic.id)}
             ondragover={event => previewTopicDrop(event, topic.id)} ondrop={event => dropTopic(event, topic.id)}
             ondragleave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) topicDropTarget = null; }}
             ondragend={() => { draggedTopicId = null; topicDropTarget = null; }}

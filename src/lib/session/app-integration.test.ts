@@ -835,6 +835,33 @@ describe('左栏主题拖动排序', () => {
     expect(crumbName()).toBe(firstTopic.name);
   });
 
+  it('最近更新排序禁用拖动，重启保留设置，关闭后恢复手动顺序', async () => {
+    await start(['甲', '乙']);
+    const toggleSort = async () => {
+      button('设置').click(); await tick();
+      document.querySelector<HTMLInputElement>('#settings-topic-sort')!.click();
+      await tick();
+    };
+    await toggleSort();
+    expect(topicOrder()).toEqual([secondTopic.id, firstTopic.id]);
+    expect(topicButton(firstTopic).draggable).toBe(false);
+    await vi.waitFor(async () => expect((await files.loadConfig())?.preferences.sortTopicsByUpdate).toBe(true));
+    await remount();
+    expect(topicOrder()).toEqual([secondTopic.id, firstTopic.id]);
+    const view = EditorView.findFromDOM(documentInput())!;
+    view.dispatch({ changes: { from: 0, insert: '更新' } });
+    await shortcut('s');
+    await vi.waitFor(() => expect(topicOrder()).toEqual([firstTopic.id, secondTopic.id]));
+    topicButton(secondTopic).click();
+    await vi.waitFor(() => expect(crumbName()).toBe(secondTopic.name));
+    EditorView.findFromDOM(documentInput())!.dispatch({ changes: { from: 0, insert: '再更新' } });
+    await shortcut('s');
+    await vi.waitFor(() => expect(topicOrder()).toEqual([secondTopic.id, firstTopic.id]));
+    await toggleSort();
+    expect(topicOrder()).toEqual([firstTopic.id, secondTopic.id]);
+    expect(topicButton(firstTopic).draggable).toBe(true);
+  });
+
   it('取消拖动及外部拖放不保存主题顺序', async () => {
     await start(['- [ ] 甲任务\n', '- [ ] 乙任务\n']);
     await vi.waitFor(async () => expect((await files.loadConfig())?.projectViews[firstTopic.id]).toBeDefined());

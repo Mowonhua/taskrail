@@ -202,6 +202,7 @@
               </label>
             </div>
           </div>
+          <div class="settings-row"><label for="settings-topic-sort">{$t('按最后更新时间排列侧栏主题')}</label><div class="settings-switch-control"><label class="settings-switch"><input id="settings-topic-sort" type="checkbox" role="switch" bind:checked={preferences.sortTopicsByUpdate}/><span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span></label></div></div>
         </section>
         <details class="settings-theme-manager">
           <summary><span>{$t('主题管理')}</span><span class="settings-manager-caption">{$t('导入与导出')}</span><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></summary>

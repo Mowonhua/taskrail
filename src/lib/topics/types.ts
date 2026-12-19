@@ -8,6 +8,7 @@ export interface TopicSummary {
   icon?: string;
   archived: boolean;
   revision: number;
+  updateOrder?: number;
 }
 
 export interface TopicDocument extends TopicSummary {

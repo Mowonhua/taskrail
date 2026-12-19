@@ -217,7 +217,7 @@ impl Assignment {
             doc.text[mark] = if done { b'x' } else { b' ' } as u16;
         }
         let mut summary = work.tx.query_row(
-            "SELECT id,name,icon,archived,revision FROM topics WHERE id=?1 AND deleted=0",
+            "SELECT id,name,icon,archived,revision,0 FROM topics WHERE id=?1 AND deleted=0",
             [&self.topic],
             repository::summary,
         )?;
@@ -230,7 +230,7 @@ impl Assignment {
         repository::record(
             work.tx,
             &work.actor,
-            &summary,
+            &mut summary,
             if done { "accept" } else { "restore_todo" },
             None,
         )

@@ -119,7 +119,9 @@ impl TopicAccess<'_> {
     pub fn list_topics(&self) -> Result<Vec<TopicSummary>> {
         self.read_user(|tx, actor| {
             let mut statement = tx.prepare(
-                "SELECT id,name,icon,archived,revision FROM topics
+                "SELECT id,name,icon,archived,revision,
+                    (SELECT o.rowid FROM topic_operations o WHERE o.topic_id=topics.id AND o.revision=topics.revision)
+                 FROM topics
                  WHERE deleted=0 AND (owner_id=?1 OR id IN
                     (SELECT topic_id FROM topic_members WHERE account_id=?1)) ORDER BY rowid",
             )?;
@@ -157,14 +159,15 @@ impl TopicAccess<'_> {
                 return Err(TopicError::new("TOPIC_EXISTS", "主题标识已被使用。"));
             }
             register_tasks(tx, &input.id, &json)?;
-            let summary = TopicSummary {
+            let mut summary = TopicSummary {
+                update_order: 0,
                 id: input.id,
                 name: input.name,
                 icon: input.icon,
                 archived: false,
                 revision: 1,
             };
-            record(tx, actor, &summary, "create", None)?;
+            record(tx, actor, &mut summary, "create", None)?;
             Ok(TopicDocument {
                 summary,
                 text: input.text,
@@ -222,7 +225,7 @@ impl TopicAccess<'_> {
                 record(
                     tx,
                     actor,
-                    &summary,
+                    &mut summary,
                     "save",
                     Some((&input.operation_id, &digest)),
                 )?;
@@ -262,7 +265,7 @@ impl TopicAccess<'_> {
                     summary.archived
                 ],
             )?;
-            record(tx, actor, &summary, "update", None)?;
+            record(tx, actor, &mut summary, "update", None)?;
             Ok(summary)
         })
     }
@@ -291,7 +294,7 @@ pub(super) fn delete_topic(
         [id],
     )?;
     tx.execute("DELETE FROM topic_members WHERE topic_id=?1", [id])?;
-    record(tx, actor, &summary, "delete", None)
+    record(tx, actor, &mut summary, "delete", None)
 }
 
 pub(super) fn document(tx: &Transaction<'_>, summary: TopicSummary) -> Result<TopicDocument> {
@@ -315,6 +318,7 @@ pub(super) fn summary(row: &Row<'_>) -> rusqlite::Result<TopicSummary> {
         icon: row.get(2)?,
         archived: row.get(3)?,
         revision: row.get(4)?,
+        update_order: row.get::<_, Option<u64>>(5)?.unwrap_or_default(),
     })
 }
 
@@ -345,12 +349,13 @@ fn authorize_with_grant(
     let (topic, role, grant): (TopicSummary, Option<String>, Option<String>) = tx
         .query_row(
             "SELECT t.id,t.name,t.icon,t.archived,t.revision,
+                    (SELECT o.rowid FROM topic_operations o WHERE o.topic_id=t.id AND o.revision=t.revision),
                     CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.role END,
                     CASE WHEN t.owner_id=?2 THEN 'owner' ELSE m.grant_id END
              FROM topics t LEFT JOIN topic_members m ON m.topic_id=t.id AND m.account_id=?2
              WHERE t.id=?1 AND t.deleted=0",
             params![id, actor],
-            |row| Ok((summary(row)?, row.get(5)?, row.get(6)?)),
+            |row| Ok((summary(row)?, row.get(6)?, row.get(7)?)),
         )
         .optional()?
         .ok_or_else(|| TopicError::new("TOPIC_NOT_FOUND", "主题不存在。"))?;
@@ -391,10 +396,16 @@ fn register_tasks(tx: &Transaction<'_>, topic_id: &str, json: &str) -> Result<()
 pub(super) fn record(
     tx: &Transaction<'_>,
     actor: &str,
-    summary: &TopicSummary,
+    summary: &mut TopicSummary,
     kind: &str,
     save: Option<(&str, &str)>,
 ) -> Result<()> {
+    // 同一写事务内分配操作序号，使保存回执、幂等重放和列表使用相同顺序。
+    summary.update_order = tx.query_row(
+        "SELECT COALESCE(MAX(rowid), 0) + 1 FROM topic_operations",
+        [],
+        |row| row.get(0),
+    )?;
     let (operation_id, request_hash) = save.unzip();
     let json = save
         .map(|_| serde_json::to_string(summary))
@@ -402,8 +413,8 @@ pub(super) fn record(
         .map_err(TopicError::storage)?;
     tx.execute(
         "INSERT INTO topic_operations
-         (topic_id,revision,actor_id,kind,operation_id,request_hash,summary)
-         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+         (topic_id,revision,actor_id,kind,operation_id,request_hash,summary,rowid)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             summary.id,
             summary.revision,
@@ -411,7 +422,8 @@ pub(super) fn record(
             kind,
             operation_id,
             request_hash,
-            json
+            json,
+            summary.update_order
         ],
     )?;
     Ok(())

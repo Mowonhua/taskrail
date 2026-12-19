@@ -194,6 +194,7 @@ describe('BrowserTopicPort', () => {
       icon: 'emoji:🚀',
       archived: false,
       revision: 1,
+      updateOrder: expect.any(Number),
       text,
       anchors: [
         { id: ANCHOR_A, from: 0, marker: 2, to: 22, parentId: null },
@@ -207,7 +208,7 @@ describe('BrowserTopicPort', () => {
     const summaries = await reopened.list();
 
     expect(summaries).toEqual([
-      { id: TOPIC_1, name: '研发主题', icon: 'emoji:🚀', archived: false, revision: 1 },
+      { id: TOPIC_1, name: '研发主题', icon: 'emoji:🚀', archived: false, revision: 1, updateOrder: created.updateOrder },
     ]);
     expect('text' in summaries[0]).toBe(false);
     expect('anchors' in summaries[0]).toBe(false);
@@ -397,6 +398,7 @@ describe('BrowserTopicPort', () => {
       icon: 'lucide:book',
       archived: false,
       revision: 2,
+      updateOrder: expect.any(Number),
     });
 
     const cleared = await port.update({
@@ -411,6 +413,7 @@ describe('BrowserTopicPort', () => {
       name: '已归档',
       archived: true,
       revision: 3,
+      updateOrder: expect.any(Number),
     });
     expect('icon' in cleared).toBe(false);
 
@@ -623,7 +626,7 @@ describe('BrowserTopicPort', () => {
         text: fixture.text,
         anchors: fixture.anchors,
       });
-      expect(saved).toEqual({ ...created, revision: 2 });
+      expect(saved).toEqual({ ...created, revision: 2, updateOrder: expect.any(Number) });
       expect(await port.read(fixture.id)).toEqual(saved);
     }
 

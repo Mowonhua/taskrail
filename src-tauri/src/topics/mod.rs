@@ -42,6 +42,8 @@ pub struct TaskAnchor {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicSummary {
+    #[serde(default, rename = "updateOrder")]
+    pub update_order: u64,
     pub id: String,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]

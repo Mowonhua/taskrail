@@ -49,6 +49,15 @@ describe('主题排序、置顶与旧配置来源采集', () => {
     expect(sortTopics([a, b, c], unpinned, reordered!.topicOrder).map(item => item.id)).toEqual([b.id, a.id, c.id]);
   });
 
+  it('按更新顺序分别排列置顶和普通主题，更新普通主题不越过置顶组', () => {
+    const topics = [
+      { ...a, updateOrder: 1 }, { ...b, updateOrder: 2 },
+      { ...c, updateOrder: 3 }, { ...c, id: 'd', updateOrder: 4 },
+    ];
+    const sorted = sortTopics(topics, [a.id, b.id], [c.id, 'd'], true);
+    expect(sorted.map(topic => topic.id)).toEqual([b.id, a.id, 'd', c.id]);
+  });
+
   it('旧配置来源采集保留原项目属性、灵感路径及已导入标记，不修改原配置', () => {
     const config: AppConfig = {
       projects: [

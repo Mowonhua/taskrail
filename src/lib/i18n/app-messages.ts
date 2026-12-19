@@ -208,6 +208,7 @@ export const appMessages: Readonly<Record<string, string>> = {
   "正文宽度": "Document width",
   "段首缩进": "First-line indent",
   "字符": "chars",
+  "按最后更新时间排列侧栏主题": "Sort sidebar topics by last update",
   "标题后新增任务按钮": "Add-task button after headings",
   "应用更新": "App updates",
   "继续任务；空任务退出列表": "Continue a task; leave the list from an empty task",

@@ -18,6 +18,7 @@ export interface Preferences {
   keepTransparentOnBlur?: boolean;
   sidebarView?: 'nav' | 'outline';
   sidebarOpen?: boolean;
+  sortTopicsByUpdate?: boolean;
   headingAdd?: boolean;
   canvasPreview?: CanvasPreviewDensity;
 }

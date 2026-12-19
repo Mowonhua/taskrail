@@ -47,7 +47,7 @@ export function validateAppConfig(value: unknown): AppConfig | null {
     const p = value.preferences;
     if (p.canvasPreview !== undefined && (typeof p.canvasPreview !== 'string' || !['compact', 'medium', 'spacious'].includes(p.canvasPreview))) return fail();
     if (p.locale !== undefined && typeof p.locale !== 'string') return fail();
-    for (const flag of [p.autoCheckUpdates, p.autoDownloadUpdates, p.keepTransparentOnBlur, p.sidebarOpen, p.headingAdd]) if (flag !== undefined && typeof flag !== 'boolean') return fail();
+    for (const flag of [p.autoCheckUpdates, p.autoDownloadUpdates, p.keepTransparentOnBlur, p.sidebarOpen, p.sortTopicsByUpdate, p.headingAdd]) if (flag !== undefined && typeof flag !== 'boolean') return fail();
     if (p.sidebarView !== undefined && p.sidebarView !== 'nav' && p.sidebarView !== 'outline') return fail();
     if (p.theme !== undefined && (typeof p.theme !== 'string' || !['light', 'dark', 'system'].includes(p.theme))) return fail();
     if (p.themeId !== undefined && (typeof p.themeId !== 'string' || !themeIds.has(p.themeId))) return fail();
