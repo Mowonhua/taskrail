@@ -265,7 +265,7 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
   display: flex;
   flex-direction: column;
   width: min(540px, 100%);
-  max-height: min(680px, 90dvh);
+  height: 680px;
   padding: 0;
   overflow: hidden;
 }
