@@ -393,7 +393,11 @@ impl Work<'_> {
             detail["discussion"] = discussion;
         }
         if self.kind == AccountKind::Agent && detail["text"].is_string() {
-            super::visuals::attach(self.tx, self.path, &a, &mut detail, image)?;
+            let mut budget = super::visuals::ImageBudget::new();
+            super::visuals::attach(self.tx, self.path, &a, &mut detail, image, &mut budget)?;
+            if claim {
+                self.attach_comment_images(&mut detail, "comments", None, &mut budget)?;
+            }
         } else if image.is_some() {
             return Err(forbidden());
         }
@@ -456,7 +460,7 @@ impl Work<'_> {
                 comment = Some(
                     self.publish(
                         (&a.topic, &a.task),
-                        &body,
+                        (&body, &[]),
                         None,
                         (mentions, vec![]),
                         Some(&a),

@@ -32,6 +32,8 @@ pub(super) struct Query {
     mode: Option<String>,
     root_id: Option<String>,
     comment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<usize>,
     query: Option<String>,
     author: Option<String>,
     limit: Option<usize>,
@@ -103,6 +105,24 @@ impl Work<'_> {
                 false,
             )?));
         }
+        if let Some(number) = q.image {
+            let comment = self.comment(
+                q.comment_id
+                    .as_deref()
+                    .ok_or_else(|| TopicError::invalid("请指定评论。"))?,
+            )?;
+            if comment.task != q.task || comment.topic != q.topic {
+                return Err(super::accounts::forbidden());
+            }
+            let mut result = json!({"items":[{"id":comment.id,"topic":q.topic,"task":q.task,"images":comment.images}],"hasMore":false});
+            self.attach_comment_images(
+                &mut result,
+                "items",
+                Some(number),
+                &mut super::visuals::ImageBudget::new(),
+            )?;
+            return Ok(result);
+        }
         let limit = q.limit.unwrap_or(20).clamp(1, 100);
         let mut mode = q.mode.as_deref().unwrap_or("auto");
         if mode == "auto" {
@@ -150,14 +170,21 @@ impl Work<'_> {
         if mode == "overview" {
             return self.overview(&q.task, cursor, limit);
         }
-        self.page(&q, cursor, limit)
+        let mut result = self.page(&q, cursor, limit)?;
+        self.attach_comment_images(
+            &mut result,
+            "items",
+            None,
+            &mut super::visuals::ImageBudget::new(),
+        )?;
+        Ok(result)
     }
 
     fn overview(&self, task: &str, mut cursor: Cursor, limit: usize) -> Result<Value> {
         let mut stmt = self.tx.prepare(
             "WITH floors AS (SELECT root_id,count(*)-1 replies,max(updated_at) last,
               json_group_array(DISTINCT author) people FROM topic_comments WHERE task=?1 GROUP BY root_id)
-            SELECT c.id,substr(c.body,1,120),f.replies,f.last,f.people,c.seq
+            SELECT c.id,coalesce(nullif(substr(c.body,1,120),''),'[图片]'),f.replies,f.last,f.people,c.seq
             FROM floors f JOIN topic_comments c ON f.root_id=c.id
             WHERE (f.last,c.seq)<(?2,?3) ORDER BY f.last DESC,c.seq DESC LIMIT ?4")?;
         let first = cursor.after == i64::MIN;
@@ -277,7 +304,7 @@ impl Work<'_> {
                 }
                 let mut chars = c.body.chars().skip(cursor.offset);
                 let chunk: String = chars.by_ref().take(budget).collect();
-                if chunk.is_empty() {
+                if chunk.is_empty() && (cursor.offset != 0 || c.images.is_empty()) {
                     return Err(bad_cursor());
                 }
                 let count = chunk.chars().count();

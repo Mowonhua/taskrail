@@ -173,7 +173,7 @@
           </span>
           <time datetime={new Date(item.createdAt).toISOString()}>{$timestamp.format(item.createdAt)}</time>
           {#if comment}
-            <span class="assignment-title preview"><MentionText body={comment.body} spans={comment.mentionSpans} /></span>
+            <span class="assignment-title preview"><MentionText body={comment.body} spans={comment.mentionSpans} />{#if comment.images?.length} {$t('[图片]', '[Image]')}{/if}</span>
           {/if}
           <span class="assignment-title source" title={taskLabel}>{taskLabel}</span>
         </span>

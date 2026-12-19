@@ -6,6 +6,8 @@
   import ProjectIcon from '../ProjectIcon.svelte';
   import MentionText from './MentionText.svelte';
   import Avatar from './Avatar.svelte';
+  import CommentImages from './CommentImages.svelte';
+  import { prepareCommentImages, replaceImageLinks } from './comment-images';
   import Composer from './Composer.svelte';
   import Timeline from './Timeline.svelte';
   import { canDelegate } from './assignment';
@@ -123,6 +125,13 @@
   }
 
   function sameContent(left: Draft, right: Draft) {
+    const images = left.images ?? [];
+    const otherImages = right.images ?? [];
+    if (images.length !== otherImages.length || images.some((image, index) => {
+      const other = otherImages[index];
+      if (image instanceof File || other instanceof File) return image !== other;
+      return image.preview.id !== other.preview.id || image.original?.id !== other.original?.id || image.key !== other.key;
+    })) return false;
     return left.body === right.body && left.mentions.length === right.mentions.length &&
       left.mentions.every((span, index) => {
         const other = right.mentions[index];
@@ -131,7 +140,7 @@
   }
 
   function editableContent(comment: TaskComment): Draft {
-    return { body: comment.body, mentions: comment.mentionSpans ?? [] };
+    return { body: comment.body, mentions: comment.mentionSpans ?? [], images: comment.images };
   }
 
   async function begin(comment: TaskComment, action: 'reply' | 'edit') {
@@ -175,7 +184,12 @@
     return mutate(async () => {
       const mentions = recipients(draft, people);
       const mentionSpans = draft.mentions.filter(span => mentions.includes(span.id));
-      const content = { body: draft.body, mentions, ...(mentionSpans.length && { mentionSpans }) };
+      const { images, missing } = await prepareCommentImages(options, draft);
+      if (disposed || !writable) return;
+      const content = {
+        body: draft.body, mentions, ...(mentionSpans.length && { mentionSpans }),
+        ...((images.length || target?.original.images?.length) && { images }),
+      };
       if (target?.action === 'edit') {
         const current = byId.get(target.id);
         if (!current || !sameContent(editableContent(current), target.original)) {
@@ -190,6 +204,7 @@
         options.onCommentPosted?.(mentionsAgent);
         if (!disposed) discussion.focusComment(task, result.id);
       }
+      if (missing) actionError = $t('部分外链图片未能加载，已保留链接。', 'Some images could not be loaded. Their links were kept.');
       if (target) drafts.target = null;
       else drafts.root = { body: '', mentions: [] };
     });
@@ -199,7 +214,7 @@
 {#snippet inlineForm()}
   {@const target = drafts.target}
   {#if target && writable}
-    <Composer bind:this={composer} draft={target.draft} change={draft => { target.draft = draft; }}
+    <Composer discussion={options} bind:this={composer} draft={target.draft} change={draft => { target.draft = draft; }}
       {people} {invitees} busy={drafts.busy} editing={target.action === 'edit'}
       placeholder={target.action === 'edit' ? $t('编辑评论', 'Edit comment') : $t('回复 @', 'Reply to @') + target.author}
       submit={() => send(target.draft, target)}
@@ -220,7 +235,11 @@
   {#if writable && drafts.target?.id === comment.id && drafts.target.action === 'edit'}
     {@render inlineForm()}
   {:else}
-    <div class="detail-comment-body"><MentionText body={comment.body} spans={comment.mentionSpans} /></div>
+    {@const visible = comment.images?.length ? replaceImageLinks(editableContent(comment), comment.images, true) : editableContent(comment)}
+    {#if visible.body.trim()}<div class="detail-comment-body"><MentionText body={visible.body} spans={visible.mentions} /></div>{/if}
+    {#if comment.images?.length}
+      <CommentImages images={comment.images} {options} />
+    {/if}
     <div class="detail-comment-footer">
       <time datetime={new Date(comment.createdAt).toISOString()}>{$timestamp.format(comment.createdAt)}</time>
       {#if comment.updatedAt !== comment.createdAt}<span>{$t('已编辑', 'Edited')}</span>{/if}
@@ -285,7 +304,7 @@
       {#if loaded && writable}
         <div class="detail-comment-composer-row">
           <Avatar {profile} />
-          <Composer bind:this={rootComposer} draft={drafts.root} change={value => { drafts.root = value; }} {people} {invitees} busy={drafts.busy}
+          <Composer discussion={options} bind:this={rootComposer} draft={drafts.root} change={value => { drafts.root = value; }} {people} {invitees} busy={drafts.busy}
             placeholder={$t('发表评论…', 'Add a comment…')} submit={() => send(drafts.root)} />
         </div>
         {#if drafts.target && !byId.has(drafts.target.id)}

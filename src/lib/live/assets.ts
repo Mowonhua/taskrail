@@ -31,7 +31,7 @@ export async function readTopicImage(client: LiveClient, topic: string, id: stri
   return { asset: result.asset, bytes: await verifyCanvasAssetBytes(bytes, result.asset) };
 }
 
-export function topicAssets(client: LiveClient, topic: string, documentPath: string, preparing = false): CanvasAssetPort {
+export function topicAssets(client: LiveClient, topic: string, documentPath: string, purpose: 'canvas' | 'assignment' | 'comment' = 'canvas'): CanvasAssetPort {
   function checkPath(path: string) {
     if (!topic || !path || path !== documentPath) throw new TopicError('TOPIC_FORBIDDEN', '画布不属于当前主题。');
   }
@@ -47,6 +47,7 @@ export function topicAssets(client: LiveClient, topic: string, documentPath: str
       for (let offset = 0; offset < image.length;) {
         const chunk = image.subarray(offset, offset + 256 * 1024);
         const receipt = await client.rpc<UploadReceipt>('put_topic_asset', {
+          ...(purpose === 'comment' && { comment: true }),
           topic, id, uploadId, mimeType, size: image.length, offset, base64: encode(chunk),
         });
         offset += chunk.length;
@@ -55,7 +56,7 @@ export function topicAssets(client: LiveClient, topic: string, documentPath: str
           const asset = receipt.asset;
           validateCanvasAsset(asset);
           if (asset.id === id && asset.mimeType === mimeType && asset.size === image.length) {
-            if (!preparing) {
+            if (purpose === 'canvas') {
               const cache = recentUploads.get(client) ?? new Map<string, Uint8Array>();
               cache.set(topic + id, image);
               recentUploads.set(client, cache);
@@ -78,7 +79,7 @@ export function topicAssets(client: LiveClient, topic: string, documentPath: str
       checkPath(path);
       validateCanvasAsset(asset);
       const expected = { ...asset };
-      const cached = preparing && recentUploads.get(client)?.get(topic + asset.id);
+      const cached = purpose === 'assignment' && recentUploads.get(client)?.get(topic + asset.id);
       if (cached) return verifyCanvasAssetBytes(cached, expected);
       const result = await readTopicImage(client, topic, expected.id);
       if (result.asset.size !== expected.size || result.asset.mimeType !== expected.mimeType) {

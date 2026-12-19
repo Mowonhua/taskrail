@@ -58,6 +58,20 @@ CREATE TABLE IF NOT EXISTS topic_comments (
 CREATE INDEX IF NOT EXISTS comments_task ON topic_comments(topic_id,task,seq);
 CREATE INDEX IF NOT EXISTS comments_thread ON topic_comments(root_id,seq);
 
+CREATE TABLE IF NOT EXISTS comment_image_uploads (
+    topic_id TEXT NOT NULL REFERENCES topics(id),
+    actor TEXT NOT NULL,
+    asset_id TEXT NOT NULL,
+    PRIMARY KEY(topic_id, actor, asset_id)
+);
+
+CREATE TABLE IF NOT EXISTS comment_images (
+    topic_id TEXT NOT NULL REFERENCES topics(id),
+    comment_id TEXT PRIMARY KEY REFERENCES topic_comments(id) ON DELETE CASCADE,
+    images TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comment_images_topic ON comment_images(topic_id);
+
 CREATE TABLE IF NOT EXISTS topic_comment_likes (
     topic_id TEXT NOT NULL REFERENCES topics(id),
     comment_id TEXT NOT NULL REFERENCES topic_comments(id) ON DELETE CASCADE,

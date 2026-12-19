@@ -6,9 +6,14 @@
   import MentionText from './MentionText.svelte';
   import { language as t } from './messages';
   import { editDraft, selectMention, type Draft } from './mentions';
-  import type { Profile } from './types';
+  import CommentImages from './CommentImages.svelte';
+  import { MAX_CANVAS_IMAGE_BYTES } from '../canvas/assets';
+  import { replaceImageLinks } from './comment-images';
+  import type { DraftImage } from './mentions';
+  import type { DiscussionOptions, Profile } from './types';
 
   interface Props {
+    discussion: DiscussionOptions;
     draft: Draft;
     change: (draft: Draft) => void;
     people: Profile[];
@@ -21,7 +26,30 @@
   }
 
   const id = $props.id();
-  let { draft, change, people, invitees, busy, placeholder, submit, cancel, editing = false }: Props = $props();
+  let { discussion, draft, change, people, invitees, busy, placeholder, submit, cancel, editing = false }: Props = $props();
+  let files: HTMLInputElement;
+  let imageError = $state('');
+  let dropping = $state(false);
+  const canSend = $derived(!!draft.body.trim() || !!draft.images?.length);
+
+  function updateImages(images: DraftImage[]) {
+    const removed = draft.images?.filter(image => !images.includes(image)) ?? [];
+    change({ ...replaceImageLinks(draft, removed), images });
+    imageError = '';
+  }
+
+  function addImages(selected: File[]) {
+    if (busy || !selected.length) return;
+    const accepted = selected.filter(file => ['image/png', 'image/jpeg', 'image/webp'].includes(file.type)
+      && file.size > 0 && file.size <= MAX_CANVAS_IMAGE_BYTES);
+    if (accepted.length) updateImages([...(draft.images ?? []), ...accepted]);
+    if (accepted.length !== selected.length) {
+      imageError = $t('请选择不超过 20 MiB 的 PNG、JPEG 或 WebP 图片。', 'Choose PNG, JPEG or WebP images up to 20 MiB each.');
+    }
+    close();
+    input.focus();
+  }
+
   let form: HTMLFormElement;
   let input: HTMLTextAreaElement;
   let popup: HTMLDivElement;
@@ -127,11 +155,30 @@
   }
 </script>
 
-<form bind:this={form} onsubmit={(event) => {
+<form bind:this={form} class:dropping aria-busy={busy}
+  ondragover={event => {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dropping = !busy;
+  }}
+  ondragleave={event => { if (!form.contains(event.relatedTarget as Node | null)) dropping = false; }}
+  ondrop={event => {
+    dropping = false;
+    if (!event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    addImages([...event.dataTransfer.files]);
+  }}
+  onsubmit={(event) => {
   event.preventDefault();
   close();
-  if (!composing && !busy && draft.body.trim()) submit();
+  if (!composing && !busy && canSend) submit();
 }}>
+  {#if draft.images?.length}
+    <CommentImages images={draft.images} options={discussion} change={updateImages} {busy} />
+  {/if}
+  {#if imageError}<span class="image-error" role="alert">{imageError}</span>{/if}
   <div class="editor" class:colored={draft.mentions.length > 0 && !composing}>
     <div bind:this={mirror} class="mirror" aria-hidden="true"><MentionText body={draft.body} spans={draft.mentions} />{'\n'}</div>
     <textarea
@@ -147,6 +194,12 @@
       oncompositionstart={() => { composing = true; close(); }}
       oncompositionend={() => { composing = false; suggest(); }}
       onbeforeinput={() => selection = [input.selectionStart, input.selectionEnd]}
+      onpaste={event => {
+        if (!event.clipboardData?.files.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        addImages([...event.clipboardData.files]);
+      }}
       oninput={update}
       onscroll={() => mirror.scrollTop = input.scrollTop}
       onclick={close}
@@ -154,6 +207,13 @@
     ></textarea>
   </div>
   <div class="actions">
+    {#if busy && draft.images?.some(image => image instanceof File)}
+      <span class="uploading" role="status">{$t('正在发送图片…', 'Sending images…')}</span>
+    {/if}
+    <input hidden type="file" accept="image/png,image/jpeg,image/webp" multiple bind:this={files}
+      onchange={() => { addImages([...files.files ?? []]); files.value = ''; }} />
+    <button type="button" class="attach" disabled={busy} title={$t('添加图片', 'Add images')}
+      aria-label={$t('添加图片', 'Add images')} onclick={() => files.click()}><ProjectIcon icon="lucide:image" /></button>
     {#if people.length}
       <button type="button" class="mention" disabled={busy} title={label} aria-label={label}
         aria-haspopup="listbox" aria-expanded={open} aria-controls={id}
@@ -166,7 +226,7 @@
     {#if cancel}
       <button type="button" disabled={busy} onclick={cancel}>{$t('取消', 'Cancel')}</button>
     {/if}
-    <button type="submit" disabled={busy || composing || !draft.body.trim()}
+    <button type="submit" disabled={busy || composing || !canSend}
       aria-label={editing ? $t('保存', 'Save') : $t('发送', 'Send')}
       title={editing ? $t('保存', 'Save') : $t('发送', 'Send')}>
       <ProjectIcon icon={editing ? 'lucide:check' : 'lucide:arrow-up'} />
@@ -205,7 +265,11 @@
     outline: 2px solid transparent;
     min-width: 0;
   }
-  form:focus-within { border-color: var(--accent); outline-color: var(--accent-soft); }
+  .uploading { color: var(--muted); font-size: 12px; }
+  .image-error { color: var(--danger, var(--ink)); font-size: 12px; flex-basis: 100%; }
+  form.dropping { background: var(--accent-soft); }
+  .actions .attach:hover { color: var(--accent); }
+  form.dropping, form:focus-within { border-color: var(--accent); outline-color: var(--accent-soft); }
   .editor { position: relative; flex: 1 1 128px; min-width: 0; }
   .mirror, form textarea {
     display: block;

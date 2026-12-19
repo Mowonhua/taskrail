@@ -69,6 +69,7 @@ export interface DelegationRequest {
 }
 
 export interface TaskComment {
+  images?: import('./visuals').Snapshot[];
   id: string;
   topic: string;
   task: string;

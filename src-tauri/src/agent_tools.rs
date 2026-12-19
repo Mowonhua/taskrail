@@ -161,6 +161,7 @@ pub(crate) static ACTIONS: &[Action] = &[
             Field("mode", Kind::CommentMode, false),
             Field("rootId", Kind::Text, false),
             Field("commentId", Kind::Text, false),
+            Field("image", Kind::Integer, false),
             Field("query", Kind::Text, false),
             Field("author", Kind::Text, false),
             Field("cursor", Kind::Text, false),
@@ -168,7 +169,7 @@ pub(crate) static ACTIONS: &[Action] = &[
         ],
     )
     .describe(concat!(
-        "按 mode 读取待办评论。续读时保留查询参数，将 nextCursor 填入 cursor。\n",
+        "按 mode 读取待办评论。用 commentId 和 image 图号读取评论原图，CLI 使用看图工具打开 path。续读时保留查询参数，将 nextCursor 填入 cursor。\n",
         "auto：默认模式，自动选择 all 或 overview。\n",
         "overview：返回各楼层概况。\n",
         "thread：按 rootId 读取整楼，收到提及时带 commentId 读至目标。\n",

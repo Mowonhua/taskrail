@@ -1,3 +1,4 @@
+import type { Snapshot } from './visuals';
 import type { Profile } from './types';
 
 export interface Mention {
@@ -6,7 +7,10 @@ export interface Mention {
   text: string;
 }
 
+export type DraftImage = File | Snapshot;
+
 export interface Draft {
+  images?: DraftImage[];
   body: string;
   mentions: Mention[];
 }
@@ -23,7 +27,7 @@ export function editDraft(draft: Draft, body: string, start: number, end: number
       mentions.push({ ...mention, start: mention.start + delta });
     }
   }
-  return { body, mentions };
+  return { ...draft, body, mentions };
 }
 
 export function selectMention(draft: Draft, profile: Profile, start: number, end: number) {

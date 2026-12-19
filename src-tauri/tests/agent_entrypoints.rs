@@ -390,8 +390,11 @@ async fn assignment_visuals_cross_mcp_and_cli_without_json_or_duplicate_payloads
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     let bytes = STANDARD.decode(png).unwrap();
     let upload = data(owner_call("put_topic_asset",json!({
-        "topic":topic,"id":format!("{:x}",Sha256::digest(&bytes)),"base64":png,"mimeType":"image/png",
+        "topic":topic,"comment":true,"id":format!("{:x}",Sha256::digest(&bytes)),"base64":png,"mimeType":"image/png",
         "uploadId":uuid::Uuid::new_v4().to_string(),"offset":0,"size":bytes.len()
+    })).await).await;
+    let comment = data(owner_call("post_comment",json!({
+        "topic":topic, "task":task, "body":"", "images":[{"key":"screenshot","preview":upload["asset"]}]
     })).await).await;
     let assigned = data(owner_call("delegate",json!({"topic":topic,"task":task,"agent":agent["profile"]["id"],
         "expectedRevision":doc["revision"],"visuals":[{"key":plan[0]["key"],"preview":upload["asset"]}]
@@ -406,6 +409,35 @@ async fn assignment_visuals_cross_mcp_and_cli_without_json_or_duplicate_payloads
     assert_eq!(result_data["content"][2]["data"], png);
     assert!(!result_data["structuredContent"].to_string().contains(png));
     assert!(!claim.to_string().contains("elements"));
+    assert_eq!(result_data["content"][4]["data"], png);
+    assert_eq!(
+        result_data["structuredContent"]["data"]["attachments"][1]["commentId"],
+        comment["id"]
+    );
+    let query = json!({"topic":topic,"task":task,"commentId":comment["id"],"mode":"single"});
+    let page = host.exchange(tool(13, "comments", query.clone()));
+    assert_eq!(page["result"]["content"][2]["data"], png);
+    let mut detail = query.clone();
+    detail["image"] = json!(1);
+    let http_image: Value = mcp(
+        &client,
+        &url,
+        Some(agent_token),
+        tool(14, "comments", detail),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(http_image["result"]["content"][2]["data"], png);
+    let mut read = env_cli(&url, agent_token);
+    read.env("TASKRAIL_AGENT_CONFIG_DIR", dir.path().join("agent"))
+        .args(["comments", "--json"]);
+    let cached = result(cli_input(read, &query.to_string()));
+    assert_eq!(
+        std::fs::read(cached["attachments"][0]["path"].as_str().unwrap()).unwrap(),
+        bytes
+    );
     let only = host.exchange(tool(11, "assignment", json!({"id":id,"textOnly":true})));
     assert!(!only.to_string().contains(png));
     assert!(only.to_string().contains("attachments"));

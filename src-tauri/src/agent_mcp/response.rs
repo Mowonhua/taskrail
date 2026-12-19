@@ -74,7 +74,7 @@ impl View {
         }
         let mut images = Vec::new();
         if !failed
-            && matches!(action, "claim" | "assignment")
+            && matches!(action, "claim" | "assignment" | "comments")
             && payload["data"]["attachments"].is_array()
         {
             let data = &mut payload["data"];
@@ -87,6 +87,20 @@ impl View {
                     for part in context.iter().filter_map(Value::as_str) {
                         summary.push('\n');
                         summary.push_str(part);
+                    }
+                }
+            }
+            if !self.text_only {
+                let field = if action == "comments" {
+                    "items"
+                } else {
+                    "comments"
+                };
+                for row in data[field].as_array().into_iter().flatten() {
+                    if row["imageCount"].is_number() {
+                        if let (Some(id), Some(body)) = (row["id"].as_str(), row["body"].as_str()) {
+                            summary.push_str(&format!("\n评论 {id} {body}"));
+                        }
                     }
                 }
             }
@@ -110,14 +124,24 @@ impl View {
                     item["number"],
                     item["title"].as_str().unwrap_or_default()
                 );
+                let comment = item["commentId"].as_str();
+                let label = match comment {
+                    Some(id) => format!("评论 {id} {label}"),
+                    None => label,
+                };
                 if let (Some(Value::String(bytes)), Some(mime)) =
                     (encoded, item["mimeType"].as_str())
                 {
                     images.push(ContentBlock::text(label));
                     images.push(ContentBlock::image(bytes, mime));
                 } else if item["status"] == "deferred" {
+                    let tool = if comment.is_some() {
+                        "taskrail_comments 的 commentId 和 image"
+                    } else {
+                        "taskrail_assignment 的 image"
+                    };
                     images.push(ContentBlock::text(format!(
-                        "{label} 可用 taskrail_assignment 的 image 参数读取。"
+                        "{label} 可用 {tool} 参数读取。"
                     )));
                 } else {
                     images.push(ContentBlock::text(format!(

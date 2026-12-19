@@ -7,6 +7,7 @@ pub(crate) mod backup;
 pub(crate) mod client;
 mod collab;
 pub(crate) mod commands;
+mod comment_images;
 mod comments;
 mod delegation;
 mod discussion;

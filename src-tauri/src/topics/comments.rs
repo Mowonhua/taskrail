@@ -3,6 +3,7 @@ use super::{
     delegation::{can_read, now, Assignment, Work, REMINDER_MS},
     repository,
     scope::Document,
+    visuals::Snapshot,
     AccountKind, Profile, Result, TopicError, TopicRole,
 };
 use rusqlite::{params, Row};
@@ -18,6 +19,8 @@ pub(super) struct Post {
     task: String,
     body: String,
     reply_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<Snapshot>,
     #[serde(default)]
     mentions: Vec<String>,
     #[serde(default)]
@@ -48,10 +51,12 @@ enum StoredMentions {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Comment {
     pub id: String,
-    topic: String,
-    task: String,
+    pub topic: String,
+    pub task: String,
     author: Profile,
     pub body: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Snapshot>,
     root_id: String,
     reply_to: Option<String>,
     mentions: BTreeSet<String>,
@@ -69,20 +74,22 @@ pub(super) enum Edit {
     Like(bool),
     Body {
         body: String,
+        images: Option<Vec<Snapshot>>,
         mentions: Option<Vec<String>>,
         mention_spans: Vec<MentionSpan>,
     },
     Delete,
 }
 
-fn validate_body(body: &str) -> Result<()> {
-    if body.trim().is_empty() {
+fn validate_body(body: &str, images: &[Snapshot]) -> Result<()> {
+    if body.trim().is_empty() && images.is_empty() {
         return Err(TopicError::invalid("评论不能为空。"));
     }
     Ok(())
 }
 
 const SELECT: &str = "SELECT c.*,
+    (SELECT images FROM comment_images WHERE comment_id=c.id AND topic_id=c.topic_id) AS images,
     (SELECT count(*) FROM topic_comment_likes l WHERE l.comment_id=c.id) AS likes,
     EXISTS(SELECT 1 FROM topic_comment_likes l WHERE l.comment_id=c.id AND l.actor=?1) AS liked
     FROM topic_comments c";
@@ -102,6 +109,12 @@ impl Work<'_> {
             task: row.get("task")?,
             author: historical_profile(self.tx, &row.get::<_, String>("author")?)?,
             body: row.get("body")?,
+            images: row
+                .get::<_, Option<String>>("images")?
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .map_err(TopicError::storage)?
+                .unwrap_or_default(),
             root_id: row.get("root_id")?,
             reply_to: row.get("reply_to")?,
             mentions,
@@ -219,7 +232,7 @@ impl Work<'_> {
         self.check_write(a.as_ref(), input.assignment_id.as_deref(), input.fence)?;
         self.publish(
             (&input.topic, &input.task),
-            &input.body,
+            (&input.body, &input.images),
             input.reply_to.as_deref(),
             (input.mentions, input.mention_spans),
             a.as_ref(),
@@ -284,13 +297,13 @@ impl Work<'_> {
     pub fn publish(
         &self,
         (topic, task): (&str, &str),
-        body: &str,
+        (body, images): (&str, &[Snapshot]),
         reply_to: Option<&str>,
         (mentions, spans): (Vec<String>, Vec<MentionSpan>),
         a: Option<&Assignment>,
         delivery: bool,
     ) -> Result<Comment> {
-        validate_body(body)?;
+        validate_body(body, images)?;
         let id = Uuid::new_v4().to_string();
         let mut root_id = id.clone();
         let mut recipients = BTreeSet::new();
@@ -311,6 +324,9 @@ impl Work<'_> {
             "INSERT INTO topic_comments(id,topic_id,task,author,body,root_id,reply_to,mentions,created_at,updated_at,assignment_id)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?10)",
             params![id,topic,task,self.actor,body,root_id,reply_to,encoded,time,assignment])?;
+        if !images.is_empty() {
+            self.save_comment_images(topic, &id, images, &[])?;
+        }
         super::collab::touch(self.tx, topic)?;
         let comment = self.comment(&id)?;
         recipients.extend(comment.mentions.iter().cloned());
@@ -382,10 +398,14 @@ impl Work<'_> {
             _ if old.author.id != self.actor => return Err(forbidden()),
             Edit::Body {
                 body,
+                images,
                 mentions,
                 mention_spans,
             } => {
-                validate_body(&body)?;
+                validate_body(&body, images.as_deref().unwrap_or(&old.images))?;
+                if let Some(images) = images {
+                    self.save_comment_images(&old.topic, id, &images, &old.images)?;
+                }
                 let encoded = match mentions {
                     Some(targets) => self.encode_mentions(
                         &old.topic,

@@ -31,6 +31,7 @@ const TABLES: &[&str] = &[
     "delegations",
     "topic_delegations",
     "delegation_events",
+    "comment_images",
 ];
 
 #[derive(Debug, Serialize)]
@@ -277,7 +278,8 @@ impl LocalStore {
             Err(e) => return Err(e.into()),
         }
         let mut topics = conn.prepare(
-            "SELECT id,text FROM snapshot.topics WHERE deleted=0 AND instr(text,'canvas')>0",
+            "SELECT id,text FROM snapshot.topics WHERE deleted=0 AND
+            (instr(text,'canvas')>0 OR id IN (SELECT topic_id FROM snapshot.comment_images))",
         )?;
         let mut uploaded = conn
             .prepare("SELECT 1 FROM main.topic_asset_uploads WHERE topic_id=?1 AND asset_id=?2")?;
@@ -288,7 +290,18 @@ impl LocalStore {
         while let Some(row) = rows.next()? {
             let topic: String = row.get(0)?;
             let mut linked = HashSet::new();
-            for asset in assets::referenced_assets(&row.get::<_, String>(1)?) {
+            let mut assets = assets::referenced_assets(&row.get::<_, String>(1)?);
+            let mut comments =
+                conn.prepare("SELECT images FROM snapshot.comment_images WHERE topic_id=?1")?;
+            for raw in comments.query_map([&topic], |r| r.get::<_, String>(0))? {
+                let images: Vec<super::visuals::Snapshot> =
+                    serde_json::from_str(&raw?).map_err(|_| invalid())?;
+                for image in images {
+                    assets.push(image.preview);
+                    assets.extend(image.original);
+                }
+            }
+            for asset in assets {
                 if !linked.insert(asset.id.clone()) || !uploaded.exists([&topic, &asset.id])? {
                     continue;
                 }
@@ -326,7 +339,10 @@ impl LocalStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active_tables = tables(&tx, "main")?;
         let snapshot_tables = tables(&tx, "snapshot")?;
-        if active_tables != snapshot_tables && snapshot_tables != TABLES[..3] {
+        if active_tables != snapshot_tables
+            && snapshot_tables != TABLES[..3]
+            && snapshot_tables != TABLES[..TABLES.len() - 1]
+        {
             return Err(invalid());
         }
         for table in &snapshot_tables {

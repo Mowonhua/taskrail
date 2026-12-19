@@ -25,6 +25,8 @@ const UPLOAD_TTL: Duration = Duration::from_secs(60);
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct UploadChunk {
     topic: String,
+    #[serde(default)]
+    comment: bool,
     upload_id: String,
     id: String,
     mime_type: String,
@@ -130,6 +132,7 @@ impl Uploads {
             let index = existing.ok_or_else(invalid)?;
             let upload = &active[index];
             if upload.bytes.len() != chunk.offset
+                || upload.chunk.comment != chunk.comment
                 || upload.chunk.size != chunk.size
                 || upload.chunk.id != chunk.id
                 || upload.chunk.mime_type != chunk.mime_type
@@ -149,8 +152,13 @@ impl Uploads {
 
 impl TopicAccess<'_> {
     pub(super) fn put_topic_asset(&self, chunk: UploadChunk) -> Result<Receipt> {
+        let role = if chunk.comment {
+            TopicRole::Commenter
+        } else {
+            TopicRole::Editor
+        };
         let (next_offset, complete) = self.read_user(|tx, actor| {
-            authorize(tx, actor, &chunk.topic, TopicRole::Editor)?;
+            authorize(tx, actor, &chunk.topic, role)?;
             self.repo.uploads.append(self.session_hash(), actor, chunk)
         })?;
         let Some(upload) = complete else {
@@ -163,7 +171,7 @@ impl TopicAccess<'_> {
             return Err(invalid());
         }
         let asset = self.write_user(|tx, actor| {
-            authorize(tx, actor, &upload.chunk.topic, TopicRole::Editor)?;
+            authorize(tx, actor, &upload.chunk.topic, role)?;
             let asset = canvas_assets::put(&self.repo.path, &upload.bytes, &upload.chunk.mime_type)
                 .map_err(|error| match error.code {
                     "CANVAS_ASSET_INVALID" => invalid(),
@@ -173,6 +181,10 @@ impl TopicAccess<'_> {
                 "INSERT OR IGNORE INTO topic_asset_uploads(topic_id,asset_id) VALUES (?1,?2)",
                 params![upload.chunk.topic, asset.id],
             )?;
+            if upload.chunk.comment {
+                tx.execute("INSERT OR IGNORE INTO comment_image_uploads(topic_id,actor,asset_id) VALUES(?1,?2,?3)",
+                    params![upload.chunk.topic,actor,asset.id])?;
+            }
             Ok(asset)
         })?;
         Ok(Receipt {
@@ -193,7 +205,11 @@ impl TopicAccess<'_> {
             }
             let text: String = tx.query_row("SELECT text FROM topics WHERE id=?1", [topic], |r| r.get(0))?;
             let asset = referenced_assets(&text).into_iter().find(|asset| asset.id == id)
-                .or_else(|| super::visuals::markdown_asset(&self.repo.path,&text,id)).ok_or_else(forbidden)?;
+                .or_else(|| super::visuals::markdown_asset(&self.repo.path,&text,id));
+            let asset = match asset {
+                Some(asset) => asset,
+                None => super::comment_images::comment_asset(tx, topic, id)?.ok_or_else(forbidden)?,
+            };
             let bytes = canvas_assets::read(&self.repo.path, &asset)
                 .map_err(|error| TopicError::storage(error.message))?;
             Ok(Download { asset, base64: STANDARD.encode(bytes) })

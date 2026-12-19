@@ -1300,3 +1300,105 @@ fn assignment_images_follow_current_source_and_participant_rights() {
     call(&repo, LOCAL, "restore_todo", json!({"id":id}));
     assert!(rpc(&repo, token, "assignment", json!({"id":id,"image":2})).is_err());
 }
+
+#[test]
+fn comment_images_require_author_upload_and_live_discussion_access() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::sync::Mutex;
+    let dir = tempfile::tempdir().unwrap();
+    let store = backup::open(dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+    let repo = &store.repo;
+    repo.local().create_topic(twins()).unwrap();
+    let guest = member(repo, TopicRole::Viewer);
+    let user = &guest.session.token;
+    let bytes = [255, 216, 255, 1, 2, 3];
+    let digest = crate::storage::fingerprint(&bytes);
+    let upload = json!({
+        "topic":TOPIC,"comment":true,"base64":STANDARD.encode(bytes),
+        "id":digest,"mimeType":"image/jpeg","size":bytes.len(),"offset":0,"uploadId":OP
+    });
+    assert!(rpc(repo, user, "put_topic_asset", upload.clone()).is_err());
+    repo.local()
+        .set_member(TOPIC, &guest.profile.id, Some(TopicRole::Commenter))
+        .unwrap();
+    let mut canvas = upload.clone();
+    canvas["comment"] = json!(false);
+    assert!(rpc(repo, user, "put_topic_asset", canvas).is_err());
+    let receipt = call(repo, user, "put_topic_asset", upload);
+    let read = || {
+        rpc(
+            repo,
+            LOCAL,
+            "read_topic_asset",
+            json!({"topic":TOPIC,"id":digest}),
+        )
+    };
+    assert!(read().is_err());
+    let agent = new_agent(repo, "读图");
+    let token = &agent.session.token;
+    let root = call(
+        repo,
+        LOCAL,
+        "post_comment",
+        json!({
+            "topic":TOPIC,"task":FIRST,"body":"@读图","mentions":[agent.profile.id]
+        }),
+    );
+    let post = json!({
+        "topic":TOPIC, "task":FIRST, "body":"", "replyTo":root["id"],
+        "images":[{"key":"photo","preview":receipt["asset"]}]
+    });
+    assert!(rpc(repo, LOCAL, "post_comment", post.clone()).is_err());
+    let sent = call(repo, user, "post_comment", post);
+    assert_eq!(read().unwrap()["base64"], STANDARD.encode(bytes));
+    let query = json!({"topic":TOPIC,"task":FIRST,"commentId":sent["id"],"image":1});
+    let img = || rpc(repo, token, "comments", query.clone());
+    assert_eq!(
+        img().unwrap()["attachments"][0]["base64"],
+        STANDARD.encode(bytes)
+    );
+    let all = call(
+        repo,
+        token,
+        "comments",
+        json!({"topic":TOPIC,"task":FIRST,"mode":"thread","rootId":root["id"]}),
+    );
+    assert_eq!(all["attachments"][0]["commentId"], sent["id"]);
+    let snapshot = store.manual().unwrap();
+    call(
+        repo,
+        LOCAL,
+        "remove_discussion_agent",
+        json!({"topic":TOPIC,"task":FIRST,"agent":agent.profile.id}),
+    );
+    assert!(img().is_err());
+    call(
+        repo,
+        user,
+        "edit_comment",
+        json!({"id":sent["id"],"body":"移除图片","images":[]}),
+    );
+    assert!(read().is_err());
+    let restored_dir = tempfile::tempdir().unwrap();
+    let restored = backup::open(restored_dir.path().into(), Arc::new(Mutex::new(()))).unwrap();
+    let name = format!("topics/backups/{}.sqlite3", snapshot.id);
+    std::fs::create_dir_all(restored_dir.path().join("topics/backups")).unwrap();
+    std::fs::copy(dir.path().join(&name), restored_dir.path().join(&name)).unwrap();
+    restored.restore(&snapshot.id).unwrap();
+    let restored_asset = || {
+        rpc(
+            &restored.repo,
+            LOCAL,
+            "read_topic_asset",
+            json!({"topic":TOPIC,"id":digest}),
+        )
+    };
+    assert_eq!(restored_asset().unwrap()["base64"], STANDARD.encode(bytes));
+    call(
+        &restored.repo,
+        LOCAL,
+        "delete_comment",
+        json!({"id":root["id"]}),
+    );
+    assert!(restored_asset().is_err());
+}

@@ -36,7 +36,11 @@ async function loadImage(client: LiveClient, topic: string, assets: CanvasAssetP
     const { asset, bytes } = await readTopicImage(client, topic, managed[1]);
     return new Blob([bytes as BlobPart], { type: asset.mimeType });
   }
-  const url = new URL(item.source);
+  return downloadImage(item.source);
+}
+
+export async function downloadImage(source: string) {
+  const url = new URL(source);
   if (!['https:', 'http:'].includes(url.protocol)) throw new Error('不支持的图片地址');
   const data = await invoke<ArrayBuffer>('download_assignment_image', { url: url.href });
   const bytes = new Uint8Array(data);
@@ -45,7 +49,7 @@ async function loadImage(client: LiveClient, topic: string, assets: CanvasAssetP
   return new Blob([bytes], { type });
 }
 
-async function snapshot(assets: CanvasAssetPort, topic: string, key: string, blob: Blob): Promise<Snapshot> {
+export async function snapshot(assets: CanvasAssetPort, topic: string, key: string, blob: Blob): Promise<Snapshot> {
   const bitmap = await createImageBitmap(blob);
   try {
     const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
@@ -76,7 +80,7 @@ export async function prepareVisuals(client: LiveClient, topic: string, scope: R
   } catch {
     return { visuals, missing: 'draft' in scope ? [] : [translate('图片清单')] };
   }
-  const assets = topicAssets(client, topic, topic, true);
+  const assets = topicAssets(client, topic, topic, 'assignment');
   for (let start = 0; start < sources.length; start += 2) {
     const batch = sources.slice(start, start + 2);
     const results = await Promise.allSettled(batch.map(async item => {

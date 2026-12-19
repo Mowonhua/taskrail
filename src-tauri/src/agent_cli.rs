@@ -259,7 +259,7 @@ async fn run_command() -> Result<(), ToolError> {
     let mut data = client
         .call(request.expect("操作子命令已生成 RPC 请求"))
         .await?;
-    if matches!(name, "claim" | "assignment") {
+    if matches!(name, "claim" | "assignment" | "comments") {
         cache_images(&mut data);
     }
     print(data)

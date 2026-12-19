@@ -287,6 +287,8 @@ pub(super) enum Rpc {
     PostComment(Post),
     EditComment {
         id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<super::visuals::Snapshot>>,
         body: String,
         mentions: Option<Vec<String>>,
         #[serde(default)]
@@ -622,6 +624,7 @@ impl Rpc {
                         Self::PostComment(input) => data(work.post(input)?),
                         Self::EditComment {
                             id,
+                            images,
                             assignment_id,
                             fence,
                             body,
@@ -633,6 +636,7 @@ impl Rpc {
                             fence,
                             Edit::Body {
                                 body,
+                                images,
                                 mentions,
                                 mention_spans,
                             },

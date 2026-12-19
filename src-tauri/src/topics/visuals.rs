@@ -40,8 +40,8 @@ pub(super) struct Source {
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     key: String,
-    preview: CanvasAsset,
-    original: Option<CanvasAsset>,
+    pub preview: CanvasAsset,
+    pub original: Option<CanvasAsset>,
 }
 
 #[derive(Default)]
@@ -279,12 +279,47 @@ fn embedded_images(source: &str) -> Vec<CanvasAsset> {
         .collect()
 }
 
+pub(super) struct ImageBudget {
+    remaining: usize,
+    slots: usize,
+}
+
+impl ImageBudget {
+    pub(super) fn new() -> Self {
+        Self {
+            remaining: 8 * 1024 * 1024,
+            slots: 6,
+        }
+    }
+
+    pub(super) fn include(&mut self, path: &Path, item: &mut Value, saved: Snapshot, full: bool) {
+        let asset = if full {
+            saved.original.unwrap_or(saved.preview)
+        } else {
+            saved.preview
+        };
+        item["mimeType"] = json!(asset.mime_type);
+        item["size"] = json!(asset.size);
+        if !full && (self.slots == 0 || asset.size > self.remaining) {
+            item["status"] = json!("deferred");
+        } else if let Ok(bytes) = canvas_assets::read(path, &asset) {
+            self.slots -= 1;
+            self.remaining = self.remaining.saturating_sub(bytes.len());
+            item["status"] = json!("included");
+            item["base64"] = Value::String(STANDARD.encode(bytes));
+        } else {
+            item["status"] = json!("unavailable");
+        }
+    }
+}
+
 pub(super) fn attach(
     tx: &Transaction<'_>,
     path: &Path,
     assignment: &Assignment,
     detail: &mut Value,
     selected: Option<usize>,
+    budget: &mut ImageBudget,
 ) -> Result<()> {
     let mut images = Images::default();
     if let Some(text) = detail["text"].as_str() {
@@ -297,8 +332,6 @@ pub(super) fn attach(
             }
         }
     }
-    let mut remaining = 8 * 1024 * 1024;
-    let mut slots = 6;
     let mut attachments = Vec::new();
     let mut embedded = Vec::new();
     let mut seen = HashSet::new();
@@ -320,21 +353,7 @@ pub(super) fn attach(
             item["source"] = Value::String(source.source);
         }
         if let Some(saved) = snapshot(tx, &assignment.id, &source.key)? {
-            let asset = if selected.is_some() {
-                saved.original.unwrap_or(saved.preview)
-            } else {
-                saved.preview
-            };
-            item["mimeType"] = json!(asset.mime_type);
-            item["size"] = json!(asset.size);
-            if selected.is_none() && (slots == 0 || asset.size > remaining) {
-                item["status"] = json!("deferred");
-            } else if let Ok(bytes) = canvas_assets::read(path, &asset) {
-                slots -= 1;
-                remaining = remaining.saturating_sub(bytes.len());
-                item["status"] = json!("included");
-                item["base64"] = Value::String(STANDARD.encode(bytes));
-            }
+            budget.include(path, &mut item, saved, selected.is_some());
         }
         if item.get("status").is_none() {
             item["status"] = json!("unavailable");
