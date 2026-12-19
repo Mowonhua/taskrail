@@ -1197,3 +1197,106 @@ fn discussion_pages_track_versions_and_expire_after_three_days() {
     assert_eq!(read("overview", json!({}))["discussion"]["total"], 4);
     assert_eq!(read("changes", json!({}))["items"], json!([]));
 }
+
+#[test]
+fn assignment_images_follow_current_source_and_participant_rights() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let make = |url: &str| {
+        let mut input = twins();
+        input.text=format!("- [ ] ![设计]({url}) ![]({url}) `![](ignored)`\n  ```canvas\n  {{\"version\":1,\"title\":\"原型\",\"elements\":[]}}\n  ```");
+        input.anchors.truncate(1);
+        input.anchors[0].to = input.text.encode_utf16().count();
+        input
+    };
+    repo.local()
+        .create_topic(make("https://example.org/old"))
+        .unwrap();
+    let agent = new_agent(&repo, "执行");
+    let token = &agent.session.token;
+    let plan = call(
+        &repo,
+        LOCAL,
+        "visual_plan",
+        json!({"topic":TOPIC,"task":FIRST}),
+    );
+    assert_eq!(plan.as_array().unwrap().len(), 2);
+    assert_eq!(plan[1]["title"], "原型");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let bytes = STANDARD.decode(png).unwrap();
+    let upload = call(
+        &repo,
+        LOCAL,
+        "put_topic_asset",
+        json!({
+            "topic": TOPIC, "id": crate::storage::fingerprint(&bytes), "base64": png,
+            "uploadId": Uuid::new_v4().to_string(), "offset": 0, "size": bytes.len(), "mimeType": "image/png"
+        }),
+    );
+    let snapshot = |source: &Value| json!({"key":source["key"],"preview":upload["asset"]});
+    let reviewer = new_agent(&repo, "验收");
+    let id = call(&repo, LOCAL, "delegate", json!({
+        "topic": TOPIC, "task": FIRST, "agent": agent.profile.id, "reviewer":reviewer.profile.id,
+        "expectedRevision": 1, "visuals": [snapshot(&plan[0]),snapshot(&plan[1])]
+    }))["id"].clone();
+    assert!(rpc(&repo, token, "assignment", json!({"id":id,"image":1})).is_err());
+    let draft = save_tree(make("https://example.org/new"), 1);
+    let next = call(
+        &repo,
+        LOCAL,
+        "visual_plan",
+        json!({"topic":TOPIC,"draft":draft}),
+    );
+    assert_eq!(next.as_array().unwrap().len(), 1);
+    assert_eq!(next[0]["source"], "https://example.org/new");
+    repo.local().save_topic(draft).unwrap();
+    let mut revised = make("https://example.org/new");
+    let links = (1..=6)
+        .map(|i| format!(" ![](https://example.org/{i})"))
+        .collect::<String>();
+    revised.text.insert_str(6, &links);
+    revised.anchors[0].to += links.len();
+    let draft = save_tree(revised, 2);
+    let plan = call(
+        &repo,
+        LOCAL,
+        "visual_plan",
+        json!({"topic":TOPIC,"draft":draft}),
+    );
+    assert_eq!(plan.as_array().unwrap().len(), 6);
+    let visuals: Vec<_> = plan.as_array().unwrap().iter().map(snapshot).collect();
+    call(
+        &repo,
+        LOCAL,
+        "save_topic",
+        json!({"input":draft,"visuals":visuals}),
+    );
+    let claim = call(&repo, token, "claim", json!({"id":id}));
+    assert!(!claim["text"].as_str().unwrap().contains("elements"));
+    assert!(claim["text"].as_str().unwrap().contains("【画布 8：原型】"));
+    assert_eq!(claim["attachments"][0]["base64"], png);
+    assert_eq!(claim["attachments"][6]["status"], "unavailable");
+    assert_eq!(claim["attachments"][7]["status"], "deferred");
+    let one = call(&repo, token, "assignment", json!({"id":id,"image":8}));
+    assert_eq!(one["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(one["attachments"][0]["base64"], png);
+    let review = || {
+        rpc(
+            &repo,
+            &reviewer.session.token,
+            "assignment",
+            json!({"id":id,"image":8}),
+        )
+    };
+    assert!(review().is_err());
+    call(
+        &repo,
+        token,
+        "deliver",
+        json!({"id":id,"fence":1,"body":"完成"}),
+    );
+    assert_eq!(review().unwrap()["attachments"][0]["base64"], png);
+    call(&repo, LOCAL, "restore_todo", json!({"id":id}));
+    assert!(rpc(&repo, token, "assignment", json!({"id":id,"image":2})).is_err());
+}

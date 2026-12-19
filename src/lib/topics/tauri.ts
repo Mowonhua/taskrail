@@ -1,4 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
+import { pendingVisuals } from '../assignments/visuals';
+import { localClient } from '../collaboration/client';
 import { normalizeTopicError } from './errors';
 import type {
   CreateTopicInput,
@@ -48,7 +50,11 @@ export class TauriTopicPort implements TopicPort {
     return command<TopicDocument>('create_topic', { input: payload });
   }
 
-  save(input: SaveTopicInput): Promise<TopicDocument> {
+  async save(input: SaveTopicInput): Promise<TopicDocument> {
+    const prepared = await pendingVisuals(localClient, input);
+    if (prepared.visuals) {
+      return localClient.rpc<TopicDocument>('save_topic', { input, ...prepared });
+    }
     return command<TopicDocument>('save_topic', {
       input: {
         id: input.id,

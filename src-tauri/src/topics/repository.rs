@@ -174,13 +174,14 @@ impl TopicAccess<'_> {
     }
 
     pub fn save_topic(&self, input: SaveTopic) -> Result<TopicDocument> {
-        self.save_with_grant(input, None)
+        self.save_with_grant(input, None, &[])
     }
 
     pub(super) fn save_with_grant(
         &self,
         input: SaveTopic,
         expected_grant_id: Option<&str>,
+        visuals: &[super::visuals::Snapshot],
     ) -> Result<TopicDocument> {
         validate_id(&input.operation_id)?;
         let mut hash = Sha256::new();
@@ -217,6 +218,7 @@ impl TopicAccess<'_> {
                     "UPDATE topics SET revision=?2,text=?3,anchors=?4 WHERE id=?1",
                     params![input.id, summary.revision, input.text, json],
                 )?;
+                super::visuals::update_pending(tx, &input, visuals)?;
                 record(
                     tx,
                     actor,

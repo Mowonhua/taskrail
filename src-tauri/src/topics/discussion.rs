@@ -151,7 +151,7 @@ impl Work<'_> {
             people.push(p?);
         }
         Ok(
-            json!({"text":doc.fragment(root.from,root.to)?,"tasks":tasks,"participants":people,
+            json!({"text":super::visuals::agent_text(&doc.fragment(root.from,root.to)?),"tasks":tasks,"participants":people,
             "discussion":self.discussion_summary(task)?}),
         )
     }

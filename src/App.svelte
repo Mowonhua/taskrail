@@ -7,7 +7,7 @@
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     AccountAvatar, AgentPanel, ServicePanel, SharePanel,
-    createLocalConnection, describeService, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, rpc,
+    createLocalConnection, describeService, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, localClient,
     listAgents, type Profile, type Role, type ServiceConnection,
   } from './lib/collaboration';
   import { applyConnectionChange, type ConnectionChange } from './lib/collaboration/connections';
@@ -20,7 +20,7 @@
   } from './lib/assignments';
   import { bindDiscussion } from './lib/session/topic-discussion';
   import { migrateTopicCopy } from './lib/session/migrate-topic';
-  import { applyRemoteDocument, showPresence, subscribeTopic, topicAssets, type LiveClient, type OfflineOptions } from './lib/live';
+  import { applyRemoteDocument, showPresence, subscribeTopic, topicAssets, type OfflineOptions } from './lib/live';
   import { publishSelection, setTopicWritable } from './lib/session/topic-permissions';
   import { topicErrorCode } from './lib/topics/errors';
   import { locale, t, setLocalePreference } from './lib/i18n';
@@ -306,7 +306,6 @@
   const offlineServices = new SvelteSet<string>();
   const conflicts = new SvelteMap<string, { local: TopicDocument; external: TopicDocument }>();
   const conflict = $derived(activeTopic && conflicts.get(activeTopic.id));
-  const localClient: LiveClient = { rpc: (action, params) => rpc(action, params, null) };
   const liveSession = $derived.by(() => {
     void version;
     return native && screen === 'project' && active?.saver.isPersisted ? active : null;
@@ -412,7 +411,10 @@
         completeStep('comment');
         if (mentionsAgent) completeStep('mention');
       },
-      onDelegated: () => completeStep('delegate'),
+      onDelegated: missing => {
+        completeStep('delegate');
+        if (missing.length) notify($t('已委托，以下图片未能加载：{names}', { names: missing.join('、') }));
+      },
       confirmEnd: action => { forceEnd = action; openDialog('force-end'); },
     });
     rows = binding;
@@ -483,6 +485,9 @@
 
   function offlineEvents(library: ServiceTopics): Omit<OfflineOptions, 'scope' | 'client' | 'port'> {
     const current = () => !disposed && currentLibrary === library;
+    library.client.onMissingImages = (topic, missing) => {
+      if (current()) warnMissingImages(library.virtualId(topic), missing);
+    };
     return {
       onOffline: offline => {
         if (!current()) return;
@@ -1198,6 +1203,12 @@
     config.pinnedTopicIds = next.pinnedTopicIds;
     config.topicOrder = next.topicOrder;
     scheduleConfig();
+  }
+
+  function warnMissingImages(topic: string, missing: string[]): void {
+    if (active?.topic.id === topic) {
+      notify($t('待接取任务中的以下图片未能加载：{names}', { names: missing.join('、') }));
+    }
   }
 
   function notify(message: string, undoable = false): void {
@@ -2962,6 +2973,7 @@
         if (currentLibrary) replay(currentLibrary);
       }
     };
+    localClient.onMissingImages = warnMissingImages;
     window.addEventListener('online', online);
     document.addEventListener('visibilitychange', visibility);
     const viewport = () => { if (mobile) document.documentElement.style.setProperty('--mobile-height', `${window.visualViewport?.height ?? window.innerHeight}px`); };
@@ -2971,6 +2983,7 @@
       narrowWindow.removeEventListener('change', resizeNavigation);
       motionPreference.removeEventListener('change', updateMotionPreference);
       colorPreference.removeEventListener('change', updateSystemTheme);
+      delete localClient.onMissingImages;
       window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', visibility); window.visualViewport?.removeEventListener('resize', viewport);
       live?.stop();

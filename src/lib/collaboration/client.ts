@@ -2,7 +2,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { EMBEDDED_URL, normalizeServicePayload, normalizeServiceUrl, validateCertificate } from './connections';
 import { translate } from '../i18n';
 import { normalizeTopicError, TopicError } from '../topics/errors';
-import type { GrantedSave, LiveDocument } from '../live/protocol';
+import { pendingVisuals } from '../assignments/visuals';
+import type { GrantedSave, LiveDocument, LiveClient } from '../live/protocol';
 import type {
   CreateTopicInput,
   SaveTopicInput,
@@ -228,7 +229,10 @@ export function stopTopicService(): Promise<ServiceInfo> {
   return serviceCommand<ServiceInfo>('stop_topic_service');
 }
 
+export const localClient: LiveClient = { rpc: (action, params) => rpc(action, params, null) };
+
 export class RemoteTopicPort implements TopicPort {
+  readonly client: LiveClient = { rpc: (action, params) => rpc(action, params, this.remote) };
   readonly remote: Readonly<RemoteService>;
 
   constructor(remote: RemoteService) {
@@ -256,16 +260,18 @@ export class RemoteTopicPort implements TopicPort {
     return rpc<TopicDocument>('create_topic', { input: payload }, this.remote);
   }
 
-  save(input: SaveTopicInput | GrantedSave): Promise<TopicDocument> {
+  async save(input: SaveTopicInput | GrantedSave): Promise<TopicDocument> {
+    const draft = {
+      id: input.id,
+      expectedRevision: input.expectedRevision,
+      operationId: input.operationId,
+      text: input.text,
+      anchors: cloneAnchors(input.anchors),
+    };
     return rpc<TopicDocument>('save_topic', {
       ...('expectedGrantId' in input ? { expectedGrantId: input.expectedGrantId } : {}),
-      input: {
-        id: input.id,
-        expectedRevision: input.expectedRevision,
-        operationId: input.operationId,
-        text: input.text,
-        anchors: cloneAnchors(input.anchors),
-      },
+      ...await pendingVisuals(this.client, draft),
+      input: draft,
     }, this.remote);
   }
 

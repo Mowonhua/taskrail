@@ -2,6 +2,7 @@ import { topicErrorCode } from '../topics/errors';
 import type { SaveTopicInput, TopicDocument } from '../topics/types';
 
 export interface LiveClient {
+  onMissingImages?: (topic: string, missing: string[]) => void;
   rpc<T>(action: string, params: Record<string, unknown>): Promise<T>;
 }
 

@@ -256,11 +256,43 @@ async fn run_command() -> Result<(), ToolError> {
     if name == "profile" {
         return print(profile);
     }
-    print(
-        client
-            .call(request.expect("操作子命令已生成 RPC 请求"))
-            .await?,
-    )
+    let mut data = client
+        .call(request.expect("操作子命令已生成 RPC 请求"))
+        .await?;
+    if matches!(name, "claim" | "assignment") {
+        cache_images(&mut data);
+    }
+    print(data)
+}
+
+fn cache_images(data: &mut Value) {
+    let Some(items) = data.get_mut("attachments").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in items {
+        let Some(Value::String(encoded)) =
+            item.as_object_mut().and_then(|map| map.remove("base64"))
+        else {
+            continue;
+        };
+        match cache_image(item, &encoded) {
+            Some(path) => item["path"] = json!(path),
+            None => item["status"] = json!("unavailable"),
+        }
+    }
+}
+
+fn cache_image(item: &Value, encoded: &str) -> Option<PathBuf> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mime = item["mimeType"].as_str()?;
+    if encoded.len() > crate::canvas_assets::MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return None;
+    }
+    let bytes = STANDARD.decode(encoded).ok()?;
+    let document = workspace::connection_store().ok()?.join("image-cache");
+    std::fs::create_dir_all(&document).ok()?;
+    let asset = crate::canvas_assets::put(&document.join("attachments.md"), &bytes, mime).ok()?;
+    Some(document.join(asset.path))
 }
 
 async fn serve(service: ToolServer) -> Result<(), ToolError> {

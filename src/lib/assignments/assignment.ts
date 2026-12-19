@@ -114,6 +114,7 @@ export function delegateTask(
   return options.rpc<Assignment>('delegate', {
     topic: options.topic, task: request.taskId, agent: request.agentId, expectedRevision,
     includeHistory: request.includeHistory, context: request.context, autoComplete,
+    ...(request.visuals?.length && { visuals: request.visuals }),
     ...(reviewer && { reviewer }), ...(workDir && { workDir }),
   });
 }

@@ -19,6 +19,7 @@ mod scope;
 pub mod server;
 #[cfg(test)]
 mod tests;
+mod visuals;
 
 pub use accounts::{AccountKind, Credential, CredentialInfo, Profile, SignedIn, TopicAccess};
 pub use agents::{AgentGrant, AgentRights};

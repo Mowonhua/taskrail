@@ -136,6 +136,7 @@ pub(super) enum Rpc {
         topic: String,
         device_id: String,
     },
+    VisualPlan(super::visuals::Plan),
     PutTopicAsset(UploadChunk),
     ReadTopicAsset {
         topic: String,
@@ -146,6 +147,8 @@ pub(super) enum Rpc {
     },
     SaveTopic {
         input: SaveTopic,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        visuals: Vec<super::visuals::Snapshot>,
         #[serde(skip_serializing_if = "Option::is_none")]
         expected_grant_id: Option<String>,
     },
@@ -225,6 +228,8 @@ pub(super) enum Rpc {
     },
     Assignment {
         id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        image: Option<usize>,
     },
     Claim {
         id: String,
@@ -513,13 +518,15 @@ impl Rpc {
             Self::CollabLeave { topic, device_id } => {
                 data(access.collab_leave(&topic, &device_id)?)
             }
+            Self::VisualPlan(plan) => data(access.visual_plan(plan)?),
             Self::PutTopicAsset(input) => data(access.put_topic_asset(input)?),
             Self::ReadTopicAsset { topic, id } => data(access.read_topic_asset(&topic, &id)?),
             Self::CreateTopic { input } => data(access.create_topic(input)?),
             Self::SaveTopic {
                 input,
                 expected_grant_id,
-            } => data(access.save_with_grant(input, expected_grant_id.as_deref())?),
+                visuals,
+            } => data(access.save_with_grant(input, expected_grant_id.as_deref(), &visuals)?),
             Self::UpdateTopic { input } => data(access.update_topic(input)?),
             Self::DeleteTopic {
                 id,
@@ -574,7 +581,12 @@ impl Rpc {
                 let reading = matches!(action, Self::Comments(_));
                 let dispatch = |tx: &rusqlite::Transaction<'_>| {
                     let (actor, kind) = access.identity(tx)?;
-                    let work = Work { tx, actor, kind };
+                    let work = Work {
+                        tx,
+                        actor,
+                        kind,
+                        path: &repo.path,
+                    };
                     match action {
                         Self::Delegate(input) => data(work.delegate(input)?),
                         Self::NotifyInbox { after, limit } => {
@@ -583,7 +595,7 @@ impl Rpc {
                         Self::Assignments { topic, after } => {
                             data(work.assignments(topic.as_deref(), after)?)
                         }
-                        Self::Assignment { id } => work.detail(&id, false),
+                        Self::Assignment { id, image } => work.detail(&id, false, image),
                         Self::Claim { id } => work.change(&id, Change::Claim),
                         Self::Decline { id, reason } => work.change(&id, Change::Decline(reason)),
                         Self::Heartbeat { id, fence } => work.change(&id, Change::Heartbeat(fence)),

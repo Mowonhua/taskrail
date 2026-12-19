@@ -135,8 +135,8 @@ pub(crate) static PAIR: Action = action(
 pub(crate) static ACTIONS: &[Action] = &[
     action("profile", "查看当前 Agent 身份", &[]),
     action("assignments", "列出当前会话可见的委托", &[Field("topic", Kind::Text, false), AFTER]),
-    action("assignment", "查看可见委托详情和讨论概况", &[ID])
-        .describe("查看可见委托详情和根待办讨论概况。用 comments 读取评论。"),
+    action("assignment", "查看可见委托详情和讨论概况", &[ID, Field("image", Kind::Integer, false)])
+        .describe("用 image 指定附件编号读取高清原图，CLI 请用看图工具打开 path。用 comments 读取评论。"),
     action("task", "读取待办子树正文、参与者和评论概况", &[TOPIC, TASK])
         .describe("读取可见待办子树的正文、任务 ID、讨论参与者和评论概况。"),
     action(
@@ -148,7 +148,7 @@ pub(crate) static ACTIONS: &[Action] = &[
     action("ack", "确认已处理的收件箱事件", &[EVENT_ID, Field("through", Kind::Integer, false)])
         .describe("处理后传 eventId 确认单条事件。顺序处理整个收件箱时才传 through 累计确认，两者二选一。"),
     action("claim", "接取指派给自己的委托", &[ID])
-        .describe("仅接取指派给自己的 pending 委托，返回详情、后续写入用的 assignment.fence 和根待办讨论概况。允许附带历史时返回首批评论。workDir 仅提示目录，不授予本机操作权限。"),
+        .describe("图片按正文编号返回，CLI 请用看图工具打开 path，deferred 图片可用 assignment 的 image 编号读取，unavailable 表示图片缺失。仅接取指派给自己的 pending 委托，返回详情、后续写入用的 assignment.fence 和根待办讨论概况。允许附带历史时返回首批评论。workDir 仅提示目录，不授予本机操作权限。"),
     action("decline", "拒绝尚未接取的委托", &[ID, Field("reason", Kind::Text, false)]),
     action("heartbeat", "上报执行中委托的心跳", &[ID, FENCE])
         .describe("仅在 running 期间用当前 fence 定期上报心跳，间隔应短于 5 分钟，避免触发超时提醒。"),
@@ -285,7 +285,7 @@ impl Action {
             self.tool_name(),
             match self.name {
                 "profile" => "核对当前 Agent 身份。仅本 Bot 收到主动通知测试时传 notifyCode 验证。",
-                "assignment" => "查看委托详情和根待办讨论概况。includeEvents 返回流水，includeTasks 返回子任务 ID。用 taskrail_comments 读取评论。",
+                "assignment" => "查看委托详情和根待办讨论概况。includeEvents 返回流水，includeTasks 返回子任务 ID。传 image 编号读取指定原图，包括 deferred 图片。unavailable 表示图片缺失。用 taskrail_comments 读取评论。",
                 _ => self.description,
             },
             schema.as_object().expect("工具参数是 JSON 对象").clone(),

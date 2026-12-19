@@ -7,6 +7,7 @@ mod agent_skill;
 #[cfg(not(target_os = "android"))]
 mod agent_tools;
 mod canvas_assets;
+mod visual_download;
 #[cfg(windows)]
 pub mod cli_tools;
 #[cfg(not(target_os = "android"))]
@@ -397,6 +398,7 @@ pub fn run() {
             #[cfg(windows)] cli_tools::cli_repair,
             #[cfg(windows)] cli_tools::cli_agent_path,
             topics::client::topic_rpc,
+            visual_download::download_assignment_image,
             topics::client::vault::read_topic_connections,
             topics::client::vault::read_service_directory,
             topics::client::vault::write_topic_connections,

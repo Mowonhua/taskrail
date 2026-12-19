@@ -9,7 +9,7 @@
 ### 行为规则
 
 - S-01 `connect` 仅从标准输入管道读取令牌并验证 Agent 身份，按规范化工作区路径与服务源持久化到外部配置目录（绑定仅保存服务标识、Agent ID 与令牌，直连服务地址与证书存于独立服务配置），stdout 仅输出 `Profile` 且不回显令牌；未绑定该服务的工作区访问返回 `AGENT_CONFIG_ERROR`。
-- S-02 顶层与子命令 `--help` 说明命令、参数与 `--json` 用法（`comments --help` 另列自动选取条件、排序与分页限制）；命令行支持 16 项 Agent 操作并在 stdout 输出原始 RPC 数据；`resume` 递增 `fence`，旧 `fence` 心跳返回 `STALE_LEASE`。
+- S-02 顶层与子命令 `--help` 说明命令、参数与 `--json` 用法（`comments --help` 另列自动选取条件、排序与分页限制）；命令行支持 16 项 Agent 操作并在 stdout 输出 RPC 数据（委托图片保存到本机缓存并返回绝对路径）；`resume` 递增 `fence`，旧 `fence` 心跳返回 `STALE_LEASE`。
 - S-03 环境变量模式拒绝非 Agent 会话（返回 `FORBIDDEN`）；连接局域网 HTTPS 前先校验固定 DER 证书精确匹配与证书链，不匹配者在发出令牌前即以 `CONNECTION_FAILED` 中止；遇到 HTTP 重定向以 `UNEXPECTED_REDIRECT` 拒绝且不跟随。
 - S-04 `disconnect` 移除本机绑定并返回 `null`；`TASKRAIL_AGENT_CONFIG_DIR` 拒绝含 `..` 或位于 Git 工作树内的路径；`connect` 拒绝交互式终端输入；设置 `TASKRAIL_AGENT_TOKEN` 时禁止同时使用 `--url`、`connect` 或 `disconnect`；服务端返回与绑定不符的 Agent ID 时返回 `AGENT_IDENTITY_MISMATCH`。
 - S-05 `taskrail-agent unregister --binding <UUID>` 仅使用对应已配对本机绑定注销自身（不读环境会话或工作区），桌面端更换回环端口后仍可注销并释放名称；成功后清理对应凭证并返回仅移除该绑定 MCP 配置的指引（`--json` 含 `agentId`、`bindingId`、`unregistered`、`credentialsRemoved`、`guide`），不改写宿主配置也不新增 MCP 工具。
@@ -20,12 +20,12 @@
 
 ### 行为规则
 
-- S-01 完成 `initialize` 与 `tools/list` 后暴露 16 项 `taskrail_<action>` 工具（不暴露委托发起、读主题、建 Agent 等用户能力），`inputSchema` 禁止未知字段，与 CLI 共用业务校验与分派，默认在 `structuredContent.data` 返回精简结果、`content` 仅返回摘要。
+- S-01 完成 `initialize` 与 `tools/list` 后暴露 16 项 `taskrail_<action>` 工具（不暴露委托发起、读主题、建 Agent 等用户能力），`inputSchema` 禁止未知字段，与 CLI 共用业务校验与分派，默认在 `structuredContent.data` 返回精简结果、`content` 返回摘要，含视觉附件的接取与详情另附编号、正文和图片块。
 - S-02 传入未知参数或缺失必填字段返回 `INVALID_ARGUMENT`；传入旧 `assignmentId` 或过期 `fence` 返回 `STALE_LEASE` 且标记 `isError: true`；非指定验收者调用 `taskrail_accept` 返回 `TOPIC_FORBIDDEN`。
 - S-03 响应体意外出现当前会话令牌时自动脱敏为 `[已隐藏]`；服务端撤销该 Agent 会话后，既有 STDIO 进程后续调用立即返回 `UNAUTHORIZED`。
 - S-04 仅未配对的 STDIO 绑定在初始化说明中提示调用 `taskrail_pair`，已配对重连省略该提示；全新 UUID 仅允许通过本地 `taskrail_pair` 提交服务地址、配对码与可选证书且仅可兑换一次，成功后同进程可继续调用业务工具；HTTP 与普通 STDIO 不开放配对工具。
 - S-05 每个独立绑定按唯一 ID 加密保存本机凭证（Windows DPAPI / Unix 仅所有者可读写），重启自动核验身份并续期，撤销或异地注销后拒绝调用，刷新被明确拒绝时清理凭证及锁文件；凭证缺失、损坏或身份不符时禁止回退其他身份，且绝不向工具返回配对码、访问令牌或刷新凭证。
-- S-06 收件箱与委托列表仅返回索引，状态写入返回编号、状态、执行代次与更新时间，接取返回执行详情，单查可按 `includeTasks`/`includeEvents` 补充任务与流水；默认省略头像、空字段、调度配置及未超时标记，传 `textOnly: true` 仅返回文本 JSON。
+- S-06 收件箱与委托列表仅返回索引，状态写入返回编号、状态、执行代次与更新时间，接取返回执行详情，单查可按 `includeTasks`/`includeEvents` 补充任务与流水；默认省略头像、空字段、调度配置及未超时标记，传 `textOnly: true` 仅返回文本 JSON 和图片索引。默认预览最长边 2048 像素，单次最多 6 张、累计 8 MiB，单查用 `image` 编号获取指定原图，画布内嵌原图单独编号、按需读取。
 - S-07 独立绑定仅记录 `serviceId`、`bindingId`、`agentId` 与 `refreshToken`：本机服务（`local`）经桌面 IPC 动态解析回环端口，远端地址与证书唯一匹配已保存服务时引用该服务，否则使用独立直连配置。
 - S-08 桌面端关闭时远端绑定仍按服务标识读取本机服务配置；同一账户在新地址认证并保存连接后，运行中的 MCP、重连与注销自动跟随新地址与证书；删除连接后返回 `SERVICE_UNAVAILABLE` 并保留绑定（不切换其他服务），恢复连接可续用。
 - S-09 CLI 与两种 MCP 入口均可通过 `like_comment` 对可读评论幂等点赞或取消，仅活跃受托参与者需附带 `assignmentId` 与 `fence`；MCP 仅返回 `id`、`liked` 与 `likes`。

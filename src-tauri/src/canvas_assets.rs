@@ -118,6 +118,32 @@ pub fn put(document: &Path, bytes: &[u8], mime_type: &str) -> Result<CanvasAsset
     Ok(asset)
 }
 
+pub(crate) fn managed_asset(document: &Path, path: &str) -> Option<CanvasAsset> {
+    let (id, ext) = path.strip_prefix(".assets/")?.split_once('.')?;
+    let mime_type = match ext {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    let mut asset = CanvasAsset {
+        id: id.into(),
+        path: path.into(),
+        mime_type: mime_type.into(),
+        size: 1,
+        created: 0.0,
+    };
+    validate_asset(&asset).ok()?;
+    let directory = assets_directory(document, false).ok()?;
+    asset.size = checked_file(&directory.join(format!("{id}.{ext}")))
+        .ok()?
+        .len()
+        .try_into()
+        .ok()?;
+    validate_asset(&asset).ok()?;
+    Some(asset)
+}
+
 pub fn read(document: &Path, asset: &CanvasAsset) -> Result<Vec<u8>, FileError> {
     validate_asset(asset)?;
     let directory = assets_directory(document, false)?;

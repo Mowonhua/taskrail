@@ -8,7 +8,7 @@ import { CanvasSaveQueue, type CanvasBinaryFile } from './save-queue';
 import type { CanvasEngine, CanvasEngineOptions } from './engine-port';
 import { translate } from '../i18n';
 import { MAX_CANVAS_IMAGE_BYTES, validateCanvasImage } from './assets';
-import type { CanvasImageMime } from './types';
+import type { CanvasAssetPort, CanvasDocument, CanvasImageMime } from './types';
 
 const positions = new Map<string, Pick<AppState, 'scrollX' | 'scrollY' | 'zoom'>>();
 
@@ -18,21 +18,33 @@ function imageDataURL(bytes: Uint8Array, mime: string): string {
   return `data:${mime};base64,${btoa(binary)}`;
 }
 
-export async function mountCanvasEngine(options: CanvasEngineOptions): Promise<CanvasEngine> {
+async function sceneFiles(scene: CanvasDocument, assets: CanvasAssetPort, documentPath: string): Promise<BinaryFiles> {
   // 字体全部由 Vite 同源提供，离线应用不能依赖 Excalidraw 默认 CDN。
   (window as Window & { EXCALIDRAW_ASSET_PATH?: string }).EXCALIDRAW_ASSET_PATH = new URL('canvas-assets/', document.baseURI).href;
   const initialFiles: BinaryFiles = {};
-  const needed = new Set(options.session.document.elements.filter(element => element.type === 'image' && !element.isDeleted).map(element => String(element.fileId)));
+  const needed = new Set(scene.elements.filter(element => element.type === 'image' && !element.isDeleted).map(element => String(element.fileId)));
   const loaded = new Map<string, string>();
   for (const id of needed) {
-    const asset = options.session.document.files[id];
+    const asset = scene.files[id];
     let dataURL = loaded.get(asset.id);
     if (!dataURL) {
-      const bytes = await options.assets.read(options.documentPath, asset);
+      const bytes = await assets.read(documentPath, asset);
       dataURL = imageDataURL(bytes, asset.mimeType); loaded.set(asset.id, dataURL);
     }
     initialFiles[id] = { id: id as BinaryFileData['id'], dataURL: dataURL as BinaryFileData['dataURL'], mimeType: asset.mimeType, created: asset.created };
   }
+  return initialFiles;
+}
+
+export async function renderAssignmentCanvas(scene: CanvasDocument, assets: CanvasAssetPort, path: string): Promise<Blob> {
+  const files = await sceneFiles(scene, assets, path);
+  const elements = scene.elements.filter(element => !element.isDeleted) as unknown as ExcalidrawElement[];
+  return exportToBlob({ elements, files, mimeType: 'image/png', maxWidthOrHeight: 4096,
+    appState: { exportBackground: true, viewBackgroundColor: '#ffffff', exportWithDarkMode: false, exportEmbedScene: false } });
+}
+
+export async function mountCanvasEngine(options: CanvasEngineOptions): Promise<CanvasEngine> {
+  const initialFiles = await sceneFiles(options.session.document, options.assets, options.documentPath);
   const root = createRoot(options.host);
   const queue = new CanvasSaveQueue(options);
   for (const [id, file] of Object.entries(initialFiles)) queue.rememberFile(id, file.dataURL, options.session.document.files[id]);

@@ -61,6 +61,7 @@ export interface TaskActivity {
 }
 
 export interface DelegationRequest {
+  visuals?: import('./visuals').Snapshot[];
   taskId: string;
   agentId: string;
   includeHistory: boolean;

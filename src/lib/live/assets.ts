@@ -16,7 +16,22 @@ function encode(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export function topicAssets(client: LiveClient, topic: string, documentPath: string): CanvasAssetPort {
+// 保存待接取画布时，刚上传的图片尚未进入服务端正文，不能通过普通读取接口获取。
+const recentUploads = new WeakMap<LiveClient, Map<string, Uint8Array>>();
+
+export async function readTopicImage(client: LiveClient, topic: string, id: string) {
+  const result = await client.rpc<{ asset: CanvasAsset; base64: string }>('read_topic_asset', { topic, id });
+  validateCanvasAsset(result.asset);
+  if (result.asset.id !== id || typeof result.base64 !== 'string' || result.base64.length > Math.ceil(MAX_CANVAS_IMAGE_BYTES / 3) * 4) {
+    throw new TopicError('TOPIC_INVALID', '画布图片与引用不符。');
+  }
+  const binary = atob(result.base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return { asset: result.asset, bytes: await verifyCanvasAssetBytes(bytes, result.asset) };
+}
+
+export function topicAssets(client: LiveClient, topic: string, documentPath: string, preparing = false): CanvasAssetPort {
   function checkPath(path: string) {
     if (!topic || !path || path !== documentPath) throw new TopicError('TOPIC_FORBIDDEN', '画布不属于当前主题。');
   }
@@ -39,7 +54,19 @@ export function topicAssets(client: LiveClient, topic: string, documentPath: str
         if (offset === image.length) {
           const asset = receipt.asset;
           validateCanvasAsset(asset);
-          if (asset.id === id && asset.mimeType === mimeType && asset.size === image.length) return asset;
+          if (asset.id === id && asset.mimeType === mimeType && asset.size === image.length) {
+            if (!preparing) {
+              const cache = recentUploads.get(client) ?? new Map<string, Uint8Array>();
+              cache.set(topic + id, image);
+              recentUploads.set(client, cache);
+              let total = 0;
+              for (const [key, value] of [...cache].reverse()) {
+                total += value.length;
+                if (total > 2 * MAX_CANVAS_IMAGE_BYTES) cache.delete(key);
+              }
+            }
+            return asset;
+          }
           break;
         }
         if (receipt.asset) break;
@@ -51,16 +78,13 @@ export function topicAssets(client: LiveClient, topic: string, documentPath: str
       checkPath(path);
       validateCanvasAsset(asset);
       const expected = { ...asset };
-      const result = await client.rpc<{ asset: CanvasAsset; base64: string }>('read_topic_asset', { topic, id: expected.id });
-      validateCanvasAsset(result.asset);
-      if (result.asset.id !== expected.id || result.asset.size !== expected.size || result.asset.mimeType !== expected.mimeType
-        || typeof result.base64 !== 'string' || result.base64.length > Math.ceil(MAX_CANVAS_IMAGE_BYTES / 3) * 4) {
+      const cached = preparing && recentUploads.get(client)?.get(topic + asset.id);
+      if (cached) return verifyCanvasAssetBytes(cached, expected);
+      const result = await readTopicImage(client, topic, expected.id);
+      if (result.asset.size !== expected.size || result.asset.mimeType !== expected.mimeType) {
         throw new TopicError('TOPIC_INVALID', '画布图片与引用不符。');
       }
-      const binary = atob(result.base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      return verifyCanvasAssetBytes(bytes, expected);
+      return result.bytes;
     },
   };
 }

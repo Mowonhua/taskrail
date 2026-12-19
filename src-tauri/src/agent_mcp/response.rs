@@ -72,12 +72,68 @@ impl View {
             payload["notifications"] = json!({"hasUnread":true});
             summary.push_str("收件箱有未处理事件。");
         }
+        let mut images = Vec::new();
+        if !failed
+            && matches!(action, "claim" | "assignment")
+            && payload["data"]["attachments"].is_array()
+        {
+            let data = &mut payload["data"];
+            if !self.text_only {
+                if let Some(body) = data["text"].as_str() {
+                    summary.push('\n');
+                    summary.push_str(body);
+                }
+                if let Some(context) = data["context"].as_array() {
+                    for part in context.iter().filter_map(Value::as_str) {
+                        summary.push('\n');
+                        summary.push_str(part);
+                    }
+                }
+            }
+            for item in data["attachments"].as_array_mut().unwrap() {
+                let encoded = item
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("base64"));
+                if self.text_only {
+                    if encoded.is_some() {
+                        item["status"] = json!("deferred");
+                    }
+                    continue;
+                }
+                let label = format!(
+                    "{} {} {}",
+                    if item["kind"] == "canvas" {
+                        "画布"
+                    } else {
+                        "图片"
+                    },
+                    item["number"],
+                    item["title"].as_str().unwrap_or_default()
+                );
+                if let (Some(Value::String(bytes)), Some(mime)) =
+                    (encoded, item["mimeType"].as_str())
+                {
+                    images.push(ContentBlock::text(label));
+                    images.push(ContentBlock::image(bytes, mime));
+                } else if item["status"] == "deferred" {
+                    images.push(ContentBlock::text(format!(
+                        "{label} 可用 taskrail_assignment 的 image 参数读取。"
+                    )));
+                } else {
+                    images.push(ContentBlock::text(format!(
+                        "{label} 未能加载。{}",
+                        item["source"].as_str().unwrap_or_default()
+                    )));
+                }
+            }
+        }
         let text = if self.text_only {
             payload.to_string()
         } else {
             summary
         };
-        let content = vec![ContentBlock::text(text)];
+        let mut content = vec![ContentBlock::text(text)];
+        content.extend(images);
         let mut result = if failed {
             CallToolResult::error(content)
         } else {

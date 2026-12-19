@@ -1,5 +1,5 @@
 import { OfflineTopicPort, type OfflineOptions, type LiveClient } from '../live';
-import { RemoteTopicPort, rpc, type Role } from '../collaboration/client';
+import { RemoteTopicPort, type Role } from '../collaboration/client';
 import { serviceScopeKey, type ServiceConnection } from '../collaboration/connections';
 import { translate } from '../i18n';
 import { TopicError } from '../topics/errors';
@@ -28,7 +28,7 @@ export class ServiceTopics implements TopicPort {
     remote: RemoteTopicPort,
     events: (library: ServiceTopics) => Events,
   ) {
-    this.client = { rpc: (action, params) => rpc(action, params, remote.remote) };
+    this.client = remote.client;
     this.offline = new OfflineTopicPort({ scope: prefix, client: this.client, port: remote, ...events(this) });
   }
 

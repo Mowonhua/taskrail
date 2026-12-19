@@ -22,6 +22,13 @@ CREATE INDEX IF NOT EXISTS delegation_topic ON topic_delegations(topic_id,state)
 CREATE INDEX IF NOT EXISTS delegation_agent ON topic_delegations(agent,updated_at);
 CREATE INDEX IF NOT EXISTS delegation_reviewer ON topic_delegations(reviewer,updated_at);
 
+CREATE TABLE IF NOT EXISTS delegation_images (
+    assignment_id TEXT NOT NULL REFERENCES topic_delegations(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    snapshot TEXT NOT NULL,
+    PRIMARY KEY(assignment_id,source)
+);
+
 CREATE TABLE IF NOT EXISTS delegation_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     topic_id TEXT NOT NULL REFERENCES topics(id),

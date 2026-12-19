@@ -192,7 +192,8 @@ impl TopicAccess<'_> {
                 return Err(forbidden());
             }
             let text: String = tx.query_row("SELECT text FROM topics WHERE id=?1", [topic], |r| r.get(0))?;
-            let asset = referenced_assets(&text).into_iter().find(|asset| asset.id == id).ok_or_else(forbidden)?;
+            let asset = referenced_assets(&text).into_iter().find(|asset| asset.id == id)
+                .or_else(|| super::visuals::markdown_asset(&self.repo.path,&text,id)).ok_or_else(forbidden)?;
             let bytes = canvas_assets::read(&self.repo.path, &asset)
                 .map_err(|error| TopicError::storage(error.message))?;
             Ok(Download { asset, base64: STANDARD.encode(bytes) })
@@ -210,7 +211,7 @@ pub(super) fn referenced_assets(text: &str) -> Vec<CanvasAsset> {
     assets
 }
 
-fn canvas_files(source: &str) -> Option<Vec<CanvasAsset>> {
+pub(super) fn canvas_files(source: &str) -> Option<Vec<CanvasAsset>> {
     let canvas = serde_json::from_str::<Value>(source).ok()?;
     if canvas["version"] != 1 || canvas["id"].as_str()?.is_empty() || !canvas["title"].is_string() {
         return None;

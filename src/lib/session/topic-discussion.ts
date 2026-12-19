@@ -1,3 +1,4 @@
+import { hasVisuals, prepareVisuals } from '../assignments/visuals';
 import { createDiscussion, type AssignmentSession, type Role, type RowAction } from '../assignments';
 import type { EditorController, TaskDelegation, TaskRowOptions } from '../editor';
 import { translate } from '../i18n';
@@ -16,7 +17,7 @@ interface Binding {
   report: (error: unknown) => void;
   changed: () => void;
   onCommentPosted?: (mentionsAgent: boolean) => void;
-  onDelegated?: () => void;
+  onDelegated?: (missing: string[]) => void;
 }
 
 export function bindDiscussion(binding: Binding) {
@@ -81,8 +82,19 @@ export function bindDiscussion(binding: Binding) {
       rows = binding.writable() ? {
         ...snapshot,
         onDelegate: (request: TaskDelegation) => void run(request.taskId, async revision => {
-          await discussion.delegate(request, revision);
-          binding.onDelegated?.();
+          const doc = editor.state.doc;
+          const root = editor.taskAnchors.find(item => item.id === request.taskId);
+          if (!root) return;
+          const withImages = [root, ...request.context].some(range => hasVisuals(doc.sliceString(range.from, range.to)));
+          const prepared = withImages
+            ? await prepareVisuals(account, topic, { task: request.taskId, context: request.context })
+            : { visuals: [], missing: [] };
+          if (!current() || !binding.writable()) return;
+          if (editor.state.doc !== doc || session.saver.hasLocalChanges) {
+            throw new Error(translate('待办或选区已变化，请重新操作。'));
+          }
+          await discussion.delegate({ ...request, visuals: prepared.visuals }, revision);
+          if (current()) binding.onDelegated?.(prepared.missing);
         }),
         onAccept: task => change('accept', task),
         onCancel: task => change('cancel', task),

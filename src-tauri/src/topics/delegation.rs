@@ -15,6 +15,7 @@ pub(super) const REMINDER_MS: i64 = 300_000;
 pub(super) struct Work<'a> {
     pub tx: &'a Transaction<'a>,
     pub actor: String,
+    pub path: &'a std::path::Path,
     pub kind: AccountKind,
 }
 
@@ -28,8 +29,8 @@ pub(super) fn now() -> i64 {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
-    from: usize,
-    to: usize,
+    pub from: usize,
+    pub to: usize,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -46,6 +47,8 @@ pub(super) struct Delegate {
     auto_complete: bool,
     #[serde(default)]
     context: Vec<Selection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    visuals: Vec<super::visuals::Snapshot>,
 }
 
 #[derive(Serialize)]
@@ -291,6 +294,7 @@ impl Work<'_> {
                 now()
             ],
         )?;
+        super::visuals::bind(tx, &id, &input.topic, &input.visuals)?;
         let assignment = Assignment::load(tx, &id)?;
         assignment.event(self, None, None)?;
         assignment.notify(tx, &assignment.agent.id, "pending")?;
@@ -324,7 +328,7 @@ impl Work<'_> {
         Ok(result)
     }
 
-    pub fn detail(&self, id: &str, claim: bool) -> Result<Value> {
+    pub fn detail(&self, id: &str, claim: bool, image: Option<usize>) -> Result<Value> {
         let a = Assignment::load(self.tx, id)?;
         if !self.visible(&a)? {
             return Err(forbidden());
@@ -387,6 +391,11 @@ impl Work<'_> {
         }
         if !discussion.is_null() {
             detail["discussion"] = discussion;
+        }
+        if self.kind == AccountKind::Agent && detail["text"].is_string() {
+            super::visuals::attach(self.tx, self.path, &a, &mut detail, image)?;
+        } else if image.is_some() {
+            return Err(forbidden());
         }
         Ok(detail)
     }
@@ -502,7 +511,7 @@ impl Work<'_> {
             }
         }
         if claim {
-            self.detail(id, true)
+            self.detail(id, true, None)
         } else {
             Ok(json!(a))
         }

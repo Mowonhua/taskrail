@@ -63,6 +63,7 @@ async fn check(
         )?;
         let work = Work {
             tx: &tx,
+            path: &repo.path,
             actor,
             kind: AccountKind::Agent,
         };

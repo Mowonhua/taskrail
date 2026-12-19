@@ -370,6 +370,68 @@ async fn launch_service(dir: &Path) -> (LinkedServer, String, reqwest::Client, V
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn assignment_visuals_cross_mcp_and_cli_without_json_or_duplicate_payloads() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, url, client, owner) = launch_service(dir.path()).await;
+    let token = owner["session"]["token"].as_str().unwrap();
+    let owner_call = |action: &'static str, params: Value| {
+        service_rpc(&client, &url, Some(token), action, params)
+    };
+    let agent = data(owner_call("create_agent", json!({"name":"视觉"})).await).await;
+    let agent_token = agent["session"]["token"].as_str().unwrap();
+    let topic = uuid::Uuid::new_v4().to_string();
+    let task = uuid::Uuid::new_v4().to_string();
+    let text = "- [ ] 图\n  ```canvas\n  {\"id\":\"a\",\"version\":1,\"title\":\"示意\",\"elements\":[],\"files\":{}}\n  ```";
+    let doc = data(owner_call("create_topic",json!({"input":{
+        "id":topic,"name":"视觉测试","text":text,"anchors":[{"id":task,"from":0,"marker":2,"to":text.encode_utf16().count()}]
+    }})).await).await;
+    let plan = data(owner_call("visual_plan", json!({"topic":topic,"task":task})).await).await;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let bytes = STANDARD.decode(png).unwrap();
+    let upload = data(owner_call("put_topic_asset",json!({
+        "topic":topic,"id":format!("{:x}",Sha256::digest(&bytes)),"base64":png,"mimeType":"image/png",
+        "uploadId":uuid::Uuid::new_v4().to_string(),"offset":0,"size":bytes.len()
+    })).await).await;
+    let assigned = data(owner_call("delegate",json!({"topic":topic,"task":task,"agent":agent["profile"]["id"],
+        "expectedRevision":doc["revision"],"visuals":[{"key":plan[0]["key"],"preview":upload["asset"]}]
+    })).await).await;
+    let id = &assigned["id"];
+    let mut host = StdioMcp::spawn(env_cli(&url, agent_token));
+    host.exchange(initialize());
+    host.notify(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let claim = host.exchange(tool(10, "claim", json!({"id":id})));
+    let result_data = &claim["result"];
+    assert_eq!(result_data["content"][2]["type"], "image");
+    assert_eq!(result_data["content"][2]["data"], png);
+    assert!(!result_data["structuredContent"].to_string().contains(png));
+    assert!(!claim.to_string().contains("elements"));
+    let only = host.exchange(tool(11, "assignment", json!({"id":id,"textOnly":true})));
+    assert!(!only.to_string().contains(png));
+    assert!(only.to_string().contains("attachments"));
+    let http: Value = mcp(
+        &client,
+        &url,
+        Some(agent_token),
+        tool(12, "assignment", json!({"id":id,"image":1})),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(http["result"]["content"][2]["data"], png);
+    let mut command = env_cli(&url, agent_token);
+    command
+        .env("TASKRAIL_AGENT_CONFIG_DIR", dir.path().join("agent"))
+        .args(["assignment", "--json"]);
+    let cli = result(cli_input(command, &json!({"id":id}).to_string()));
+    assert!(!cli.to_string().contains(png));
+    let path = Path::new(cli["attachments"][0]["path"].as_str().unwrap());
+    assert!(path.is_absolute());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn merged_service_preserves_assignment_scope_at_all_entrypoints() {
     let dir = tempfile::tempdir().unwrap();
     let (_server, url, client, owner) = launch_service(dir.path()).await;
