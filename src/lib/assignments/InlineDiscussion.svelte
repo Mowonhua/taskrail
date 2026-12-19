@@ -28,6 +28,7 @@
   const invitees = $derived(context?.invitees ?? new Set<string>());
   let history = $state.raw<Assignment[]>([]);
   let comments = $state.raw<TaskComment[]>([]);
+  let sortOrder = $state<'hot' | 'latest'>('hot');
   let loaded = $state(false);
   let refreshing = $state(false);
   let loadError = $state('');
@@ -42,12 +43,21 @@
   let disposed = false;
   const byId = $derived(new Map(comments.map(comment => [comment.id, comment])));
   const threads = $derived.by(() => {
-    const roots = new Map<string, TaskComment[]>();
+    const roots = new Map<string, { root: TaskComment; replies: TaskComment[]; heat: number }>();
     for (const comment of comments) {
-      if (comment.id === comment.rootId) roots.set(comment.id, [comment]);
-      else roots.get(comment.rootId)?.push(comment);
+      if (comment.id === comment.rootId) {
+        roots.set(comment.id, { root: comment, replies: [], heat: comment.likes });
+      } else {
+        const thread = roots.get(comment.rootId);
+        if (!thread) continue;
+        thread.replies.push(comment);
+        thread.heat += 1 + comment.likes;
+      }
     }
-    return [...roots.values()];
+    return [...roots.values()].sort((a, b) => {
+      if (sortOrder === 'hot' && a.heat !== b.heat) return b.heat - a.heat;
+      return b.root.createdAt - a.root.createdAt;
+    });
   });
 
   onDestroy(() => {
@@ -280,6 +290,18 @@
     <section>
       <div class="heading">
         <strong>{$t('评论', 'Comments')}{#if loaded && comments.length}<span>{comments.length}</span>{/if}</strong>
+        {#if threads.length > 1}
+          <div class="sort" role="group" aria-label={$t('评论排序', 'Comment order')}>
+            <button type="button" aria-pressed={sortOrder === 'hot'} onclick={() => sortOrder = 'hot'}
+              title={$t('按整楼点赞数与回复数之和排序', 'Sort by total likes and replies in each thread')}>
+              {$t('最热', 'Top')}
+            </button>
+            <button type="button" aria-pressed={sortOrder === 'latest'} onclick={() => sortOrder = 'latest'}
+              title={$t('按主评论发布时间倒序排列', 'Newest top-level comments first')}>
+              {$t('最新', 'Newest')}
+            </button>
+          </div>
+        {/if}
         <button type="button" onclick={close} aria-label={$t('收起评论', 'Close comments')}><ProjectIcon icon="lucide:x" /></button>
       </div>
       {#if loadError}
@@ -314,15 +336,14 @@
         {#if actionError}<Toast message={actionError} close={() => actionError = ''} />{/if}
       {/if}
       <ol class="detail-comments-list">
-        {#each threads as thread (thread[0].id)}
-          {@const root = thread[0]}
+        {#each threads as { root, replies } (root.id)}
           <li class="detail-comment-item" data-comment-id={root.id}>
             <Avatar profile={root.author} />
             <div class="detail-comment-content">
               <div class="entry" class:highlighted={highlighted === root.id}>{@render entry(root)}</div>
-              {#if thread.length > 1}
+              {#if replies.length}
                 <ol class="detail-comment-replies">
-                  {#each thread.slice(1) as reply (reply.id)}
+                  {#each replies as reply (reply.id)}
                     <li class="detail-subreply-item" data-comment-id={reply.id}>
                       <Avatar profile={reply.author} small />
                       <div class="entry" class:highlighted={highlighted === reply.id}>{@render entry(reply)}</div>
@@ -361,11 +382,14 @@
   .heading, .detail-comment-header, .detail-comment-footer, .detail-comment-hover-actions {
     display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
   }
-  .heading { justify-content: space-between; margin-bottom: 10px; }
+  .heading { margin-bottom: 10px; font-size: 13px; }
   button { padding: 0 4px; min-height: 24px; border-radius: var(--control-radius, 4px); color: var(--muted); }
-  .heading { font-size: 13px; }
   .heading strong span { margin-inline-start: 8px; color: var(--muted); font-weight: 400; }
-  .heading button { display: grid; place-items: center; width: 30px; height: 30px; }
+  .heading > button { display: grid; place-items: center; margin-inline-start: auto; width: 30px; height: 30px; }
+  .sort { display: flex; align-items: center; gap: 4px; margin-inline-start: 6px; }
+  .sort button { padding-inline: 6px; }
+  .sort::before { content: ''; height: 12px; border-inline-start: 1px solid var(--divider-color, var(--line)); }
+  .sort button:first-child { order: -1; }
   .participants, .participants li { display: flex; align-items: center; gap: 6px; }
   .participants { flex-wrap: wrap; gap: 4px 12px; list-style: none; margin: 0 0 10px; padding: 0; font-size: 13px; }
   .participants li { max-width: 100%; }

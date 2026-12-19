@@ -2809,6 +2809,44 @@ describe('主界面任务讨论与委托', () => {
       .toEqual({ id: 'reply', body: '@小墨 @小墨 补充', mentions: [agent.id], mentionSpans: [mention] }));
   });
 
+  it('评论按整楼热度或主评论时间倒序排列，切换与点赞刷新保留回复顺序和草稿', async () => {
+    await start(['- [ ] 讨论任务']);
+    const task = (await topicStore.read(firstTopic.id)).anchors[0].id;
+    function add(id: string, likes: number, rootId = id, liked = false) {
+      const createdAt = comments.length + 1;
+      comments.push({
+        id, rootId, replyTo: id === rootId ? null : rootId, task, topic: firstTopic.id,
+        author: profile, body: id, mentions: [], likes, liked, createdAt, updatedAt: createdAt,
+      });
+    }
+    add('old', 0);
+    add('middle', 2);
+    add('recent', 2);
+    add('latest', 0);
+    add('first', 1, 'old', true);
+    add('second', 0, 'old');
+    await openTaskDiscussion();
+    const order = () => [...document.querySelectorAll<HTMLElement>('[data-comment-id]')]
+      .map(entry => entry.dataset.commentId);
+    expect(order()).toEqual(['old', 'first', 'second', 'recent', 'middle', 'latest']);
+    button('回复').click();
+    await tick();
+    const draft = document.querySelector<HTMLTextAreaElement>('[data-comment-id="old"] textarea')!;
+    draft.value = '未发送';
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+    button('最新').click();
+    await tick();
+    expect(order()).toEqual(['latest', 'recent', 'middle', 'old', 'first', 'second']);
+    button('赞 1').click();
+    await vi.waitFor(() => expect(findButton('赞 1')).toBeUndefined());
+    expect(button('最新').getAttribute('aria-pressed')).toBe('true');
+    expect(order()).toEqual(['latest', 'recent', 'middle', 'old', 'first', 'second']);
+    button('最热').click();
+    await tick();
+    expect(order()).toEqual(['recent', 'middle', 'old', 'first', 'second', 'latest']);
+    expect(document.querySelector<HTMLTextAreaElement>('[data-comment-id="old"] textarea')?.value).toBe('未发送');
+  });
+
   it('未委托时可在评论与编辑中邀请 Agent，移除后刷新参与者和候选名单', async () => {
     await start(['- [ ] 讨论任务']);
     const topic = firstTopic.id;
