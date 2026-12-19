@@ -109,7 +109,7 @@ impl Images {
             result.push_str(&text[last..range.start]);
             result.push_str(&format!("【{label} {number}"));
             if !title.is_empty() {
-                result.push_str("：");
+                result.push('：');
                 result.push_str(&title);
             }
             result.push('】');
