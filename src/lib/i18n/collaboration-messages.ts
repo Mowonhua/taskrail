@@ -216,6 +216,7 @@ export const collaborationMessages: Readonly<Record<string, string>> = {
   "签发邀请码": "Issue invite code",
   "复制并关闭": "Copy and close",
   "一次性邀请码（24 小时内有效）": "One-time invite code (valid for 24 hours)",
+  "{count} 个有效邀请码": "Active invite codes ({count})",
   "暂无有效邀请码": "No active invite codes",
   "暂无有效会话": "No active sessions",
   "设备会话": "Device session",

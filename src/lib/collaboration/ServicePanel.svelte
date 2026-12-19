@@ -602,61 +602,11 @@
     {/each}
   </div>
 
-  {#if accountInfo?.owner && activeConnection}
-    <button type="button" class="tr-agent-profile-link" disabled={working} onclick={() => navigate('users')}>
-      <ProjectIcon icon="lucide:users" />{$t('用户管理')}
-      <ProjectIcon icon="lucide:chevron-right" />
-    </button>
-    {#if canInvite}
-      {#key scope}
-        <AccountCredentials connection={activeConnection} invites {shareUrls}
-          certificate={embedded ? serviceInfo?.certificate : current.certificate} {working} {runTask}
-          bind:error bind:credentials {beforeLeave} {removeSession} />
-      {/key}
-    {/if}
-  {/if}
-
-  {#if desktop || (accountInfo?.owner && registration)}
-    <details class="tr-collab-details">
-      <summary><ProjectIcon icon="lucide:user-plus" />{$t('注册')}</summary>
-      {#if accountInfo?.owner && registration}
-        <div class="tr-collab-row tr-service-setting">
-          <div class="tr-collab-row-text"><strong>{$t('注册策略')}</strong></div>
-          <div class="tr-collab-actions">
-            <div class="tr-service-modes" role="group" aria-label={$t('注册策略')}>
-              {#each policies as policy (policy.value)}
-                <button type="button" class="tr-collab-btn" aria-pressed={registration === policy.value}
-                  disabled={working} onclick={() => changePolicy(policy.value)}>{$t(policy.label)}</button>
-              {/each}
-            </div>
-          </div>
-        </div>
-      {/if}
-      {#if desktop}
-        {@const registrationDisabled = !activeConnection || working || agentRegistrationEnabled === undefined || !onSetAgentRegistration}
-        <div class="tr-collab-row tr-service-setting">
-          <label class="tr-collab-row-text" for="agent-auto-registration"><strong>{$t('允许 Agent 自动注册')}</strong></label>
-          <div class="settings-switch-control tr-collab-actions">
-            <label class="settings-switch" class:settings-switch-disabled={registrationDisabled}>
-              <input id="agent-auto-registration" type="checkbox" role="switch" checked={!!activeConnection && !!agentRegistrationEnabled}
-                disabled={registrationDisabled} onchange={event => {
-                  const enabled = event.currentTarget.checked;
-                  event.currentTarget.checked = agentRegistrationEnabled ?? false;
-                  if (onSetAgentRegistration) void runTask(() => onSetAgentRegistration(activeConnectionId, enabled));
-                }} />
-              <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
-            </label>
-          </div>
-        </div>
-      {/if}
-    </details>
-  {/if}
-
   {#if desktop}
     <div class="tr-collab-row tr-service-setting">
       <ProjectIcon icon="lucide:network" />
       <div class="tr-collab-row-text">
-        <strong>{$t('本机服务')}</strong>
+        {$t('本机服务')}
         {#if initializing}
           <span>{$t('正在加载…')}</span>
         {:else if !serviceInfo}
@@ -683,16 +633,67 @@
     </div>
   {/if}
 
+  {#if desktop || (accountInfo?.owner && registration)}
+    <details class="tr-collab-details">
+      <summary><ProjectIcon icon="lucide:user-plus" />{$t('注册')}</summary>
+      {#if accountInfo?.owner && registration}
+        <div class="tr-collab-row tr-service-setting">
+          <div class="tr-collab-row-text">{$t('注册策略')}</div>
+          <div class="tr-collab-actions">
+            <div class="tr-service-modes" role="group" aria-label={$t('注册策略')}>
+              {#each policies as policy (policy.value)}
+                <button type="button" class="tr-collab-btn" aria-pressed={registration === policy.value}
+                  disabled={working} onclick={() => changePolicy(policy.value)}>{$t(policy.label)}</button>
+              {/each}
+            </div>
+          </div>
+        </div>
+      {/if}
+      {#if desktop}
+        {@const registrationDisabled = !activeConnection || working || agentRegistrationEnabled === undefined || !onSetAgentRegistration}
+        <div class="tr-collab-row tr-service-setting">
+          <label class="tr-collab-row-text" for="agent-auto-registration">{$t('允许 Agent 自动注册')}</label>
+          <div class="settings-switch-control tr-collab-actions">
+            <label class="settings-switch" class:settings-switch-disabled={registrationDisabled}>
+              <input id="agent-auto-registration" type="checkbox" role="switch" checked={!!activeConnection && !!agentRegistrationEnabled}
+                disabled={registrationDisabled} onchange={event => {
+                  const enabled = event.currentTarget.checked;
+                  event.currentTarget.checked = agentRegistrationEnabled ?? false;
+                  if (onSetAgentRegistration) void runTask(() => onSetAgentRegistration(activeConnectionId, enabled));
+                }} />
+              <span class="settings-switch-track" aria-hidden="true"><span class="settings-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+      {/if}
+    </details>
+  {/if}
+
+  {#if canInvite && activeConnection}
+    {#key scope}
+      <AccountCredentials connection={activeConnection} invites {shareUrls}
+        certificate={embedded ? serviceInfo?.certificate : current.certificate} {working} {runTask}
+        bind:error bind:credentials {beforeLeave} {removeSession} />
+    {/key}
+  {/if}
+
   {#if shareUrls.length}
     <div class="tr-collab-row tr-service-setting">
       <ProjectIcon icon="lucide:qr-code" />
       <div class="tr-collab-row-text">
-        <strong>{$t('其他设备接入')}</strong>
+        {$t('其他设备接入')}
         <span>{current.label}</span>
       </div>
       <button type="button" class="tr-collab-btn" disabled={working}
         onclick={() => { error = ''; sharing = true; }}>{$t('服务二维码')}</button>
     </div>
+  {/if}
+
+  {#if accountInfo?.owner && activeConnection}
+    <button type="button" class="tr-agent-profile-link" disabled={working} onclick={() => navigate('users')}>
+      <ProjectIcon icon="lucide:users" />{$t('用户管理')}
+      <ProjectIcon icon="lucide:chevron-right" />
+    </button>
   {/if}
 {/snippet}
 

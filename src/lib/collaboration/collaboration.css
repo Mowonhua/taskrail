@@ -854,6 +854,7 @@
   width: 100%;
 }
 .tr-service-setting { border-top: 1px solid var(--divider-color, var(--line)); border-bottom: none; padding: 14px 6px; gap: 10px; }
+.tr-service-setting > .tr-collab-row-text { font-size: 13px; font-weight: 500; color: var(--ink); }
 .tr-service-setting > label.tr-collab-row-text { margin: 0; }
 .tr-service-setting .settings-switch-control { min-height: 34px; }
 .tr-service-modes {
@@ -970,6 +971,7 @@
   text-align: start;
 }
 .tr-agent-profile-link:hover { color: var(--accent); }
+.tr-service-panel > .tr-agent-profile-link,
 .tr-agent-profile-link + .tr-agent-profile-link { border-top: 1px solid var(--divider-color, var(--line)); }
 .dropdown.tr-agent-menu { position: fixed; inset: auto; margin: 0; width: max-content; }
 .dropdown.tr-agent-menu button { justify-content: flex-start; color: var(--danger); }

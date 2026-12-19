@@ -86,52 +86,73 @@
     <ProjectIcon icon={invites ? 'lucide:ticket' : 'lucide:monitor-smartphone'} />
     {invites ? $t('邀请码') : $t('设备会话')}
   </summary>
-  <div class="tr-collab-details-body">
-    {#if invites}
-      <div class="tr-collab-actions">
-        <button type="button" class="tr-collab-btn" disabled={working} onclick={issueInvite}>
-          {$t('签发邀请码')}
-        </button>
-      </div>
-    {:else if items.some(item => item.id !== currentSession)}
-      <div class="tr-collab-actions">
-        <button type="button" class="tr-collab-btn" disabled={working}
-          onclick={() => { error = ''; revoking = 'others'; }}>{$t('撤销其他设备会话')}</button>
-      </div>
-    {/if}
-    {#if items.length === 0}
-      <p class="tr-collab-note">{invites ? $t('暂无有效邀请码') : $t('暂无有效会话')}</p>
-    {:else}
-      <div class="tr-collab-list">
+  {#if invites}
+    <div class="invite-toolbar">
+      <span class="tr-collab-note">
+        {items.length ? $t('{count} 个有效邀请码', { count: items.length }) : $t('暂无有效邀请码')}
+      </span>
+      <button type="button" class="tr-collab-btn" disabled={working} onclick={issueInvite}>
+        {$t('签发邀请码')}
+      </button>
+    </div>
+    {#if items.length}
+      <ul class="invite-list">
         {#each items as item (item.id)}
-          {@const isCurrent = !invites && currentSession === item.id}
-          <div class="tr-collab-row">
-            <div class="tr-collab-row-text">
-              <strong>{invites ? $t('邀请凭证') : item.deviceName || $t('设备会话')}</strong>
-              {#if isCurrent}<span>{$t('当前设备')}</span>{/if}
-              {#if !invites && item.platform}<span>{item.platform}</span>{/if}
-              {#if !invites && item.createdAt}
-                <span>{$t('登录时间 {time}', { time: formatCredentialExpiry(item.createdAt, $locale) })}</span>
+          <li>
+            <div class="invite-info">
+              <code>{item.id.slice(0, 8)}</code>
+              {#if item.expires}
+                <span class="tr-collab-note">{$t('有效期至 {time}', { time: formatCredentialExpiry(item.expires, $locale) })}</span>
               {/if}
-              {#if !invites && item.lastActiveAt}
-                <span>{$t('最近活跃 {time}', { time: formatCredentialExpiry(item.lastActiveAt, $locale) })}</span>
-              {/if}
-              <span>
-                {item.id.slice(0, 8)}
-                {#if item.expires}
-                  {' '}{$t('有效期至 {time}', { time: formatCredentialExpiry(item.expires, $locale) })}
-                {/if}
-              </span>
             </div>
-            <div class="tr-collab-actions">
-              <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger" disabled={working}
-                onclick={() => { error = ''; revoking = item; }}>{$t('撤销凭证')}</button>
-            </div>
-          </div>
+            <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger" disabled={working}
+              onclick={() => { error = ''; revoking = item; }}>{$t('撤销凭证')}</button>
+          </li>
         {/each}
-      </div>
+      </ul>
     {/if}
-  </div>
+  {:else}
+    <div class="tr-collab-details-body">
+      {#if items.some(item => item.id !== currentSession)}
+        <div class="tr-collab-actions">
+          <button type="button" class="tr-collab-btn" disabled={working}
+            onclick={() => { error = ''; revoking = 'others'; }}>{$t('撤销其他设备会话')}</button>
+        </div>
+      {/if}
+      {#if items.length === 0}
+        <p class="tr-collab-note">{$t('暂无有效会话')}</p>
+      {:else}
+        <div class="tr-collab-list">
+          {#each items as item (item.id)}
+            {@const isCurrent = currentSession === item.id}
+            <div class="tr-collab-row">
+              <div class="tr-collab-row-text">
+                <strong>{item.deviceName || $t('设备会话')}</strong>
+                {#if isCurrent}<span>{$t('当前设备')}</span>{/if}
+                {#if item.platform}<span>{item.platform}</span>{/if}
+                {#if item.createdAt}
+                  <span>{$t('登录时间 {time}', { time: formatCredentialExpiry(item.createdAt, $locale) })}</span>
+                {/if}
+                {#if item.lastActiveAt}
+                  <span>{$t('最近活跃 {time}', { time: formatCredentialExpiry(item.lastActiveAt, $locale) })}</span>
+                {/if}
+                <span>
+                  {item.id.slice(0, 8)}
+                  {#if item.expires}
+                    {' '}{$t('有效期至 {time}', { time: formatCredentialExpiry(item.expires, $locale) })}
+                  {/if}
+                </span>
+              </div>
+              <div class="tr-collab-actions">
+                <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger" disabled={working}
+                  onclick={() => { error = ''; revoking = item; }}>{$t('撤销凭证')}</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
 </details>
 
 {#if issuedInvite && shareUrls.length}
@@ -154,3 +175,31 @@
     {/if}
   </ActionDialog>
 {/if}
+
+<style>
+  .invite-toolbar, .invite-list li, .invite-info {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .invite-toolbar, .invite-list li {
+    justify-content: space-between;
+    padding: 5px 6px;
+  }
+  .invite-toolbar { padding-bottom: 10px; }
+  .invite-list {
+    max-height: min(128px, 28dvh);
+    overflow-y: auto;
+    margin: 0 0 10px;
+    padding: 0;
+    list-style: none;
+    border-radius: var(--control-radius, 5px);
+    background: var(--surface);
+  }
+  .invite-list li + li { border-top: 1px solid var(--divider-color, var(--line)); }
+  .invite-info { flex-wrap: wrap; gap: 2px 14px; padding-left: 6px; font-size: 12px; }
+  @container (max-width: 320px) {
+    .invite-info { flex-direction: column; align-items: flex-start; }
+    .invite-list { max-height: min(97px, 28dvh); }
+  }
+</style>
