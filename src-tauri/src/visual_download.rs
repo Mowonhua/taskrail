@@ -33,6 +33,37 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
+fn external_domain(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    let Some((name, suffix)) = host.rsplit_once('.') else {
+        return false;
+    };
+    !name.is_empty()
+        && !matches!(
+            suffix,
+            "localhost"
+                | "localdomain"
+                | "local"
+                | "lan"
+                | "internal"
+                | "intranet"
+                | "home"
+                | "corp"
+                | "private"
+                | "arpa"
+                | "invalid"
+                | "test"
+        )
+}
+
+fn allowed_resolution(addresses: &[SocketAddr]) -> bool {
+    // Fake-IP 仅用于域名转发，URL 直接指定的 IP 仍按公网规则校验。
+    !addresses.is_empty() && addresses.iter().all(|address| {
+        public(address.ip())
+            || matches!(address.ip(), IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, ..]))
+    })
+}
+
 async fn download(mut url: Url) -> Option<Vec<u8>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     for _ in 0..=4 {
@@ -43,13 +74,13 @@ async fn download(mut url: Url) -> Option<Vec<u8>> {
             return None;
         }
         let port = url.port_or_known_default()?;
-        let mut builder = Client::builder().no_proxy().redirect(Policy::none());
+        let mut builder = Client::builder().redirect(Policy::none());
         match url.host()? {
-            Host::Domain(host) => {
-                // 固定已检查的解析结果，避免连接时再次解析到内网。
+            Host::Domain(host) if external_domain(host) => {
+                // 代理接收原域名。直连时固定解析结果，避免二次解析。
                 let addresses: Vec<SocketAddr> =
                     tokio::net::lookup_host((host, port)).await.ok()?.collect();
-                if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
+                if !allowed_resolution(&addresses) {
                     return None;
                 }
                 builder = builder.resolve_to_addrs(host, &addresses);
@@ -110,6 +141,38 @@ pub(crate) async fn download_assignment_image(url: String) -> Result<tauri::ipc:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fake_ip_requires_an_external_domain() {
+        for url in [
+            "http://localhost",
+            "https://LOCALHOST./a",
+            "http://test.localhost",
+            "http://printer",
+            "http://nas.local",
+            "http://camera.lan",
+            "http://router.home.arpa",
+            "https://files.internal",
+            "https://localhost.localdomain",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert!(!external_domain(parsed.domain().unwrap()), "{url}");
+        }
+        assert!(external_domain("images.example.org"));
+        assert!(external_domain("local.example.com."));
+        let fake: SocketAddr = "198.18.1.55:443".parse().unwrap();
+        let other: SocketAddr = "198.19.255.254:443".parse().unwrap();
+        assert!(allowed_resolution(&[fake, other]));
+        assert!(!public(fake.ip()));
+        assert!(!public(other.ip()));
+        assert!(!allowed_resolution(&[]));
+        assert!(!allowed_resolution(&[
+            fake,
+            "192.168.1.20:443".parse().unwrap()
+        ]));
+        assert!(!allowed_resolution(&[fake, "[::1]:443".parse().unwrap()]));
+        assert!(allowed_resolution(&["1.1.1.1:443".parse().unwrap()]));
+    }
+
     #[test]
     fn public_addresses_only() {
         for host in [
