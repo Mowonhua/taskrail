@@ -547,6 +547,7 @@ beforeEach(async () => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () => new DOMRect();
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
+  if (!Element.prototype.getAnimations) Element.prototype.getAnimations = () => [];
   if (!Element.prototype.animate) Element.prototype.animate = function () {
     const animation = { finished: Promise.resolve(), effect: null, playState: 'finished', cancel() {}, onfinish: null as null | (() => void), oncancel: null as null | (() => void) };
     queueMicrotask(() => animation.onfinish?.());
@@ -686,6 +687,7 @@ describe('弹窗外部关闭', () => {
     desktopBoundary.enabled = true;
     await start(['# 清单\n']);
     button('个人资料').click(); await tick();
+    button(/ 更多操作$/).click(); await tick();
     button('编辑资料').click(); await tick();
     const name = document.querySelector<HTMLInputElement>('.tr-profile-form input[maxlength]')!;
     name.value = '未保存的姓名';
@@ -3576,6 +3578,7 @@ describe('主界面多服务接线', () => {
     await switchTopic(topic);
     button('个人资料').click(); await tick();
     saveVault = async () => { throw new Error('vault write failed'); };
+    button(/ 更多操作$/).click(); await tick();
     button('退出登录').click(); await tick();
     button('确认退出').click();
     await vi.waitFor(() => expect(document.querySelector('.toast')?.textContent).toContain('连接未能保存到此设备'));
