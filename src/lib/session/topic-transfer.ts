@@ -77,7 +77,9 @@ export function sortTopics(
   pinnedIds?: readonly string[],
   orderIds?: readonly string[],
   byUpdate = false,
+  pendingEdits: readonly string[] = [],
 ): TopicSummary[] {
+  const pendingRank = new Map(pendingEdits.map((id, index) => [id, index]));
   const pinnedRank = new Map<string, number>();
   pinnedIds?.forEach((id, index) => { if (!pinnedRank.has(id)) pinnedRank.set(id, index); });
   const orderRank = new Map<string, number>();
@@ -90,6 +92,8 @@ export function sortTopics(
     const rightPinned = pinnedRank.has(right.id);
     if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
     if (byUpdate) {
+      const pending = (pendingRank.get(left.id) ?? pendingEdits.length) - (pendingRank.get(right.id) ?? pendingEdits.length);
+      if (pending) return pending;
       const difference = (right.updateOrder ?? 0) - (left.updateOrder ?? 0);
       if (difference) return difference;
     }

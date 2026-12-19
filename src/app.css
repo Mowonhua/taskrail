@@ -65,7 +65,7 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 .project-filter::placeholder{color:var(--muted)}
 .project-list{overflow:auto;min-height:0}
 .project-list .nav-item{margin-bottom:4px}
-.project-list .nav-item[draggable]{position:relative;cursor:grab}
+.project-list .nav-item[draggable="true"]{position:relative;cursor:grab}
 .project-list .project-dragging{opacity:.5;cursor:grabbing}
 .project-drop-before::before,.project-drop-after::after{content:"";position:absolute;left:0;right:0;height:2px;background:var(--accent);pointer-events:none}
 .project-drop-before::before{top:0}

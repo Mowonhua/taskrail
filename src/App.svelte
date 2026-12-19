@@ -24,6 +24,7 @@
   import { publishSelection, setTopicWritable } from './lib/session/topic-permissions';
   import { topicErrorCode } from './lib/topics/errors';
   import { locale, t, setLocalePreference } from './lib/i18n';
+  import { flip } from 'svelte/animate';
   import { fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { isolateHistory } from '@codemirror/commands';
@@ -268,8 +269,9 @@
     selectedTheme.appearance?.[resolvedThemeMode]?.['window-material'] ?? 'opaque') as WindowMaterial);
   let recovery = $state<{ topic: TopicSummary; disk: PersistedSnapshot; text: string; anchors?: TaskAnchor[] } | null>(null);
 
+  let pendingEdits = $state.raw<string[]>([]);
   const sortByUpdate = $derived(config.preferences.sortTopicsByUpdate ?? false);
-  const orderedTopics = $derived(sortTopics(topicSummaries, config.pinnedTopicIds, config.topicOrder, sortByUpdate));
+  const orderedTopics = $derived(sortTopics(topicSummaries, config.pinnedTopicIds, config.topicOrder, sortByUpdate, sortByUpdate ? pendingEdits : undefined));
   const availableTopics = $derived(orderedTopics.filter(topic => !topic.archived));
   const archivedTopics = $derived(orderedTopics.filter(topic => topic.archived));
   const pinnedTopicIds = $derived(new Set(config.pinnedTopicIds ?? []));
@@ -686,6 +688,7 @@
     ++indexGeneration;
     if (active && ids.has(active.topic.id)) void canvasPanel?.flush();
     captureUI();
+    pendingEdits = pendingEdits.filter(id => !ids.has(id));
     for (const id of ids) {
       const session = sessions.get(id);
       if (session) {
@@ -1584,7 +1587,17 @@
         scheduleIndex();
         return true;
       },
-      onStatus: status => { current.status = status; version += 1; },
+      onStatus: status => {
+        current.status = status;
+        version += 1;
+        const id = current.topic.id;
+        if (sessions.get(id) !== current) return;
+        if (status.kind === 'dirty') {
+          if (pendingEdits[0] !== id) pendingEdits = [id, ...pendingEdits.filter(item => item !== id)];
+        } else if (status.kind !== 'saving' && pendingEdits.includes(id)) {
+          pendingEdits = pendingEdits.filter(item => item !== id);
+        }
+      },
     });
   }
 
@@ -2297,6 +2310,7 @@
       }
       ++openGeneration;
       session?.saver.dispose(); sessions.delete(topic.id);
+      pendingEdits = pendingEdits.filter(id => id !== topic.id);
       indexCache.delete(topic.id);
       if (!archive) {
         topicSummaries = topicSummaries.filter(item => item.id !== topic.id);
@@ -3041,7 +3055,8 @@
       {#if projectSearchOpen}<div id="project-search-panel" class="project-search-panel" data-project-search><input id="project-filter" class="project-filter" aria-label={$t("快速查找主题")} placeholder={$t("查找主题…")} bind:value={projectFilter} /></div>{/if}
       <nav class="project-list">
         {#each visibleTopics as topic (topic.id)}
-          <button class="nav-item" data-topic-id={topic.id} class:nav-active={screen === 'project' && active?.topic.id === topic.id}
+          <button animate:flip={{ duration: sortByUpdate && !reducedMotion ? 200 : 0, easing: cubicOut }}
+            class="nav-item" data-topic-id={topic.id} class:nav-active={screen === 'project' && active?.topic.id === topic.id}
             class:project-dragging={draggedTopicId === topic.id}
             class:project-drop-before={topicDropTarget?.id === topic.id && !topicDropTarget.after}
             class:project-drop-after={topicDropTarget?.id === topic.id && topicDropTarget.after}

@@ -850,6 +850,9 @@ describe('左栏主题拖动排序', () => {
     expect(topicOrder()).toEqual([secondTopic.id, firstTopic.id]);
     const view = EditorView.findFromDOM(documentInput())!;
     view.dispatch({ changes: { from: 0, insert: '更新' } });
+    await tick();
+    expect(topicOrder()).toEqual([firstTopic.id, secondTopic.id]);
+    expect((await topicStore.read(firstTopic.id)).text).toBe('甲');
     await shortcut('s');
     await vi.waitFor(() => expect(topicOrder()).toEqual([firstTopic.id, secondTopic.id]));
     topicButton(secondTopic).click();
