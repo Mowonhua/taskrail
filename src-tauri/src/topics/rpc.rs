@@ -127,6 +127,25 @@ pub(super) enum Rpc {
         name: String,
     },
     ListTopics {},
+    ArchiveTopics {},
+    ClearArchives {
+        topics: Vec<super::archive::Selection>,
+    },
+    SetArchiveRetentions {
+        topics: Vec<super::archive::Selection>,
+        days: u16,
+    },
+    ArchiveSettings {
+        topic: String,
+    },
+    SetArchiveRetention {
+        topic: String,
+        days: u16,
+    },
+    ClearArchive {
+        topic: String,
+        expected_revision: u64,
+    },
     ReadTopic {
         id: String,
     },
@@ -356,6 +375,10 @@ impl Rpc {
             Self::CreateTopic { .. }
                 | Self::SaveTopic { .. }
                 | Self::UpdateTopic { .. }
+                | Self::SetArchiveRetention { .. }
+                | Self::ClearArchive { .. }
+                | Self::ClearArchives { .. }
+                | Self::SetArchiveRetentions { .. }
                 | Self::DeleteTopic { .. }
                 | Self::Delegate(_)
                 | Self::Claim { .. }
@@ -514,6 +537,19 @@ impl Rpc {
             Self::Logout {} => data(access.logout()?),
             Self::FindUser { name } => data(access.find_user(&name)?),
             Self::ListTopics {} => data(access.list_topics()?),
+            Self::ArchiveTopics {} => data(access.archive_topics()?),
+            Self::ClearArchives { topics } => data(access.clear_archives(&topics)?),
+            Self::SetArchiveRetentions { topics, days } => {
+                data(access.set_archive_retentions(&topics, days)?)
+            }
+            Self::ArchiveSettings { topic } => data(access.archive_settings(&topic)?),
+            Self::SetArchiveRetention { topic, days } => {
+                data(access.set_archive_retention(&topic, days)?)
+            }
+            Self::ClearArchive {
+                topic,
+                expected_revision,
+            } => data(access.clear_archive(&topic, expected_revision)?),
             Self::ReadTopic { id } => data(access.read_with_grant(&id)?),
             Self::CollabPull(input) => data(access.collab_pull(input)?),
             Self::CollabPresence(input) => data(access.collab_presence(input)?),

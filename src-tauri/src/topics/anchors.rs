@@ -1,8 +1,15 @@
 use super::{validate_id, Result, TaskAnchor, TopicError};
 use std::collections::HashSet;
 
-pub(super) fn validate(text: &str, anchors: &[TaskAnchor]) -> Result<String> {
+#[derive(Debug)]
+pub(super) struct Validated {
+    pub json: String,
+    pub archived: Vec<bool>,
+}
+
+pub(super) fn validate(text: &str, anchors: &[TaskAnchor]) -> Result<Validated> {
     let mut ids = HashSet::new();
+    let mut archived = Vec::with_capacity(anchors.len());
     let mut ancestors: Vec<&TaskAnchor> = Vec::new();
     let mut supplied = anchors.iter();
     let invalid = || TopicError::invalid("待办锚点与正文中的位置或层级不一致。");
@@ -23,14 +30,19 @@ pub(super) fn validate(text: &str, anchors: &[TaskAnchor]) -> Result<String> {
             return Err(invalid());
         }
         ancestors.push(anchor);
+        archived.push(item.archived);
     }
     if supplied.next().is_some() {
         return Err(invalid());
     }
-    serde_json::to_string(anchors).map_err(TopicError::storage)
+    Ok(Validated {
+        json: serde_json::to_string(anchors).map_err(TopicError::storage)?,
+        archived,
+    })
 }
 
 struct Item {
+    archived: bool,
     from: usize,
     marker: Option<usize>,
     to: usize,
@@ -232,6 +244,9 @@ pub(super) fn visit_canvases(text: &str, visit: impl FnMut(&str)) {
 }
 
 fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
+    let mut archive = false;
+    let mut marked = false;
+    let mut after_archive_heading = false;
     let mut items: Vec<Item> = Vec::new();
     let mut stack: Vec<Container> = Vec::new();
     let mut block: Option<Block> = None;
@@ -241,6 +256,10 @@ fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
     let mut canvas_start = None;
     let mut next_byte = 0;
     for line in text.split('\n') {
+        if after_archive_heading {
+            marked = line.trim_end_matches('\r') == "<!-- taskrail:archive -->";
+            after_archive_heading = false;
+        }
         let line_byte = next_byte;
         next_byte += line.len() + 1;
         let offset = start;
@@ -285,6 +304,8 @@ fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
                     if items[*index].marker == Some(first) {
                         items[*index].marker = None;
                     }
+                } else if stack.is_empty() && trimmed.starts_with('=') && !marked {
+                    archive = false;
                 }
                 paragraph = None;
                 end = line_end;
@@ -308,6 +329,17 @@ fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
         }
         end = line_end;
         paragraph = None;
+        if stack.is_empty()
+            && mark.column < 4
+            && (content.starts_with("# ") || content.trim_end() == "#")
+        {
+            if content.trim_end() == "# 归档" {
+                archive = true;
+                after_archive_heading = true;
+            } else if !marked {
+                archive = false;
+            }
+        }
         loop {
             let mark = base.spaces(line);
             let content = &line[mark.pos..];
@@ -334,6 +366,7 @@ fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
                     ordered: size > 1,
                 });
                 items.push(Item {
+                    archived: false,
                     from: offset + base.pos,
                     marker: None,
                     to: end,
@@ -353,11 +386,14 @@ fn scan(text: &str, mut canvas: impl FnMut(&str)) -> Vec<Item> {
                 break;
             }
             if let Some(Container::List { index, .. }) = stack.last() {
-                if matches!(
-                    content.as_bytes(),
-                    [b'[', b' ' | b'x' | b'X', b']', b' ' | b'\t', ..]
-                ) {
-                    items[*index].marker.get_or_insert(offset + mark.pos);
+                if items[*index].marker.is_none()
+                    && matches!(
+                        content.as_bytes(),
+                        [b'[', b' ' | b'x' | b'X', b']', b' ' | b'\t', ..]
+                    )
+                {
+                    items[*index].marker = Some(offset + mark.pos);
+                    items[*index].archived = archive && content.as_bytes()[1] != b' ';
                 }
             }
             paragraph = Some(offset + mark.pos);

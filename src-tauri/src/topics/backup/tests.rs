@@ -61,6 +61,22 @@ fn attach_image(store: &LocalStore, bytes: &[u8]) -> (canvas_assets::CanvasAsset
 }
 
 #[test]
+fn archive_policy_round_trips_and_older_snapshots_restore_permanent_retention() {
+    let (_dir, store) = store();
+    let conn = store.repo.connect().unwrap();
+    conn.execute_batch("DROP TABLE topic_archive").unwrap();
+    let old = store.manual().unwrap();
+    conn.execute_batch(include_str!("../schema.sql")).unwrap();
+    let owner = store.repo.local();
+    owner.set_archive_retention(ID, 90).unwrap();
+    let backup = store.manual().unwrap();
+    store.restore(&old.id).unwrap();
+    assert_eq!(owner.archive_settings(ID).unwrap().days, 0);
+    store.restore(&backup.id).unwrap();
+    assert_eq!(owner.archive_settings(ID).unwrap().days, 90);
+}
+
+#[test]
 fn wal_snapshot_preserves_local_data_and_safety_copy_without_credentials() {
     let (dir, store) = store();
     let reader = store.repo.connect().unwrap();

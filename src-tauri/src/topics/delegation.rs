@@ -223,6 +223,14 @@ impl Assignment {
         )?;
         summary.revision += 1;
         let text = String::from_utf16(&doc.text).map_err(TopicError::storage)?;
+        let validated = super::anchors::validate(&text, &doc.anchors)?;
+        super::archive::track(
+            work.tx,
+            &self.topic,
+            &doc.anchors,
+            &validated.archived,
+            false,
+        )?;
         work.tx.execute(
             "UPDATE topics SET text=?1,revision=?2 WHERE id=?3",
             params![text, summary.revision, self.topic],

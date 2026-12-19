@@ -32,6 +32,7 @@
     showAgents: boolean;
     servicePanel?: Snippet<['account' | 'services']>;
     agentPanel?: Snippet;
+    archivePanel?: Snippet;
     updatePanel?: Snippet;
     updateSummary?: string;
     showCliTools?: boolean;
@@ -42,7 +43,7 @@
   let {
     preferences = $bindable(), themes, selectedTheme, material, desktop, configReady,
     importBusy, exportBusy, canRemoveTheme, onImport, onExport, onRemove,
-    startPage, onInstalled, restoreGuide, showServices, showAgents, servicePanel, agentPanel, updatePanel, updateSummary, showCliTools = false, backups, backupBusy = false,
+    startPage, onInstalled, restoreGuide, showServices, showAgents, servicePanel, agentPanel, archivePanel, updatePanel, updateSummary, showCliTools = false, backups, backupBusy = false,
   }: Props = $props();
 
   const modes = $derived([
@@ -266,7 +267,7 @@
       {:else if page.id === 'system'}
         <SystemSettings directUpdate={selected === 'updates'} {updatePanel} {updateSummary} {restoreGuide}
           initialTool={selected === 'cli' ? '命令行工具' : selected === 'skill' ? 'Agent Skill' : undefined} {onInstalled}
-          {desktop} {showCliTools} {backups} {backupBusy} {configReady} />
+          {desktop} {showCliTools} {backups} {archivePanel} {backupBusy} {configReady} />
       {/if}
     </div>
   {/key}

@@ -600,7 +600,7 @@
   cursor: pointer;
 }
 
-:is(.tr-action-dialog, .tr-agent-grants) .tr-collab-check input[type=checkbox] {
+:is(.tr-action-dialog, .tr-agent-grants, .archive-topics) .tr-collab-check input[type=checkbox] {
   appearance: none;
   display: grid;
   place-content: center;
@@ -616,14 +616,14 @@
 }
 
 .tr-collab-check:hover input:not(:disabled) { border-color: var(--accent); }
-:is(.tr-action-dialog, .tr-agent-grants) .tr-collab-check input:checked {
+:is(.tr-action-dialog, .tr-agent-grants, .archive-topics) .tr-collab-check input:checked {
   background: var(--accent);
   border-color: var(--accent);
   box-shadow: none;
   color: var(--canvas);
 }
 
-.modal :is(.tr-action-dialog, .tr-agent-grants) .tr-collab-check input[type=checkbox]:checked::after {
+.modal :is(.tr-action-dialog, .tr-agent-grants, .archive-topics) .tr-collab-check input[type=checkbox]:checked::after {
   content: '';
   width: 5px;
   height: 9px;

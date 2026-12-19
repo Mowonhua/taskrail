@@ -196,6 +196,10 @@ fn membership_applies_to_both_sections_and_revocation_blocks_replay() {
     for role in [Viewer, Commenter, Editor] {
         owner.set_member(TOPIC, &id, Some(role)).unwrap();
         denied(reader.member_candidates(TOPIC));
+        denied(reader.archive_settings(TOPIC));
+        assert!(reader.archive_topics().unwrap().is_empty());
+        denied(reader.set_archive_retention(TOPIC, 30));
+        denied(reader.clear_archive(TOPIC, 2));
         assert!(owner.member_candidates(TOPIC).unwrap().is_empty());
         let current = reader.role(TOPIC).unwrap();
         assert_eq!(current, role);

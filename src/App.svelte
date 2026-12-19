@@ -34,6 +34,7 @@
   import UpdatePanel from './lib/UpdatePanel.svelte';
   import Toast from './lib/Toast.svelte';
   import SettingsPanel from './lib/SettingsPanel.svelte';
+  import ArchiveSettings from './lib/topics/ArchiveSettings.svelte';
   import ProjectIcon from './lib/ProjectIcon.svelte';
   import ProjectIconPicker from './lib/ProjectIconPicker.svelte';
   import { UpdateCoordinator } from './lib/updater/update-coordinator';
@@ -2047,6 +2048,39 @@
     return `${label} (${item.profile.name})`;
   }
 
+  async function prepareArchiveCleanup(library: ServiceTopics | undefined, selected: string[]): Promise<void> {
+    for (const topic of selected) {
+      const id = library ? library.virtualId(topic) : topic;
+      const session = sessions.get(id);
+      if (conflicts.has(id) || session?.saver.hasProtectedRecovery || (session && !await session.saver.flush())) {
+        throw new Error($t('该主题存在未处理的冲突或恢复草稿，请先打开主题处理。'));
+      }
+      if (library && await library.offline.draft(topic)) throw new Error($t('部分草稿尚未同步。'));
+      if (!session) {
+        const draft = await files.loadRecovery(topicResourcePath(topicsDir, id));
+        if (draft && recoveryDraftDiffers(draft, await portFor(id).read(id))) {
+          throw new Error($t('该主题存在未恢复草稿，请先打开主题处理。'));
+        }
+      }
+    }
+    if (disposed || signedOut || currentLibrary !== library || backupBusy || backupController?.writebackBlocked) throw disconnected();
+  }
+
+  async function refreshClearedTopics(library: ServiceTopics | undefined, selected: string[]): Promise<void> {
+    if (disposed || signedOut || currentLibrary !== library) return;
+    const ids = new Set(selected.map(topic => library ? library.virtualId(topic) : topic));
+    for (const id of ids) {
+      indexCache.delete(id);
+      await sessions.get(id)?.saver.checkExternal();
+    }
+    if ([...ids].some(id => !sessions.has(id))) {
+      for (const summary of await (library ?? topics).list()) {
+        if (ids.has(summary.id) && !sessions.has(summary.id)) upsertTopicSummary(summary);
+      }
+    }
+    scheduleIndex();
+  }
+
   function topicTitle(topic: TopicSummary): string {
     const connection = connectionFor(topic.id);
     return connection?.remote ? topic.name + '\n' + serviceLabel(connection) : topic.name;
@@ -3459,7 +3493,18 @@
           <button class="primary" disabled={topicActionBusy || !destination} onclick={migrateTopic}>{$t('迁移主题')}</button>
         </div>
       {:else if settingsDialog}
+        {#snippet archivePanel()}
+          {#if panelAccount}
+            {@const library = currentLibrary}
+            {#key panelAccount}
+              <ArchiveSettings client={panelAccount} disabled={backupBusy || offlineServices.has(panelAccount.serviceId)}
+                beforeClear={ids => prepareArchiveCleanup(library, ids)}
+                onCleared={ids => refreshClearedTopics(library, ids)} />
+            {/key}
+          {/if}
+        {/snippet}
         <SettingsPanel bind:this={settingsPanel} startPage={dialog === 'profile' ? 'account' : dialog === 'updates' ? 'updates' : settingsTarget} onInstalled={completeStep}
+          archivePanel={native && panelAccount ? archivePanel : undefined}
           restoreGuide={guide?.dismissed && !guideFinished ? restoreGuide : undefined}
           showServices={native && vaultLoaded} showAgents={native && !!selectedConnection}
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}

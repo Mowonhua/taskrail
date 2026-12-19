@@ -32,6 +32,7 @@ const TABLES: &[&str] = &[
     "topic_delegations",
     "delegation_events",
     "comment_images",
+    "topic_archive",
 ];
 
 #[derive(Debug, Serialize)]
@@ -122,6 +123,16 @@ fn digest(path: &Path) -> Result<String> {
 }
 
 impl LocalStore {
+    pub(crate) fn start_archive_cleanup(self: &Arc<Self>) {
+        let store = Arc::clone(self);
+        tauri::async_runtime::spawn(super::archive::maintain(move |time| {
+            if store.mutate(|repo| repo.clean_archives(time))? > 0 {
+                store.schedule();
+            }
+            Ok(())
+        }));
+    }
+
     pub(super) fn mutate<T>(
         &self,
         operation: impl FnOnce(&TopicRepository) -> Result<T>,
@@ -339,9 +350,16 @@ impl LocalStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let active_tables = tables(&tx, "main")?;
         let snapshot_tables = tables(&tx, "snapshot")?;
+        let before_archive = active_tables
+            .strip_suffix(&["topic_archive"])
+            .unwrap_or(&active_tables);
+        let before_images = before_archive
+            .strip_suffix(&["comment_images"])
+            .unwrap_or(before_archive);
         if active_tables != snapshot_tables
             && snapshot_tables != TABLES[..3]
-            && snapshot_tables != TABLES[..TABLES.len() - 1]
+            && snapshot_tables != before_archive
+            && snapshot_tables != before_images
         {
             return Err(invalid());
         }

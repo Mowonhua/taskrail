@@ -197,6 +197,54 @@ it('完成子任务经过自动保存、外部检查重载及重启仍保留父�
   expect((await topicStore.read(firstTopic.id)).text).toBe(external);
   expect(button(/^归档/).textContent?.replace(/\s/g, '')).toBe('归档1');
 });
+it('系统设置中的归档任务子页可同时清理当前和未打开的主题，刷新归档计数并保留未归档任务', async () => {
+  desktopBoundary.enabled = true;
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+  const remaining = '- [ ] 今天\n\n# 归档\n\n';
+  desktopBoundary.invoke.mockImplementation(async (command, payload) => {
+    if (command === 'cli_status') return { installation: 'ok', pathStatus: 'ok' };
+    const args = payload as Record<string, unknown> | undefined;
+    if (command === 'topic_rpc') {
+      const { action, params } = args?.request as { action: string; params: { topics: { topic: string; expectedRevision: number }[] } };
+      if (action === 'archive_topics') {
+        return (await topicStore.list()).map(item => ({ ...item, days: 0, count: item.revision === 1 ? 1 : 0 }));
+      }
+      if (action === 'clear_archives') {
+        for (const { topic, expectedRevision } of params.topics) {
+          const doc = await topicStore.read(topic);
+          await topicStore.save({
+            id: topic, expectedRevision, operationId: crypto.randomUUID(),
+            text: remaining, anchors: doc.anchors.slice(0, 1),
+          });
+        }
+        return params.topics.length;
+      }
+    }
+    return dispatchNativeInvoke(String(command), args);
+  });
+  await start([remaining + '- [x] 已完成\n', remaining + '- [x] 第二项\n']);
+  const archived = button(/^归档/);
+  expect(archived.textContent?.trim()).toContain('1');
+  button('更多操作').click(); await tick();
+  button('设置').click(); await tick();
+  button('编辑器').click(); await tick();
+  expect(findButton('清理归档任务')).toBeUndefined();
+  button('系统').click(); await tick();
+  button('归档任务').click(); await tick();
+  await vi.waitFor(() => expect(button('清理归档任务').disabled).toBe(true));
+  document.querySelector<HTMLInputElement>('.archive-topics .heading input')!.click(); await tick();
+  button('清理归档任务').click();
+  await vi.waitFor(() => expect(document.querySelector('dialog[open][aria-label="清理归档任务"]')?.textContent).toContain('2 个归档任务'));
+  button('永久删除').click();
+  await vi.waitFor(() => expect(archived.textContent?.trim()).not.toContain('1'));
+  await vi.waitFor(() => expect(document.querySelector('dialog[open]')).toBeNull());
+  expect(button('清理归档任务').disabled).toBe(true);
+  expect(button('设置保留期限').disabled).toBe(false);
+  expect((await topicStore.read(firstTopic.id)).text).toBe(remaining);
+  expect((await topicStore.read(secondTopic.id)).text).toBe(remaining);
+  expect(documentInput().textContent).toContain('今天');
+});
+
 describe('命令行工具设置', () => {
   const build = '0.8.8 (ac68818)';
   const agentPath = 'C:\\Program Files\\Taskrail\\bin\\taskrail-agent.exe';

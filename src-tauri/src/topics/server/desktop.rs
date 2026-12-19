@@ -202,12 +202,14 @@ pub async fn run_standalone(
         certificate: tls.as_ref().map(|(_, cert)| cert.clone()),
     };
     println!("{}", serde_json::json!(info));
+    let maintenance = repo.clone();
     let server = serve(
         listener,
         tls.map(|(acceptor, _)| acceptor),
         Arc::new(Backend::Standalone(repo)),
     );
     tokio::select! {
+        _ = crate::topics::archive::maintain(move |time| maintenance.clean_archives(time).map(|_| ())) => Ok(()),
         result = server => result.map_err(unavailable),
         result = tokio::signal::ctrl_c() => result.map_err(TopicError::storage),
     }

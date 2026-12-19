@@ -17,6 +17,13 @@ CREATE TABLE IF NOT EXISTS topics (
 );
 CREATE INDEX IF NOT EXISTS topics_owner ON topics(owner_id, deleted);
 
+CREATE TABLE IF NOT EXISTS topic_archive (
+    topic_id TEXT PRIMARY KEY NOT NULL REFERENCES topics(id),
+    days INTEGER NOT NULL CHECK (days IN (0,30,90,180,365)),
+    archived_at TEXT NOT NULL,
+    next_due INTEGER
+);
+
 -- 删除待办或主题后仍保留归属，防止历史引用指向另一主题。
 CREATE TABLE IF NOT EXISTS topic_task_ids (
     id TEXT PRIMARY KEY NOT NULL,

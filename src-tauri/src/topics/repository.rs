@@ -148,17 +148,25 @@ impl TopicAccess<'_> {
     pub fn create_topic(&self, input: CreateTopic) -> Result<TopicDocument> {
         validate_id(&input.id)?;
         validate_name(&input.name)?;
-        let json = anchors::validate(&input.text, &input.anchors)?;
+        let validated = anchors::validate(&input.text, &input.anchors)?;
         self.write_user(|tx, actor| {
             let created = tx.execute(
                 "INSERT INTO topics(id,owner_id,name,icon,text,anchors) VALUES (?1,?2,?3,?4,?5,?6)
                  ON CONFLICT(id) DO NOTHING",
-                params![input.id, actor, input.name, input.icon, input.text, json],
+                params![
+                    input.id,
+                    actor,
+                    input.name,
+                    input.icon,
+                    input.text,
+                    validated.json
+                ],
             )?;
             if created == 0 {
                 return Err(TopicError::new("TOPIC_EXISTS", "主题标识已被使用。"));
             }
-            register_tasks(tx, &input.id, &json)?;
+            register_tasks(tx, &input.id, &validated.json)?;
+            super::archive::track(tx, &input.id, &input.anchors, &validated.archived, true)?;
             let mut summary = TopicSummary {
                 update_order: 0,
                 id: input.id,
@@ -214,12 +222,13 @@ impl TopicAccess<'_> {
                 summary = serde_json::from_str(&json).map_err(TopicError::storage)?;
             } else {
                 advance(&mut summary, input.expected_revision)?;
-                let json = anchors::validate(&input.text, &input.anchors)?;
+                let validated = anchors::validate(&input.text, &input.anchors)?;
                 super::scope::check_save(tx, &input)?;
-                register_tasks(tx, &input.id, &json)?;
+                register_tasks(tx, &input.id, &validated.json)?;
+                super::archive::track(tx, &input.id, &input.anchors, &validated.archived, false)?;
                 tx.execute(
                     "UPDATE topics SET revision=?2,text=?3,anchors=?4 WHERE id=?1",
-                    params![input.id, summary.revision, input.text, json],
+                    params![input.id, summary.revision, input.text, validated.json],
                 )?;
                 super::visuals::update_pending(tx, &input, visuals)?;
                 record(
@@ -294,6 +303,7 @@ pub(super) fn delete_topic(
         [id],
     )?;
     tx.execute("DELETE FROM topic_members WHERE topic_id=?1", [id])?;
+    tx.execute("DELETE FROM topic_archive WHERE topic_id=?1", [id])?;
     record(tx, actor, &mut summary, "delete", None)
 }
 
@@ -364,7 +374,7 @@ fn authorize_with_grant(
     Ok((topic, role, grant.ok_or_else(super::accounts::forbidden)?))
 }
 
-fn advance(summary: &mut TopicSummary, expected: u64) -> Result<()> {
+pub(super) fn advance(summary: &mut TopicSummary, expected: u64) -> Result<()> {
     if summary.revision != expected {
         return Err(TopicError::new(
             "TOPIC_CONFLICT",

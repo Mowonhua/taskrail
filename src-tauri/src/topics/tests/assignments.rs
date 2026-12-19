@@ -127,6 +127,139 @@ fn claim_second(repo: &TopicRepository, text: &str) {
 }
 
 #[test]
+fn archive_selection_only_changes_owned_topics_and_rolls_back_stale_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let owner = repo.local();
+    let text = "- [ ] 受托\n\n# 归档\n\n- [x] 兄弟\n  - [x] 子项";
+    owner.create_topic(archive_fixture(text)).unwrap();
+    let mut other = archive_fixture(text);
+    other.id = OTHER.into();
+    for task in &mut other.anchors {
+        task.id = Uuid::new_v4().to_string();
+    }
+    other.anchors[2].parent_id = Some(other.anchors[1].id.clone());
+    owner.create_topic(other).unwrap();
+    let mut update = archive(1);
+    update.id = OTHER.into();
+    owner.update_topic(update).unwrap();
+    let list = call(&repo, LOCAL, "archive_topics", json!({}));
+    assert_eq!(list[0]["count"], 2);
+    assert_eq!(list[1]["archived"], true);
+    let mut targets =
+        json!([{"topic":TOPIC,"expectedRevision":1},{"topic":OTHER,"expectedRevision":1}]);
+    let error = rpc(&repo, LOCAL, "clear_archives", json!({"topics":targets})).unwrap_err();
+    assert_eq!(error.code, "TOPIC_CONFLICT");
+    assert_eq!(owner.archive_settings(TOPIC).unwrap().count, 2);
+    targets[1]["expectedRevision"] = json!(2);
+    call(
+        &repo,
+        LOCAL,
+        "set_archive_retentions",
+        json!({"topics":targets,"days":90}),
+    );
+    assert_eq!(owner.archive_settings(TOPIC).unwrap().days, 90);
+    assert_eq!(owner.archive_settings(OTHER).unwrap().days, 90);
+    assert_eq!(
+        call(&repo, LOCAL, "clear_archives", json!({"topics":targets})),
+        4
+    );
+    assert_eq!(owner.archive_settings(TOPIC).unwrap().count, 0);
+    assert_eq!(owner.archive_settings(OTHER).unwrap().count, 0);
+}
+
+#[test]
+fn archive_cleanup_preserves_notes_active_tasks_and_preview_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let owner = repo.local();
+    let text =
+        "```md\n# 归档\n```\n\n- [x] 受托\n\n# 归档\n\n📝 备注\n\n- [x] 兄弟\n  - [x] 子项\n\n保留";
+    owner.create_topic(archive_fixture(text)).unwrap();
+    let preview = owner.archive_settings(TOPIC).unwrap();
+    assert_eq!((preview.days, preview.count), (0, 2));
+    assert_eq!(repo.clean_archives(i64::MAX).unwrap(), 0);
+    owner
+        .save_topic(save_tree(archive_fixture(&text.replace("📝", "更新")), 1))
+        .unwrap();
+    assert_eq!(
+        owner
+            .clear_archive(TOPIC, preview.revision)
+            .unwrap_err()
+            .code,
+        "TOPIC_CONFLICT"
+    );
+    assert_eq!(owner.clear_archive(TOPIC, 2).unwrap(), 2);
+    let doc = owner.read_topic(TOPIC).unwrap();
+    assert_eq!(
+        doc.text,
+        "```md\n# 归档\n```\n\n- [x] 受托\n\n# 归档\n\n更新 备注\n\n\n保留"
+    );
+    assert_eq!(doc.anchors.len(), 1);
+    assert_eq!(doc.anchors[0].id, SECOND);
+    assert_eq!(doc.summary.revision, 3);
+}
+
+#[test]
+fn archive_expiration_waits_for_newest_child_and_shifts_remaining_anchors() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let owner = repo.local();
+    let text =
+        "# 归档\n<!-- taskrail:archive -->\n\n## 记录\n\n- [x] 兄弟\n  - [x] 子项\n- [x] 受托";
+    owner.create_topic(archive_fixture(text)).unwrap();
+    let conn = repo.connect().unwrap();
+    conn.execute(
+        "UPDATE topic_archive SET archived_at=json_object(?1,1,?2,2,?3,3)",
+        [FIRST, LEAF, SECOND],
+    )
+    .unwrap();
+    owner.set_archive_retention(TOPIC, 30).unwrap();
+    let days = 30 * 86_400_000_i64;
+    assert_eq!(repo.clean_archives(days + 1).unwrap(), 0);
+    assert_eq!(repo.clean_archives(days + 2).unwrap(), 2);
+    let doc = owner.read_topic(TOPIC).unwrap();
+    assert_eq!(doc.anchors[0].id, SECOND);
+    assert_eq!(
+        doc.text,
+        "# 归档\n<!-- taskrail:archive -->\n\n## 记录\n\n- [x] 受托"
+    );
+    owner.set_archive_retention(TOPIC, 0).unwrap();
+    assert_eq!(repo.clean_archives(i64::MAX).unwrap(), 0);
+}
+
+#[test]
+fn archive_retention_starts_unknown_dates_on_enable_and_resets_restored_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = open(&dir);
+    let owner = repo.local();
+    let text = "# 归档\n\n- [x] 兄弟\n  - [x] 子项\n- [x] 受托";
+    owner.create_topic(archive_fixture(text)).unwrap();
+    let conn = repo.connect().unwrap();
+    conn.execute("DELETE FROM topic_archive", []).unwrap();
+    assert!(owner.set_archive_retention(TOPIC, 1).is_err());
+    let start = super::super::delegation::now();
+    owner.set_archive_retention(TOPIC, 30).unwrap();
+    assert_eq!(repo.clean_archives(start + 30 * 86_400_000 - 1).unwrap(), 0);
+    conn.execute(
+        "UPDATE topic_archive SET archived_at=json_object(?1,1,?2,1,?3,1),next_due=1",
+        [FIRST, LEAF, SECOND],
+    )
+    .unwrap();
+    let restored = "- [ ] 兄弟\n  - [ ] 子项\n\n# 归档\n\n- [x] 受托";
+    owner
+        .save_topic(save_tree(archive_fixture(restored), 1))
+        .unwrap();
+    owner
+        .save_topic(save_tree(archive_fixture(text), 2))
+        .unwrap();
+    assert_eq!(repo.clean_archives(start).unwrap(), 1);
+    assert_eq!(owner.read_topic(TOPIC).unwrap().anchors.len(), 2);
+    assert_eq!(open(&dir).clean_archives(i64::MAX).unwrap(), 2);
+    assert_eq!(owner.archive_settings(TOPIC).unwrap().count, 0);
+}
+
+#[test]
 fn locked_trees_sort_among_siblings_but_keep_their_section_and_members() {
     let dir = tempfile::tempdir().unwrap();
     let repo = open(&dir);

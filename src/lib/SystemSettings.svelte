@@ -38,7 +38,7 @@
     development: '开发版不修改用户 PATH',
   } satisfies Record<CliStatus['pathStatus'], string>;
 
-  let { directUpdate, initialTool, onInstalled, restoreGuide, updatePanel, updateSummary, desktop, showCliTools, backups, backupBusy, configReady }: {
+  let { directUpdate, initialTool, onInstalled, restoreGuide, updatePanel, updateSummary, desktop, showCliTools, backups, archivePanel, backupBusy, configReady }: {
     restoreGuide?: () => void;
     initialTool?: '命令行工具' | 'Agent Skill';
     onInstalled?: (id: 'cli' | 'skill') => void;
@@ -48,11 +48,12 @@
     updateSummary?: string;
     showCliTools: boolean;
     backups?: TopicBackupController;
+    archivePanel?: Snippet;
     backupBusy: boolean;
     configReady: boolean;
   } = $props();
 
-  type Section = '更新' | '命令行工具' | 'Agent Skill' | '数据备份';
+  type Section = '更新' | '命令行工具' | 'Agent Skill' | '数据备份' | '归档任务';
   let skillBusy = $state(false);
   let section = $state<Section | null>(untrack(() => directUpdate ? '更新' : initialTool ?? null));
   let status = $state.raw<CliStatus>();
@@ -132,6 +133,9 @@
       {#if backups}
         {@render entry('数据备份', 'lucide:database-backup')}
       {/if}
+      {#if archivePanel}
+        {@render entry('归档任务', 'lucide:archive')}
+      {/if}
       {#if restoreGuide}
         <button type="button" class="tr-agent-profile-link" disabled={backupBusy} onclick={restoreGuide}>
           <ProjectIcon icon="lucide:list-checks" />
@@ -149,6 +153,8 @@
       <AgentSkill bind:busy={skillBusy} onInstalled={() => onInstalled?.('skill')} />
     {:else if section === '数据备份' && backups}
       <TopicBackups controller={backups} {configReady} busy={backupBusy} />
+    {:else if section === '归档任务'}
+      {@render archivePanel?.()}
     {:else if section === '命令行工具' && showCliTools}
       {@render cliDetail()}
     {/if}

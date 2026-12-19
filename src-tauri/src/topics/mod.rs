@@ -2,6 +2,7 @@ pub(crate) mod accounts;
 mod agent_bindings;
 mod agents;
 mod anchors;
+pub(crate) mod archive;
 mod assets;
 pub(crate) mod backup;
 pub(crate) mod client;

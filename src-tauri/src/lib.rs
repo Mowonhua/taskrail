@@ -355,8 +355,9 @@ pub fn run() {
             let store =
                 tauri::async_runtime::spawn_blocking(move || topics::backup::open(root, gate))
                     .await?;
-            #[cfg(target_os = "windows")]
             if let Ok(store) = &store {
+                store.start_archive_cleanup();
+                #[cfg(target_os = "windows")]
                 if let Err(error) = service.lock().await.start(store.clone(), false).await {
                     eprintln!("主题回环服务启动失败：{}", error.message);
                 }
