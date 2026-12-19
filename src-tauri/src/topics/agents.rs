@@ -127,8 +127,8 @@ impl TopicAccess<'_> {
         self.read_user(|tx, actor| {
             require_manager(tx, actor, agent)?;
             let mut stmt = tx.prepare(
-                "SELECT id,kind,name,avatar FROM accounts a
-                 WHERE kind='user' AND NOT EXISTS (
+                "SELECT id,kind,name,avatar FROM current_users a
+                 WHERE NOT EXISTS (
                      SELECT 1 FROM agent_grants WHERE agent_id=?1 AND user_id=a.id
                  ) ORDER BY name COLLATE NOCASE, id",
             )?;

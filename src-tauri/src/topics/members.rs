@@ -42,7 +42,7 @@ pub struct Member {
 
 pub(super) fn require_user(tx: &Transaction<'_>, id: &str) -> Result<()> {
     let user: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND kind='user')",
+        "SELECT EXISTS(SELECT 1 FROM current_users WHERE id=?1)",
         [id],
         |row| row.get(0),
     )?;
@@ -57,7 +57,7 @@ impl TopicAccess<'_> {
         self.read_user(|tx, _| {
             Ok(tx
                 .query_row(
-                    "SELECT id,kind,name,avatar FROM accounts WHERE name=?1 AND kind='user'",
+                    "SELECT id,kind,name,avatar FROM current_users WHERE name=?1",
                     [name.trim()],
                     profile_row,
                 )
@@ -73,8 +73,8 @@ impl TopicAccess<'_> {
         self.read_user(|tx, actor| {
             authorize(tx, actor, topic, TopicRole::Owner)?;
             let mut statement = tx.prepare(
-                "SELECT id,kind,name,avatar FROM accounts a
-                 WHERE kind='user' AND id<>?2 AND NOT EXISTS (
+                "SELECT id,kind,name,avatar FROM current_users a
+                 WHERE id<>?2 AND NOT EXISTS (
                     SELECT 1 FROM topic_members WHERE topic_id=?1 AND account_id=a.id
                  ) ORDER BY name COLLATE NOCASE, id",
             )?;

@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS accounts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_owner ON accounts(service_owner) WHERE service_owner = 1;
 
+CREATE TABLE IF NOT EXISTS closed_accounts (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+CREATE VIEW IF NOT EXISTS current_users AS
+    SELECT * FROM accounts WHERE kind='user' AND id NOT IN (SELECT account_id FROM closed_accounts);
+
 CREATE TABLE IF NOT EXISTS account_service_keys (
     account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     service_key TEXT NOT NULL UNIQUE

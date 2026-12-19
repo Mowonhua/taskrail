@@ -265,6 +265,113 @@ fn password_changes_require_matching_proofs_and_resets_require_eligible_sessions
 }
 
 #[test]
+fn close_account_is_self_only_and_permanent() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = TopicRepository::open(dir.path().join("topics.sqlite3")).unwrap();
+    let user = guest(&repo);
+    let other = repo.login("访客", PASSWORD).unwrap();
+    let access = repo.session(&user.session.token);
+    let preview = rpc(
+        repo.session(&user.session.token),
+        "account_closure",
+        json!({}),
+    )
+    .unwrap();
+    let version = preview["version"].as_str().unwrap();
+    assert!(repo
+        .local()
+        .close_account(version, Default::default())
+        .is_err());
+    assert!(rpc(
+        repo.local(),
+        "close_account",
+        json!({"account":user.profile.id})
+    )
+    .is_err());
+    let agent = access.create_agent("助手", None).unwrap();
+    assert!(access.close_account(version, Default::default()).is_err());
+    access.delete_agent(&agent.profile.id).unwrap();
+    rpc(
+        access,
+        "close_account",
+        json!({"version":version,"choices":{}}),
+    )
+    .unwrap();
+    assert!(repo
+        .session(&other.session.token)
+        .account_closure()
+        .is_err());
+    assert!(repo.local().users().unwrap().is_empty());
+    assert!(repo
+        .local()
+        .set_user_disabled(&user.profile.id, false)
+        .is_err());
+    assert!(repo.login("访客", PASSWORD).is_err());
+    assert_ne!(guest(&repo).profile.id, user.profile.id);
+}
+
+#[test]
+fn closure_checks_the_preview_and_resolves_all_owned_topics_atomically() {
+    use crate::topics::{CreateTopic, TopicRole};
+    let dir = tempfile::tempdir().unwrap();
+    let repo = TopicRepository::open(dir.path().join("topics.sqlite3")).unwrap();
+    let user = guest(&repo);
+    let access = || repo.session(&user.session.token);
+    let create = |owner: TopicAccess<'_>| {
+        let id = Uuid::new_v4().to_string();
+        owner
+            .create_topic(CreateTopic {
+                id: id.clone(),
+                name: "主题".into(),
+                icon: None,
+                text: "内容".into(),
+                anchors: vec![],
+            })
+            .unwrap();
+        id
+    };
+    let private = create(access());
+    let shared = create(access());
+    let removed = create(access());
+    let joined = create(repo.local());
+    repo.local()
+        .set_member(&joined, &user.profile.id, Some(TopicRole::Editor))
+        .unwrap();
+    let preview = || rpc(access(), "account_closure", json!({})).unwrap();
+    let before = preview();
+    for id in [&shared, &removed] {
+        access()
+            .set_member(id, LOCAL_ACTOR, Some(TopicRole::Viewer))
+            .unwrap();
+    }
+    let close = |plan: &Value, choices: Value| {
+        rpc(
+            access(),
+            "close_account",
+            json!({"version":plan["version"], "choices":choices}),
+        )
+    };
+    assert!(close(&before, json!({})).is_err());
+    let plan = preview();
+    assert_eq!(plan["topics"].as_array().unwrap().len(), 3);
+    assert!(close(&plan, json!({})).is_err());
+    let mut choices = json!({
+        (shared.clone()): {"action":"transfer","account":user.profile.id},
+        (removed.clone()): {"action":"delete"}
+    });
+    assert!(close(&plan, choices.clone()).is_err());
+    assert_eq!(access().list_topics().unwrap().len(), 4);
+    choices[&shared]["account"] = json!(LOCAL_ACTOR);
+    close(&plan, choices).unwrap();
+    assert_eq!(repo.local().role(&shared).unwrap(), TopicRole::Owner);
+    assert_eq!(repo.local().members(&shared).unwrap().len(), 1);
+    assert_eq!(repo.local().members(&joined).unwrap().len(), 1);
+    for id in [private, removed] {
+        assert_eq!(repo.local().role(&id).unwrap_err().code, "TOPIC_NOT_FOUND");
+    }
+}
+
+#[test]
 fn owner_controls_only_other_users_and_disable_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("topics.sqlite3");

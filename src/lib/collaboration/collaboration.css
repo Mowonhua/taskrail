@@ -376,6 +376,10 @@
 }
 .tr-action-dialog > p { font-size: 13px; line-height: 1.7; }
 .tr-action-dialog form { padding: 0; gap: 16px; }
+.tr-closure-fields { display: grid; gap: 12px; margin-bottom: 16px; font-size: 13px; }
+.tr-closure-fields summary { cursor: pointer; color: var(--danger); }
+.tr-closure-fields details div { padding: 4px 0 0 16px; }
+.tr-closure-fields .tr-collab-field { min-width: 0; }
 .tr-dialog-actions, .tr-collab-qr-meta .tr-collab-actions {
   display: flex;
   justify-content: flex-end;
@@ -890,7 +894,6 @@
 .tr-account-list .tr-collab-row { padding: 12px 6px; }
 .tr-account-list .tr-collab-row:last-child { border-bottom: 0; }
 .tr-service-panel .tr-current-account + .tr-collab-details { border-top: 1px solid var(--divider-color, var(--line)); }
-.tr-sign-out { align-self: flex-start; margin-top: 14px; }
 
 .tr-agent-panel > .theme-select-inline { margin-bottom: 12px; }
 .tr-agent-empty { display: grid; justify-items: center; gap: 10px; padding: 44px 0; color: var(--muted); }
@@ -973,8 +976,9 @@
 .tr-agent-profile-link:hover { color: var(--accent); }
 .tr-service-panel > .tr-agent-profile-link,
 .tr-agent-profile-link + .tr-agent-profile-link { border-top: 1px solid var(--divider-color, var(--line)); }
-.dropdown.tr-agent-menu { position: fixed; inset: auto; margin: 0; width: max-content; }
-.dropdown.tr-agent-menu button { justify-content: flex-start; color: var(--danger); }
+.dropdown.tr-user-menu, .dropdown.tr-agent-menu { position: fixed; inset: auto; margin: 0; width: max-content; }
+.dropdown.tr-user-menu button { justify-content: flex-start; }
+.dropdown.tr-user-menu button.danger, .dropdown.tr-agent-menu button { justify-content: flex-start; color: var(--danger); }
 .tr-agent-menu .project-icon { color: inherit; }
 .tr-agent-profile-link .project-icon + .project-icon { margin-left: auto; width: 20px; }
 .tr-agent-profile-link .project-icon + .project-icon svg { width: 14px; height: 14px; }

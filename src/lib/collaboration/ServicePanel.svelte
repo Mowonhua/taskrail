@@ -8,6 +8,7 @@
   import { t } from '../i18n';
   import AccountCredentials from './AccountCredentials.svelte';
   import AccountSecurity from './AccountSecurity.svelte';
+  import AccountMenu from './AccountMenu.svelte';
   import ServiceUsers from './ServiceUsers.svelte';
   import SettingsFlow from './SettingsFlow.svelte';
   import SecretDialog from './SecretDialog.svelte';
@@ -20,10 +21,10 @@
   import AccountAvatar from './AccountAvatar.svelte';
   import './collaboration.css';
   import {
-    describeService, fetchAccountInfo, getTopicServiceInfo, loginAccount, logoutSession,
+    closeAccount, previewAccountClosure, describeService, fetchAccountInfo, getTopicServiceInfo, loginAccount, logoutSession,
     recoverPassword, registerAccount, setRegistrationPolicy, startTopicService, stopTopicService,
     updateProfile, validatePassword,
-    type AccountInfo, type CredentialInfo, type Profile, type RegistrationPolicy,
+    type AccountClosure, type AccountInfo, type CredentialInfo, type Profile, type RegistrationPolicy,
     type RemoteService, type ServiceInfo, type SignedIn,
   } from './client';
   import {
@@ -126,6 +127,10 @@
   let remark = $state('');
   let removing = $state<ServiceEntry | null>(null);
   let sharing = $state(false);
+  let closure = $state<AccountClosure | null>(null);
+  let closureName = $state('');
+  let selections = $state<Record<string, string>>({});
+  const sharedTopics = $derived(closure?.topics.filter(topic => topic.members.length > 0) ?? []);
   let signingOut = $state(false);
   let connectMode = $state<'login' | 'register' | 'recover'>('login');
   let recoveryInput = $state('');
@@ -349,6 +354,21 @@
     onLogout?.({ connectionId: connection.id, remote: connection.remote, profile: connection.profile });
   }
 
+  function prepareClosure(): void {
+    const connection = activeConnection;
+    const remote = connection?.remote;
+    if (!connection || !remote || accountInfo?.owner !== false) return;
+    void runTask(async signal => {
+      await beforeLeave?.(connection);
+      if (signal.aborted) return;
+      const preview = await previewAccountClosure(remote);
+      if (signal.aborted) return;
+      selections = Object.fromEntries(preview.topics.filter(topic => topic.members.length).map(topic => [topic.id, '']));
+      closureName = '';
+      closure = preview;
+    });
+  }
+
   function handleLogoutConnection(connection: ServiceConnection): void {
     const target = connection.remote;
     if (!target) return;
@@ -396,6 +416,7 @@
   }
 
   function closeDialog(): void {
+    closure = null;
     signingOut = false;
     removing = null;
     editing = null;
@@ -708,14 +729,26 @@
             <span>{current.label}{activeConnection.kind === 'local' ? ' ' + $t('免登录') : ''}</span>
           </div>
         </div>
-        <div class="tr-collab-actions">
-          {#if activeConnection.kind === 'remote' || accountInfo?.owner}
-            <button type="button" class="tr-collab-btn" disabled={working}
-              onclick={() => navigate('password')}>{passwordTitle}</button>
-          {/if}
-          <button type="button" class="tr-collab-btn" disabled={working}
-            onclick={() => navigate('profile')}>{$t('编辑资料')}</button>
-        </div>
+        <AccountMenu name={activeConnection.profile.name} {working}>
+          {#snippet children(close)}
+            {@const remoteAccount = activeConnection?.kind === 'remote'}
+            {#if remoteAccount || accountInfo?.owner}
+              <button type="button" role="menuitem"
+                onclick={() => { close(); navigate('password'); }}>{passwordTitle}</button>
+            {/if}
+            <button type="button" role="menuitem"
+              onclick={() => { close(); navigate('profile'); }}>{$t('编辑资料')}</button>
+            {#if remoteAccount}
+              <hr />
+              <button type="button" role="menuitem" aria-haspopup="dialog"
+                onclick={() => { close(); error = ''; signingOut = true; }}>{$t('退出登录')}</button>
+              {#if accountInfo?.owner === false}
+                <button type="button" role="menuitem" class="danger" aria-haspopup="dialog"
+                  onclick={() => { close(); prepareClosure(); }}>{$t('注销账户')}</button>
+              {/if}
+            {/if}
+          {/snippet}
+        </AccountMenu>
       </div>
     {:else}
       {@render auth()}
@@ -742,10 +775,6 @@
     {#if activeConnection}
       <AccountCredentials connection={activeConnection} {working} {runTask}
         bind:error bind:credentials {beforeLeave} {removeSession} />
-      {#if activeConnection.kind === 'remote'}
-        <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger tr-sign-out"
-          disabled={working} onclick={() => { error = ''; signingOut = true; }}>{$t('退出登录')}</button>
-      {/if}
     {/if}
   {/key}
 {/snippet}
@@ -784,6 +813,51 @@
         <button type="submit" class="tr-collab-btn tr-collab-btn-primary" disabled={working}>{$t('保存')}</button>
       </div>
     </form>
+  </ActionDialog>
+{:else if closure && activeConnection?.remote && accountInfo?.owner === false}
+  {@const connection = activeConnection}
+  {@const remote = activeConnection.remote}
+  {@const name = connection.profile.name}
+  {@const version = closure.version}
+  {@const privateCount = closure.topics.length - sharedTopics.length}
+  <ActionDialog title={$t('注销账户')} busy={working} {error} close={closeDialog}
+    confirm={$t('确认注销')} confirmDisabled={closureName !== name || sharedTopics.some(topic => !selections[topic.id])}
+    onConfirm={() => void runTask(async signal => {
+      await closeAccount(remote, version, selections);
+      if (!signal.aborted) await removeSession(connection, signal);
+    })}>
+    <p>{$t('将永久注销「{service}」的账户「{name}」，所有设备都会退出。此操作无法撤销。', { service: current.label, name })}</p>
+    <div class="tr-closure-fields">
+      {#if privateCount}
+        <details>
+          <summary>{$t('将删除 {count} 个私有主题', { count: privateCount })}</summary>
+          {#each closure.topics as topic (topic.id)}
+            {#if !topic.members.length}<div>{topic.name}</div>{/if}
+          {/each}
+        </details>
+      {/if}
+      {#if sharedTopics.length}
+        <strong>{$t('处理 {count} 个共享主题', { count: sharedTopics.length })}</strong>
+        {#each sharedTopics as topic, index (topic.id)}
+          <label class="tr-collab-field">
+            <span>{topic.name}</span>
+            <select disabled={working} data-first-field={index === 0 || undefined} bind:value={selections[topic.id]}>
+              <option value="" disabled>{$t('选择移交对象或删除')}</option>
+              {#each topic.members as member (member.id)}
+                {#if !member.disabled}
+                  <option value={member.id}>{$t('移交给「{name}」', { name: member.name })}</option>
+                {/if}
+              {/each}
+              <option value="delete">{$t('删除主题')}</option>
+            </select>
+          </label>
+        {/each}
+      {/if}
+      <label class="tr-collab-field">
+        <span>{$t('输入账户姓名以确认注销')}</span>
+        <input data-first-field autocomplete="off" disabled={working} bind:value={closureName} />
+      </label>
+    </div>
   </ActionDialog>
 {:else if signingOut && activeConnection?.remote}
   {@const connection = activeConnection}

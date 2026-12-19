@@ -86,6 +86,11 @@ pub(super) enum Rpc {
     RevokeUserSessions {
         account: String,
     },
+    AccountClosure {},
+    CloseAccount {
+        version: String,
+        choices: super::accounts::closure::Choices,
+    },
     RenewRecoveryCode {},
     PairAgent {
         binding_id: String,
@@ -471,6 +476,11 @@ impl Rpc {
             }
             Self::RevokeUserSessions { account } => {
                 access.revoke_user_sessions(&account)?;
+                Ok(Value::Null)
+            }
+            Self::AccountClosure {} => data(access.account_closure()?),
+            Self::CloseAccount { version, choices } => {
+                access.close_account(&version, choices)?;
                 Ok(Value::Null)
             }
             Self::RenewRecoveryCode {} => data(access.renew_recovery_code()?),

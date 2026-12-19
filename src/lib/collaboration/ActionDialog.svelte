@@ -5,7 +5,7 @@
   import { t } from '../i18n';
   import ProjectIcon from '../ProjectIcon.svelte';
 
-  let { title, busy, close, children, dismissible = true, showCloseButton = true, error = '', confirm, onConfirm }: {
+  let { title, busy, close, children, dismissible = true, showCloseButton = true, error = '', confirmDisabled = false, confirm, onConfirm }: {
     title: string;
     busy: boolean;
     close: () => void;
@@ -13,6 +13,7 @@
     dismissible?: boolean;
     showCloseButton?: boolean;
     error?: string;
+    confirmDisabled?: boolean;
     confirm?: string;
     onConfirm?: () => void;
   } = $props();
@@ -51,7 +52,7 @@
   {#if confirm && onConfirm}
     <div class="tr-dialog-actions">
       <button type="button" class="tr-collab-btn" disabled={busy} onclick={close}>{$t('取消')}</button>
-      <button type="button" class="tr-collab-btn tr-collab-btn-danger" disabled={busy} onclick={onConfirm}>{confirm}</button>
+      <button type="button" class="tr-collab-btn tr-collab-btn-danger" disabled={busy || confirmDisabled} onclick={onConfirm}>{confirm}</button>
     </div>
   {/if}
 </dialog>

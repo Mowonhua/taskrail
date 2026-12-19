@@ -72,6 +72,12 @@ function click(text: string): void {
   flushSync(() => control.click());
 }
 
+async function openAccountMenu() {
+  const trigger = () => target.querySelector<HTMLButtonElement>('.tr-current-account [aria-haspopup="menu"]');
+  await vi.waitFor(() => expect(trigger()?.disabled).toBe(false));
+  flushSync(() => trigger()!.click());
+}
+
 function clickDialog(text: string): void {
   const control = findButton(text, target.querySelector('dialog[open]')!);
   expect(control?.disabled).toBe(false);
@@ -318,6 +324,7 @@ describe('服务与连接', () => {
     expect(target.querySelectorAll('.tr-account-list [role=listitem]')).toHaveLength(1);
     click('切换');
     expect(props.onUseConnection).toHaveBeenCalledWith(bob);
+    await openAccountMenu();
     await vi.waitFor(() => expect(button('退出登录').disabled).toBe(false));
     expect(findButton('签发邀请码')).toBeUndefined();
     click('退出登录');
@@ -325,10 +332,12 @@ describe('服务与连接', () => {
     const pressBackdrop = () => flushSync(() => {
       target.querySelector('dialog[open]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
+    await openAccountMenu();
     click('退出登录');
     pressBackdrop();
     expect(target.querySelector('dialog')).toBeNull();
     expect(props.onConnectionsChange).not.toHaveBeenCalled();
+    await openAccountMenu();
     click('退出登录');
     click('确认退出');
     pressBackdrop();
@@ -346,6 +355,7 @@ describe('服务与连接', () => {
     replies.invite = invitation;
     component = mount(ServicePanel, { target, props: { ...serviceProps(), page: 'account', onProfileUpdated } });
     flushSync();
+    await openAccountMenu();
     click('编辑资料');
     fill('input[maxlength="64"]', updated.name);
     flushSync(() => target.querySelector<HTMLButtonElement>('[aria-label="更换头像"]')!.click());
@@ -640,6 +650,7 @@ describe('服务与连接', () => {
 
   it('本机主人可设置密码，失败保留表单并清空密码', async () => {
     component = mount(ServicePanel, { target, props: { ...serviceProps(), page: 'account' } });
+    await openAccountMenu();
     await displayed('设置密码');
     click('设置密码');
     replies.set_local_password = () => { throw new Error('密码未保存'); };
@@ -650,6 +661,7 @@ describe('服务与连接', () => {
     replies.set_local_password = null;
     fill(password, 'another password');
     click('保存');
+    await openAccountMenu();
     await displayed('重设密码');
     expect(requests.at(-1)).toEqual({ action: 'set_local_password', params: { password: 'another password' }, remote: null });
   });
@@ -661,6 +673,7 @@ describe('服务与连接', () => {
     component = mount(ServicePanel, { target, props: {
       ...serviceProps(), page: 'account', activeConnectionId: member.id, connections: [member],
     } });
+    await openAccountMenu();
     await displayed('修改密码');
     click('修改密码');
     fill('input[autocomplete="current-password"]', 'old password');
@@ -671,6 +684,7 @@ describe('服务与连接', () => {
       action: 'change_password', params: { oldPassword: 'old password', password: 'changed password' },
       remote: member.remote,
     });
+    await openAccountMenu();
     click('修改密码');
     click('重新生成恢复码');
     clickDialog('取消');
@@ -717,6 +731,7 @@ describe('服务与连接', () => {
     component = mount(ServicePanel, { target, props: {
       ...serviceProps(), page: 'account', directory, activeConnectionId: connection.id, connections: [connection],
     } });
+    await openAccountMenu();
     await displayed('修改密码');
     click('修改密码');
     expect(findButton('在此设备重设密码')).toBeUndefined();
@@ -753,6 +768,51 @@ describe('服务与连接', () => {
     expect(findButton('撤销其他设备会话')).toBeUndefined();
   });
 
+  it('输入本人姓名才能确认注销，成功后只移除当前登录', async () => {
+    const props = serviceProps();
+    replies.account_info = { owner: false, hasPassword: true };
+    replies.account_closure = { version: 'v1', topics: [
+      { id: 'private', name: '私人笔记', members: [] },
+      { id: 'shared', name: '协作', members: [{ ...owner, disabled: false }] },
+      { id: 'old', name: '过期', members: [{ ...local, disabled: true }] },
+    ] };
+    replies.close_account = null;
+    component = mount(ServicePanel, { target, props: {
+      ...props, page: 'account', directory, activeConnectionId: bob.id, connections: [alice, bob],
+    } });
+    await openAccountMenu();
+    await displayed('注销账户');
+    expect(Array.from(target.querySelectorAll('[role="menuitem"]'), item => item.textContent?.trim()))
+      .toEqual(['修改密码', '编辑资料', '退出登录', '注销账户']);
+    click('注销账户');
+    await displayed('将删除 1 个私有主题');
+    expect(target.textContent).toContain('处理 2 个共享主题');
+    const menus = target.querySelectorAll<HTMLSelectElement>('dialog select');
+    expect(menus[0].value).toBe('');
+    expect(menus[1].options).toHaveLength(2);
+    fill('dialog input', guest.name);
+    expect(button('确认注销').disabled).toBe(true);
+    for (const [index, choice] of [owner.id, 'delete'].entries()) {
+      menus[index].value = choice;
+      flushSync(() => menus[index].dispatchEvent(new Event('change', { bubbles: true })));
+    }
+    fill('dialog input', owner.name);
+    expect(button('确认注销').disabled).toBe(true);
+    fill('dialog input', guest.name);
+    clickDialog('确认注销');
+    await vi.waitFor(() => expect(props.onConnectionsChange).toHaveBeenCalledWith({ type: 'logout', connection: bob }));
+    expect(requests.at(-1)).toEqual({
+      action: 'close_account', remote: bob.remote,
+      params: { version: 'v1', choices: { shared: { action: 'transfer', account: owner.id }, old: { action: 'delete' } } },
+    });
+  });
+
+  async function expandGuest() {
+    await displayed(guest.name);
+    expect(findButton('禁用账户')).toBeUndefined();
+    flushSync(() => target.querySelector<HTMLButtonElement>('.tr-subpage button[aria-expanded="false"]')!.click());
+  }
+
   it('用户管理只列其他用户，禁用和撤销全部会话成功后清除目标账户的本机登录', async () => {
     const onSessionsRevoked = vi.fn();
     replies.users = [owner, guest, agent].map(profile => ({ profile, disabled: false }));
@@ -762,6 +822,7 @@ describe('服务与连接', () => {
     await displayed('用户管理');
     click('用户管理');
     expect(target.querySelector('.tr-subpage h3')?.textContent).toBe('用户管理');
+    await expandGuest();
     await displayed('禁用账户');
     expect(requests.at(-1)).toEqual({ action: 'users', params: {}, remote });
     expect(target.textContent).toContain(guest.name);
@@ -774,16 +835,22 @@ describe('服务与连接', () => {
     await displayed('禁用失败');
     expect(onSessionsRevoked).not.toHaveBeenCalled();
     clickDialog('取消');
+    await expandGuest();
     click('禁用账户');
     expect(target.textContent).not.toContain('禁用失败');
     replies.set_user_disabled = null;
     clickDialog('确认禁用');
+    await displayed('已禁用');
+    await expandGuest();
+    expect(findButton('撤销全部会话')).toBeUndefined();
     await displayed('启用账户');
     expect(requests.at(-1)).toEqual({ action: 'set_user_disabled', params: { account: guest.id, disabled: true }, remote });
     expect(onSessionsRevoked).toHaveBeenCalledWith(guest.id);
     click('启用账户');
     expect(requests.at(-1)?.params).toEqual({ account: guest.id, disabled: true });
     clickDialog('确认启用');
+    await vi.waitFor(() => expect(target.querySelector('dialog')).toBeNull());
+    await expandGuest();
     await displayed('禁用账户');
     expect(requests.at(-1)).toEqual({ action: 'set_user_disabled', params: { account: guest.id, disabled: false }, remote });
     expect(onSessionsRevoked).toHaveBeenCalledOnce();
@@ -809,6 +876,7 @@ describe('服务与连接', () => {
     await displayed('用户管理');
     click('用户管理');
     expect(target.querySelector('.tr-subpage h3')?.textContent).toBe('用户管理');
+    await expandGuest();
     await displayed('撤销全部会话');
     click('撤销全部会话');
     clickDialog('确认撤销');

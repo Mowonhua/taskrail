@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from '../i18n';
   import { onMount } from 'svelte';
+  import AccountMenu from './AccountMenu.svelte';
   import AccountAvatar from './AccountAvatar.svelte';
   import ActionDialog from './ActionDialog.svelte';
   import { listUsers, revokeUserSessions, setUserDisabled, type ServiceUser } from './client';
@@ -58,25 +59,27 @@
 {#if users?.length === 0}
   <p class="tr-collab-note">{$t('暂无其他用户')}</p>
 {:else if users}
-  <div class="tr-collab-list">
+  <div class="tr-collab-list tr-connections" role="list">
     {#each users as user (user.profile.id)}
       {@const action = user.disabled ? 'enable' : 'disable'}
-      <div class="tr-collab-row">
+      <div class="tr-collab-row" role="listitem">
         <div class="tr-collab-row-main">
           <AccountAvatar name={user.profile.name} avatar={user.profile.avatar} size="sm" />
           <div class="tr-collab-row-text">
-            <strong>{user.profile.name}</strong>
+            <strong title={user.profile.name}>{user.profile.name}</strong>
             {#if user.disabled}<span>{$t('已禁用')}</span>{/if}
           </div>
         </div>
-        <div class="tr-collab-actions">
-          <button type="button" class="tr-collab-btn" disabled={working}
-            onclick={() => setConfirmation({ user, action })}>
-            {actions[action].title}
-          </button>
-          <button type="button" class="tr-collab-btn tr-collab-btn-text tr-collab-btn-danger" disabled={working}
-            onclick={() => setConfirmation({ user, action: 'revoke' })}>{actions.revoke.title}</button>
-        </div>
+        <AccountMenu name={user.profile.name} {working}>
+          {#snippet children(close)}
+            {#if !user.disabled}
+              <button type="button" role="menuitem" aria-haspopup="dialog" disabled={working}
+                onclick={() => { close(); setConfirmation({ user, action: 'revoke' }); }}>{actions.revoke.title}</button>
+            {/if}
+            <button type="button" role="menuitem" aria-haspopup="dialog" class:danger={!user.disabled}
+              disabled={working} onclick={() => { close(); setConfirmation({ user, action }); }}>{actions[action].title}</button>
+          {/snippet}
+        </AccountMenu>
       </div>
     {/each}
   </div>

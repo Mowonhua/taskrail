@@ -122,6 +122,8 @@ export type TopicRpcAction =
   | 'change_password'
   | 'reset_password'
   | 'recover_password'
+  | 'account_closure'
+  | 'close_account'
   | 'renew_recovery_code'
   | 'users'
   | 'set_user_disabled'
@@ -339,6 +341,26 @@ export function recoverPassword(
   remote: RemoteService,
 ): Promise<{ accountId: string; recoveryCode: string }> {
   return rpc('recover_password', params, publicEndpoint(remote));
+}
+
+export type AccountClosure = {
+  version: string;
+  topics: {
+    id: string;
+    name: string;
+    members: { id: string; name: string; disabled: boolean }[];
+  }[];
+};
+
+export function previewAccountClosure(remote: RemoteService): Promise<AccountClosure> {
+  return rpc('account_closure', {}, remote);
+}
+
+export function closeAccount(remote: RemoteService, version: string, selections: Record<string, string>): Promise<void> {
+  const choices = Object.fromEntries(Object.entries(selections).map(([id, value]) => [
+    id, value === 'delete' ? { action: 'delete' } : { action: 'transfer', account: value },
+  ]));
+  return rpc('close_account', { version, choices }, remote);
 }
 
 export function renewRecoveryCode(remote: RemoteService): Promise<{ recoveryCode: string }> {

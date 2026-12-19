@@ -266,23 +266,30 @@ impl TopicAccess<'_> {
     }
 
     pub fn delete_topic(&self, id: &str, expected_revision: u64) -> Result<()> {
-        self.write_user(|tx, actor| {
-            let (mut summary, _) = authorize(tx, actor, id, TopicRole::Owner)?;
-            super::scope::ensure_idle(tx, id)?;
-            advance(&mut summary, expected_revision)?;
-            tx.execute(
-                "UPDATE topics SET revision=?2,deleted=1,name='',icon=NULL,text='',anchors='[]'
-                 WHERE id=?1",
-                params![id, summary.revision],
-            )?;
-            tx.execute(
-                "UPDATE topic_operations SET summary=NULL,request_hash=NULL WHERE topic_id=?1",
-                [id],
-            )?;
-            tx.execute("DELETE FROM topic_members WHERE topic_id=?1", [id])?;
-            record(tx, actor, &summary, "delete", None)
-        })
+        self.write_user(|tx, actor| delete_topic(tx, actor, id, expected_revision))
     }
+}
+
+pub(super) fn delete_topic(
+    tx: &Transaction<'_>,
+    actor: &str,
+    id: &str,
+    expected_revision: u64,
+) -> Result<()> {
+    let (mut summary, _) = authorize(tx, actor, id, TopicRole::Owner)?;
+    super::scope::ensure_idle(tx, id)?;
+    advance(&mut summary, expected_revision)?;
+    tx.execute(
+        "UPDATE topics SET revision=?2,deleted=1,name='',icon=NULL,text='',anchors='[]'
+         WHERE id=?1",
+        params![id, summary.revision],
+    )?;
+    tx.execute(
+        "UPDATE topic_operations SET summary=NULL,request_hash=NULL WHERE topic_id=?1",
+        [id],
+    )?;
+    tx.execute("DELETE FROM topic_members WHERE topic_id=?1", [id])?;
+    record(tx, actor, &summary, "delete", None)
 }
 
 pub(super) fn document(tx: &Transaction<'_>, summary: TopicSummary) -> Result<TopicDocument> {

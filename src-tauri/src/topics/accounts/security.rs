@@ -45,9 +45,9 @@ fn revoke_sessions(tx: &Transaction<'_>, actor: &str, keep: Option<[u8; 32]>) ->
     Ok(())
 }
 
-fn require_managed_user(tx: &Transaction<'_>, account: &str) -> Result<()> {
+pub(super) fn require_managed_user(tx: &Transaction<'_>, account: &str) -> Result<()> {
     let allowed: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND kind='user' AND service_owner=0)",
+        "SELECT EXISTS(SELECT 1 FROM current_users WHERE id=?1 AND service_owner=0)",
         [account],
         |row| row.get(0),
     )?;
@@ -63,8 +63,8 @@ impl TopicAccess<'_> {
             require_owner(tx, actor)?;
             let mut stmt = tx.prepare(
                 "SELECT a.id,a.kind,a.name,a.avatar,coalesce(s.disabled,0)
-                 FROM accounts a LEFT JOIN account_security s ON s.account_id=a.id
-                 WHERE a.kind='user' AND a.service_owner=0 ORDER BY a.name",
+                 FROM current_users a LEFT JOIN account_security s ON s.account_id=a.id
+                 WHERE a.service_owner=0 ORDER BY a.name",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok(User {
@@ -96,6 +96,62 @@ impl TopicAccess<'_> {
         self.write_owner(|tx, _| {
             require_managed_user(tx, account)?;
             revoke_sessions(tx, account, None)
+        })
+    }
+
+    pub(in crate::topics) fn close_account(
+        &self,
+        version: &str,
+        choices: super::closure::Choices,
+    ) -> Result<()> {
+        self.write_user(|tx, actor| {
+            self.session_hash().ok_or_else(forbidden)?;
+            require_managed_user(tx, actor)?;
+            if tx
+                .prepare(
+                    "SELECT 1 FROM topic_delegations WHERE delegator=?1
+                     AND state IN ('pending','running','delivered','cancelling')",
+                )?
+                .exists([actor])?
+            {
+                return Err(TopicError::invalid("请先结束你发起的委托，再注销账户。"));
+            }
+            let sole_manager: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_grants g
+                 WHERE g.user_id=?1 AND g.can_manage AND NOT EXISTS (
+                    SELECT 1 FROM agent_grants other WHERE other.agent_id=g.agent_id
+                    AND other.user_id<>?1 AND other.can_manage))",
+                [actor],
+                |row| row.get(0),
+            )?;
+            if sole_manager {
+                return Err(TopicError::invalid(
+                    "你是部分 Agent 的唯一管理者，请先移交管理权或注销这些 Agent。",
+                ));
+            }
+            super::closure::apply(tx, actor, version, choices)?;
+            tx.execute("INSERT INTO closed_accounts VALUES (?1)", [actor])?;
+            tx.execute(
+                "INSERT INTO account_security(account_id,disabled) VALUES (?1,1)
+                 ON CONFLICT(account_id) DO UPDATE SET disabled=1,
+                 recovery_hash=NULL,login_epoch=login_epoch+1",
+                [actor],
+            )?;
+            tx.execute("DELETE FROM account_tokens WHERE account_id=?1", [actor])?;
+            tx.execute("DELETE FROM account_passwords WHERE account_id=?1", [actor])?;
+            tx.execute("DELETE FROM opaque_passwords WHERE account_id=?1", [actor])?;
+            tx.execute(
+                "DELETE FROM account_service_keys WHERE account_id=?1",
+                [actor],
+            )?;
+            tx.execute("DELETE FROM topic_inbox WHERE recipient=?1", [actor])?;
+            tx.execute("DELETE FROM agent_grants WHERE user_id=?1", [actor])?;
+            tx.execute("DELETE FROM topic_members WHERE account_id=?1", [actor])?;
+            tx.execute(
+                "UPDATE accounts SET name=?2,avatar=NULL WHERE id=?1",
+                params![actor, format!("已注销用户-{}", uuid::Uuid::new_v4())],
+            )?;
+            Ok(())
         })
     }
 
