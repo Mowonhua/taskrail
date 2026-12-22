@@ -1,3 +1,6 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listAgents } from './collaboration/client';
+
 export const guideSteps = [
   {
     id: 'comment', group: '待办讨论', title: '发表待办评论',
@@ -53,4 +56,31 @@ export function cliReady(status: CliCheck) {
 
 export function skillInstalled(overview: SkillCheck) {
   return overview.locations.some(location => ['current', 'outdated', 'modified'].includes(location.status));
+}
+
+export function detectGuideSetup(options: {
+  guide: GuideProgress | undefined;
+  desktop: boolean;
+  showCliTools: boolean;
+  hasTopics: boolean;
+  onComplete: (step: GuideStep) => void;
+}): void {
+  const { guide, desktop, showCliTools, hasTopics, onComplete } = options;
+  if (!guide || guide.collapsed || guide.dismissed) return;
+  if (!hasTopics && !guide.completed.includes('agent')) {
+    void listAgents().then(agents => {
+      if (agents.some(agent => agent.hasValidCredential)) onComplete('agent');
+    }).catch(() => {});
+  }
+  if (!desktop) return;
+  if (showCliTools && !guide.completed.includes('cli')) {
+    void invoke<CliCheck>('cli_status').then(status => {
+      if (cliReady(status)) onComplete('cli');
+    }).catch(() => {});
+  }
+  if (!guide.completed.includes('skill')) {
+    void invoke<SkillCheck>('agent_skill', { request: { action: 'list' } }).then(result => {
+      if (skillInstalled(result)) onComplete('skill');
+    }).catch(() => {});
+  }
 }

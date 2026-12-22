@@ -1,19 +1,16 @@
 <script lang="ts">
   import { defaultPreferences } from './lib/config-defaults';
   import OnboardingChecklist from './lib/OnboardingChecklist.svelte';
-  import { cliReady, guideSteps, skillInstalled, type CliCheck, type GuideProgress, type GuideStep, type SkillCheck } from './lib/onboarding';
+  import { detectGuideSetup, guideSteps, type GuideProgress, type GuideStep } from './lib/onboarding';
   import { dismissOnOutsidePress, modalFocus } from './lib/dialog';
   import { downloadCanvasFile, exportMarkdownFile, exportThemeTemplateFile } from './lib/file-export';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     AccountAvatar, AgentPanel, ServicePanel, ServiceUnreachable, SharePanel,
-    createLocalConnection, describeService, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, localClient,
-    listAgents, type Profile, type Role, type ServiceConnection,
+    fetchProfile, LOCAL_CONNECTION_ID, serviceScopeKey, localClient, type ServiceConnection,
   } from './lib/collaboration';
-  import { applyConnectionChange, type ConnectionChange } from './lib/collaboration/connections';
-  import { embeddedService, belongsTo, restoreDirectory, sameEndpoint, selectService, type ServiceDirectory, type ServiceEntry } from './lib/collaboration/directory';
-  import { ConnectionVault, type RegistrationSetting } from './lib/collaboration/vault';
+  import { createWorkspaceServices, topicScope } from './lib/session/workspace-services.svelte';
   import { canWrite, disconnected, ServiceTopics } from './lib/session/service-topics';
   import {
     AssignmentInbox, AssignmentList, AssignmentSettings, clearDiscussionDrafts,
@@ -21,7 +18,7 @@
   } from './lib/assignments';
   import { bindDiscussion } from './lib/session/topic-discussion';
   import { migrateTopicCopy } from './lib/session/migrate-topic';
-  import { applyRemoteDocument, showPresence, subscribeTopic, topicAssets, type OfflineOptions } from './lib/live';
+  import { applyRemoteDocument, showPresence, subscribeTopic, topicAssets } from './lib/live';
   import { publishSelection, setTopicWritable } from './lib/session/topic-permissions';
   import { topicErrorCode } from './lib/topics/errors';
   import { locale, t, setLocalePreference } from './lib/i18n';
@@ -104,33 +101,8 @@
 
   let files: FilePort;
   let topics: TopicPort;
-  const vault = native ? new ConnectionVault() : null;
-  let vaultLoaded = $state(false);
-  let localProfile = $state.raw<Profile | null>(null);
-  let connections = $state.raw<ServiceConnection[]>([]);
-  let directory = $state.raw<ServiceDirectory>({ current: LOCAL_CONNECTION_ID, entries: [embeddedService()] });
-  let agentRegistration = $state.raw<RegistrationSetting | null>(null);
-  let serviceOperations = Promise.resolve();
-  let pendingLogoutSave = false;
   let settingsPanel = $state.raw<SettingsPanel>();
-  let initialInvite = $state<string>();
   let pendingResume = $state.raw<{ id: string; generation: number }>();
-  const registeredAgents = new SvelteMap<string, string>();
-  const localConnection = $derived(localProfile ? createLocalConnection(localProfile, $t('本机内嵌')) : null);
-  const services = $derived(localConnection ? [localConnection, ...connections] : connections);
-  const currentService = $derived(directory.entries.find(item => item.id === directory.current)!);
-  const isRemoteService = $derived(currentService.id !== LOCAL_CONNECTION_ID);
-  const activeAccountId = $derived(currentService.account ?? '');
-  const libraries = new SvelteMap<string, ServiceTopics>();
-  const currentLibrary = $derived([...libraries.values()].find(item => item.connectionId === activeAccountId));
-  const signedOut = $derived(native && activeAccountId !== LOCAL_CONNECTION_ID && !currentLibrary);
-  const selectedConnection = $derived(signedOut ? undefined : services.find(item => item.id === activeAccountId));
-  let signedOutUnreachable = $state(false);
-  let remoteTopicUnavailable = $state.raw<TopicSummary | null>(null);
-  let retryingRemote = $state(false);
-  let remoteProbeTicket: symbol | undefined;
-  const roles = new SvelteMap<string, Role>();
-  const refreshes = new Map<string, symbol>();
   let serviceTarget = $state.raw<TopicSummary | null>(null);
   let destination = $state('');
   let resourceTopicId = '';
@@ -256,14 +228,77 @@
   const pinnedTopicIds = $derived(new Set(config.pinnedTopicIds ?? []));
   const excludedProjectIds = $derived(new Set(config.excludedProjectIds ?? []));
   const aggregatedTopics = $derived(availableTopics.filter(topic => !excludedProjectIds.has(topic.id)));
+  const workspaceServices = createWorkspaceServices({
+    native, desktop,
+    isDisposed: () => disposed,
+    localLabel: () => $t('本机内嵌'),
+    localTopics: () => topics,
+    hasConflict: id => conflicts.has(id),
+    getActiveTopicId: () => active?.topic.id,
+    getTopicSummaries: () => topicSummaries,
+    onFlushBeforeSwitch: flushBeforeSwitch,
+    onPersistConfig: persistConfig,
+    onConnectionDropped(id) {
+      const account = accounts.get(id);
+      if (!account) return;
+      clearDiscussionDrafts(account);
+      unread.delete(account.serviceId);
+      accounts.delete(id);
+    },
+    onResetNavigation() {
+      projectFilter = '';
+      topicIndex.query = '';
+      pendingResume = undefined;
+    },
+    onServiceSwitched,
+    onTopicsRevoked: removeTopics,
+    onTopicConflict(id, local, external) {
+      conflicts.set(id, { local, external });
+      if (active?.topic.id === id && editor) setTopicWritable(editor.view, false);
+    },
+    onTopicSaved(id, library, doc) {
+      const session = sessions.get(id);
+      if (session) void session.saver.checkExternal();
+      else if (topicSummaries.some(item => item.id === id)) upsertTopicSummary(toSummary(library.scoped(doc)));
+    },
+    onRefreshSummary(summary) {
+      const session = sessions.get(summary.id);
+      if (!session) upsertTopicSummary(summary);
+      else void session.saver.checkExternal();
+    },
+    onRoleWillLoseWrite(id) {
+      if (active?.topic.id === id && canvasSession && !canvasSession.readOnly) {
+        void canvasPanel?.flush();
+        closeCanvas();
+      }
+    },
+    onRoleApplied(id, role) {
+      if (active?.topic.id === id && editor) {
+        setTopicWritable(editor.view, workspaceServices.editable(id));
+        if (!canWrite(role)) void active.saver.protectChanges().catch(error => notify(errorMessage(error)));
+        active.state = editor.state;
+      }
+    },
+    onMissingImages: warnMissingImages,
+    onScheduleIndex: () => topicIndex.schedule(),
+    onOpenAccountPanel: () => settingsPanel?.openAccount(),
+    onOpenProfileDialog: () => openDialog('profile'),
+    isSettingsDialogOpen: () => settingsDialog,
+    hasOpenDialog: () => !!dialog,
+    onRetryRecovered,
+    notify,
+  });
   const topicIndex = createTopicIndex({
     native,
     isAllScreen: () => screen === 'all',
     orderedTopics: () => orderedTopics,
     availableTopics: () => availableTopics,
     excludedProjectIds: () => excludedProjectIds,
-    hasRole: id => roles.has(id),
-    checkRole, editable, libraryFor, portFor,
+    hasRole: workspaceServices.hasRole,
+    checkRole: workspaceServices.checkRole,
+    editable: workspaceServices.editable,
+    libraryFor: workspaceServices.libraryFor,
+    portFor: workspaceServices.portFor,
     sessionStateFor: id => sessions.get(id)?.state,
     topicsDir: () => topicsDir,
     onDiscussionFailure: discussionFailure,
@@ -275,8 +310,8 @@
     return missing ? unimportedLegacySources.filter(source => !missing.has(source.key)) : [];
   });
   const activeTopic = $derived.by(() => { void version; return active?.topic ?? null; });
-  const writable = $derived(!!activeTopic && editable(activeTopic.id));
-  const activeConnection = $derived(activeTopic ? connectionFor(activeTopic.id) : selectedConnection);
+  const writable = $derived(!!activeTopic && workspaceServices.editable(activeTopic.id));
+  const activeConnection = $derived(activeTopic ? workspaceServices.connectionFor(activeTopic.id) : workspaceServices.selectedConnection);
   const activePersisted = $derived.by(() => { void version; return !!active && (active.saver.isPersisted || active.saver.hasLocalChanges); });
   const mode = $derived.by(() => { void version; return active?.ui.mode ?? 'todo'; });
   const previewMode = $derived.by(() => { void version; return mode === 'source' ? active?.ui.sourceView ?? 'todo' : mode; });
@@ -292,22 +327,18 @@
     return textOutsideRanges(model.text, [...hidden, ...canvases]);
   });
 
-  const offlineServices = new SvelteSet<string>();
-  const remoteOffline = $derived(
-    native && isRemoteService && (signedOut ? signedOutUnreachable : !!currentLibrary && offlineServices.has(currentLibrary.prefix)),
-  );
   const hasCachedActiveTopic = $derived(
-    !remoteTopicUnavailable && !!active && (active.saver.isPersisted || active.saver.hasLocalChanges),
+    !workspaceServices.remoteTopicUnavailable && !!active && (active.saver.isPersisted || active.saver.hasLocalChanges),
   );
   const showServiceUnreachable = $derived(
-    remoteOffline && (
-      signedOut
+    workspaceServices.remoteOffline && (
+      workspaceServices.signedOut
       || (screen === 'project' && !hasCachedActiveTopic)
       || screen === 'assignments'
       || (screen === 'all' && aggregatedTopics.length === 0)
     ),
   );
-  const showLegacyBanner = $derived(booted && !signedOut && !fatal && !showServiceUnreachable && !config.legacyMigrationDismissed && availableLegacySources.length > 0);
+  const showLegacyBanner = $derived(booted && !workspaceServices.signedOut && !fatal && !showServiceUnreachable && !config.legacyMigrationDismissed && availableLegacySources.length > 0);
   const conflicts = new SvelteMap<string, { local: TopicDocument; external: TopicDocument }>();
   const conflict = $derived(activeTopic && conflicts.get(activeTopic.id));
   const liveSession = $derived.by(() => {
@@ -321,15 +352,15 @@
   let activityVersion = $state(0);
   let rows = $state.raw<ReturnType<typeof bindDiscussion> | null>(null);
   let forceEnd = $state.raw<(() => void) | null>(null);
-  const panelAccount = $derived(selectedConnection && accountFor(selectedConnection));
+  const panelAccount = $derived(workspaceServices.selectedConnection && accountFor(workspaceServices.selectedConnection));
   const hasUnread = $derived(!!panelAccount && unread.has(panelAccount.serviceId));
   const offline = $derived(!!activeTopic && (activeTopic.revision < 0 ||
-    offlineServices.has(libraryFor(activeTopic.id)?.prefix ?? '')));
+    workspaceServices.isOffline(workspaceServices.libraryFor(activeTopic.id)?.prefix ?? '')));
   const canConfigure = $derived(writable && !!rows?.discussion.version && rows.discussion.agents.length > 0
     && !activeTopic?.archived && !offline && !conflict);
 
   function accountFor(connection: ServiceConnection): AssignmentSession | undefined {
-    const library = connection.remote ? [...libraries.values()].find(item => item.connectionId === connection.id) : null;
+    const library = connection.remote ? workspaceServices.libraryForConnection(connection.id) : null;
     if (connection.remote && !library) return;
     const key = connection.id;
     const existing = accounts.get(key);
@@ -357,15 +388,15 @@
       else unread.delete(session.serviceId);
     } catch (error) {
       if (topicErrorCode(error) !== 'UNAUTHORIZED' || disposed) return;
-      const library = libraries.get(session.serviceId);
-      if (library && currentLibrary === library && accounts.get(library.connectionId) === session) {
+      const library = workspaceServices.libraryByPrefix(session.serviceId);
+      if (library && workspaceServices.currentLibrary === library && accounts.get(library.connectionId) === session) {
         await library.offline.revoke(null, error);
       }
     }
   }
 
   $effect(() => {
-    const session = selectedConnection && accountFor(selectedConnection);
+    const session = workspaceServices.selectedConnection && accountFor(workspaceServices.selectedConnection);
     if (!session) return;
     const refresh = () => {
       if (document.hidden || backupBusy || backupController?.writebackBlocked) return;
@@ -387,7 +418,7 @@
   function discussionFailure(id: string, error: unknown): void {
     const code = topicErrorCode(error);
     if (code === 'UNAUTHORIZED' || code === 'TOPIC_FORBIDDEN' || code === 'TOPIC_NOT_FOUND') {
-      const library = libraryFor(id);
+      const library = workspaceServices.libraryFor(id);
       if (library) void library.offline.revoke(library.rawId(id), error).catch(cause => notify(errorMessage(cause)));
       else removeTopics(new Set([id]));
     } else if (code !== 'TOPIC_NETWORK') notify(errorMessage(error));
@@ -400,14 +431,14 @@
     if (!session || !controller || !connection) return;
     const account = accountFor(connection);
     const id = session.topic.id;
-    const role = roles.get(id);
-    const topic = libraryFor(id)?.rawId(id) ?? id;
+    const role = workspaceServices.roleOf(id);
+    const topic = workspaceServices.libraryFor(id)?.rawId(id) ?? id;
     if (!role || !account || offline || conflict) return;
     const current = () => !disposed && active === session && screen === 'project' &&
-      sessions.get(id) === session && roles.get(id) === role && accounts.get(connection.id) === account;
+      sessions.get(id) === session && workspaceServices.roleOf(id) === role && accounts.get(connection.id) === account;
     const binding = bindDiscussion({
       account, topic, role, editor: controller, session, current,
-      writable: () => editable(id) && !session.topic.archived && !offline && !backupBusy &&
+      writable: () => workspaceServices.editable(id) && !session.topic.archived && !offline && !backupBusy &&
         !backupController?.writebackBlocked && !canvasSession && !updateInstalling,
       report: error => discussionFailure(id, error),
       changed: activityChanged,
@@ -444,8 +475,8 @@
 
   async function navigateTask(account: AssignmentSession, target: Destination): Promise<boolean> {
     const panel = dialog;
-    const library = libraries.get(account.serviceId);
-    if (account.serviceId !== (currentLibrary?.prefix ?? LOCAL_CONNECTION_ID)) {
+    const library = workspaceServices.libraryByPrefix(account.serviceId);
+    if (account.serviceId !== (workspaceServices.currentLibrary?.prefix ?? LOCAL_CONNECTION_ID)) {
       throw new Error($t('请先切换到该主题所属的服务。'));
     }
     const id = library?.virtualId(target.topic) ?? target.topic;
@@ -487,58 +518,9 @@
     return true;
   }
 
-  function offlineEvents(library: ServiceTopics): Omit<OfflineOptions, 'scope' | 'client' | 'port'> {
-    const current = () => !disposed && currentLibrary === library;
-    library.client.onMissingImages = (topic, missing) => {
-      if (current()) warnMissingImages(library.virtualId(topic), missing);
-    };
-    return {
-      onOffline: offline => {
-        if (!current()) return;
-        if (offline) offlineServices.add(library.prefix);
-        else offlineServices.delete(library.prefix);
-      },
-      onRevoked: id => {
-        if (!current()) return;
-        if (id) removeTopics(new Set([library.virtualId(id)]));
-        else {
-          const connection = connections.find(item => item.id === library.connectionId);
-          if (connection) void changeConnections({ type: 'logout', connection });
-        }
-      },
-      onRole: (id, role) => {
-        if (current()) applyRole(library.virtualId(id), role);
-      },
-      onConflict: (local, external) => {
-        if (!current()) return;
-        const id = library.virtualId(local.id);
-        conflicts.set(id, { local, external });
-        if (active?.topic.id === id && editor) setTopicWritable(editor.view, false);
-      },
-      onSaved: doc => {
-        if (!current()) return;
-        const id = library.virtualId(doc.id);
-        const session = sessions.get(id);
-        if (session) void session.saver.checkExternal();
-        else if (topicSummaries.some(item => item.id === id)) upsertTopicSummary(toSummary(library.scoped(doc)));
-      },
-    };
-  }
-
-  function replay(library: ServiceTopics): void {
-    if (library !== currentLibrary) return;
-    void library.offline.syncPending().then(results => {
-      if (disposed || currentLibrary !== library) return;
-      if (results.some(result => result.status === 'rejected')) notify($t('部分草稿尚未同步。'));
-      if (results.length) topicIndex.schedule();
-    }).catch(error => {
-      if (!disposed && currentLibrary === library) notify(errorMessage(error));
-    });
-  }
-
   function watchTopic(session: TopicSession, controller: EditorController) {
     const id = session.topic.id;
-    const port = portFor(id);
+    const port = workspaceServices.portFor(id);
     const library = port instanceof ServiceTopics ? port : undefined;
     const topic = library?.rawId(id) ?? id;
     const view = controller.view;
@@ -559,13 +541,13 @@
         if (current() && !busy() && revision() !== doc.revision) await saver.checkExternal();
       },
       onRole: role => {
-        if (!current() || roles.get(id) === role) return;
-        applyRole(id, role);
+        if (!current() || workspaceServices.roleOf(id) === role) return;
+        workspaceServices.applyRole(id, role);
         void library?.offline.noteRole(topic, role).catch(error => { if (current()) notify(errorMessage(error)); });
       },
       onEvent: () => {
         if (!current()) return;
-        if (library && (offlineServices.delete(library.prefix) || revision() < 0)) replay(library);
+        if (library && (workspaceServices.clearOffline(library.prefix) || revision() < 0)) workspaceServices.replay(library);
         activityChanged();
         void rows?.refresh();
       },
@@ -577,7 +559,7 @@
       },
       onError: error => {
         if (!current()) return;
-        if (library && topicErrorCode(error) === 'TOPIC_NETWORK') offlineServices.add(library.prefix);
+        if (library && topicErrorCode(error) === 'TOPIC_NETWORK') workspaceServices.markOffline(library.prefix);
       },
     });
     live = subscription;
@@ -595,7 +577,7 @@
   });
 
   function assetsFor(id: string): CanvasAssetPort {
-    const port = portFor(id);
+    const port = workspaceServices.portFor(id);
     const path = topicResourcePath(topicsDir, id);
     if (!native) return canvasAssets;
     const assets = port instanceof ServiceTopics
@@ -614,75 +596,6 @@
     };
   }
 
-  function topicScope(id: string): string {
-    return id.startsWith('r_') ? id.slice(0, id.lastIndexOf('_') + 1) : LOCAL_CONNECTION_ID;
-  }
-
-  function libraryFor(id: string): ServiceTopics | undefined {
-    return libraries.get(topicScope(id));
-  }
-
-  function inCurrentService(id: string): boolean {
-    return !signedOut && topicScope(id) === (currentLibrary?.prefix ?? LOCAL_CONNECTION_ID);
-  }
-
-  function portFor(id: string): TopicPort {
-    if (!id.startsWith('r_')) return topics;
-    const port = libraryFor(id);
-    if (!port) throw disconnected();
-    return port;
-  }
-
-  function connectionFor(id: string) {
-    if (!id.startsWith('r_')) return localConnection;
-    const key = libraryFor(id)?.connectionId;
-    return connections.find(item => item.id === key);
-  }
-
-  function owner(id: string): boolean {
-    return !native || roles.get(id) === 'owner';
-  }
-
-  function editable(id: string): boolean {
-    return !native || canWrite(roles.get(id)) && !conflicts.has(id);
-  }
-
-  function applyRole(id: string, role: Role): void {
-    if (active?.topic.id === id && !canWrite(role) && canvasSession && !canvasSession.readOnly) {
-      void canvasPanel?.flush();
-      closeCanvas();
-    }
-    roles.set(id, role);
-    if (active?.topic.id === id && editor) {
-      setTopicWritable(editor.view, editable(id));
-      if (!canWrite(role)) void active.saver.protectChanges().catch(error => notify(errorMessage(error)));
-      active.state = editor.state;
-    }
-  }
-
-  async function checkRole(id: string): Promise<void> {
-    if (!native) return;
-    const port = portFor(id);
-    const remote = connectionFor(id)?.remote;
-    if (port instanceof ServiceTopics && !remote) throw disconnected();
-    const raw = port instanceof ServiceTopics ? port.rawId(id) : id;
-    try {
-      const role = await fetchTopicRole(raw, remote);
-      if (disposed || portFor(id) !== port) return;
-      applyRole(id, role);
-    } catch (error) {
-      if (!disposed && (!remote || libraryFor(id) === port)) {
-        const code = topicErrorCode(error);
-        if (code === 'TOPIC_NETWORK' && port instanceof ServiceTopics && roles.has(id)) return;
-        if (code === 'TOPIC_FORBIDDEN' || code === 'TOPIC_NOT_FOUND' || code === 'UNAUTHORIZED') {
-          if (port instanceof ServiceTopics) await port.offline.revoke(raw, error);
-          else removeTopics(new Set([id]));
-        }
-      }
-      throw error;
-    }
-  }
-
   function removeTopics(ids: Set<string>): void {
     if (!ids.size) return;
     ++openGeneration;
@@ -697,7 +610,7 @@
         void session.saver.protectChanges().catch(error => notify(errorMessage(error)));
         sessions.delete(id);
       }
-      roles.delete(id);
+      workspaceServices.deleteRole(id);
       conflicts.delete(id);
     }
     if (topicMenu && ids.has(topicMenu.topic.id)) topicMenu = null;
@@ -727,30 +640,6 @@
     topicIndex.schedule();
   }
 
-  async function beforeLeave(connection: ServiceConnection): Promise<void> {
-    if (activeAccountId === connection.id) await flushBeforeSwitch();
-  }
-
-  function adoptConnections(next: ServiceConnection[]): void {
-    for (const old of connections) {
-      if (next.some(item => item.id === old.id && item.remote?.token === old.remote?.token)) continue;
-      refreshes.delete(old.id);
-      const account = accounts.get(old.id);
-      if (account) {
-        clearDiscussionDrafts(account);
-        unread.delete(account.serviceId);
-        accounts.delete(old.id);
-      }
-      for (const [prefix, library] of libraries) {
-        if (library.connectionId !== old.id) continue;
-        libraries.delete(prefix);
-        offlineServices.delete(prefix);
-        void library.close().catch(error => notify(errorMessage(error)));
-      }
-    }
-    connections = next;
-  }
-
   async function flushBeforeSwitch(): Promise<void> {
     captureUI();
     for (const session of sessions.values()) {
@@ -761,63 +650,29 @@
     }
   }
 
-  async function publishDirectory(next: ServiceDirectory, accounts: ServiceConnection[], added?: ServiceConnection, logout = false): Promise<void> {
-    const previous = currentLibrary;
-    const previousAccount = activeAccountId;
-    if (!logout) {
-      await persistPendingLogout();
-      if (next.entries.find(item => item.id === next.current)?.account !== previousAccount || added) {
-        await flushBeforeSwitch();
-        await persistConfig();
-      }
-    }
-    try {
-      await saveConnections(accounts, next);
-    } catch (error) {
-      if (!logout) throw error;
-      pendingLogoutSave = true;
-      agentRegistration = null;
-      notify(errorMessage(error));
-    }
-    const library = added && await ServiceTopics.connect(added, offlineEvents, agentRegistration?.topicScopes?.[added.id]);
-    if (disposed) return;
-    adoptConnections(accounts);
-    if (library) libraries.set(library.prefix, library);
-    directory = next;
-    if (previous === currentLibrary && previousAccount === activeAccountId) return;
-    if (previous) {
-      refreshes.delete(previous.connectionId);
-      previous.offline.pause();
-    }
-    projectFilter = '';
-    topicIndex.query = '';
-    pendingResume = undefined;
-    remoteProbeTicket = undefined;
-    signedOutUnreachable = false;
-    remoteTopicUnavailable = null;
-    retryingRemote = false;
+  async function onServiceSwitched(): Promise<void> {
     const ids = new Set([...sessions.keys(), ...topicSummaries.map(item => item.id)]);
     if (active) ids.add(active.topic.id);
     const wasOpen = sidebar;
     removeTopics(ids);
-    if (signedOut) {
+    if (workspaceServices.signedOut) {
       editor?.destroy();
       editor = undefined;
       screen = 'project';
-      if (isRemoteService) void probeSignedOutService(currentService, false);
+      if (workspaceServices.isRemoteService) void workspaceServices.probeSignedOutService(workspaceServices.currentService, false);
     } else if (!active && screen === 'project') {
       await openBlankDraft();
     }
     sidebar = wasOpen;
-    if (signedOut) return;
-    const resumeId = config.lastTopicByScope?.[currentLibrary?.prefix ?? LOCAL_CONNECTION_ID];
-    if (currentLibrary && selectedConnection) {
-      resumeRemoteTopic(selectedConnection, resumeId);
+    if (workspaceServices.signedOut) return;
+    const resumeId = config.lastTopicByScope?.[workspaceServices.currentLibrary?.prefix ?? LOCAL_CONNECTION_ID];
+    if (workspaceServices.currentLibrary && workspaceServices.selectedConnection) {
+      resumeRemoteTopic(workspaceServices.selectedConnection, resumeId);
     } else {
       const generation = openGeneration;
       try {
         const listed = await topics.list();
-        if (disposed || currentLibrary || signedOut) return;
+        if (disposed || workspaceServices.currentLibrary || workspaceServices.signedOut) return;
         for (const topic of listed) upsertTopicSummary(topic);
         topicIndex.schedule();
         if (resumeId && generation === openGeneration) pendingResume = { id: resumeId, generation };
@@ -825,222 +680,11 @@
     }
   }
 
-  function queueServiceOperation(action: () => Promise<void>): Promise<void> {
-    const result = serviceOperations.then(async () => {
-      if (!disposed) await action();
-    });
-    serviceOperations = result.catch(() => {});
-    return result;
-  }
-
-  async function saveConnections(next: ServiceConnection[], selection: ServiceDirectory): Promise<void> {
-    try {
-      const state = await vault?.write(next, selection);
-      if (!state || typeof state.serviceId !== 'string' || typeof state.enabled !== 'boolean') throw new Error();
-      if (!disposed) agentRegistration = state;
-    } catch {
-      throw new Error($t('连接未能保存到此设备。'));
-    }
-    pendingLogoutSave = false;
-  }
-
-  async function persistPendingLogout(): Promise<void> {
-    if (pendingLogoutSave) await saveConnections(connections, directory);
-  }
-
-  function useConnection(connection: ServiceConnection): Promise<void> {
-    return queueServiceOperation(async () => {
-      if (activeAccountId === connection.id || !belongsTo(connection, currentService)) return;
-      if (!services.some(item => item.id === connection.id && item.remote?.token === connection.remote?.token)) return;
-      initialInvite = undefined;
-      await publishDirectory(selectService(directory, { ...currentService, account: connection.id }), connections);
-    });
-  }
-
-  function useService(entry: ServiceEntry, invite?: string): Promise<void> {
-    return queueServiceOperation(async () => {
-      const old = directory.entries.find(item => item.id === entry.id);
-      const existing = directory.entries.find(item => sameEndpoint(item, entry));
-      if (existing && existing.id !== entry.id && !existing.id.startsWith('legacy:')) {
-        throw new Error($t('无法切换服务。'));
-      }
-      let accounts = connections;
-      if (old && !sameEndpoint(old, entry)) {
-        accounts = connections.filter(item => !belongsTo(item, old));
-      }
-      const selected = { ...entry, account: existing?.account };
-      await publishDirectory(selectService(directory, selected), accounts);
-      initialInvite = invite;
-      if (signedOut || invite) settingsPanel?.openAccount();
-    });
-  }
-
-  function renameService(entry: ServiceEntry, label: string): Promise<void> {
-    return queueServiceOperation(async () => {
-      const target = directory.entries.find(item => item.id === entry.id && sameEndpoint(item, entry));
-      if (!target || target.label === label) return;
-      const entries = directory.entries.map(item => item === target ? { ...item, label } : item);
-      await publishDirectory({ ...directory, entries }, connections);
-    });
-  }
-
-  function removeService(entry: ServiceEntry): Promise<void> {
-    return queueServiceOperation(async () => {
-      if (entry.id === LOCAL_CONNECTION_ID || !directory.entries.some(item => item.id === entry.id && sameEndpoint(item, entry))) return;
-      const next = {
-        current: directory.current === entry.id ? LOCAL_CONNECTION_ID : directory.current,
-        entries: directory.entries.filter(item => item.id !== entry.id),
-      };
-      await publishDirectory(next, connections.filter(item => !belongsTo(item, entry)));
-      initialInvite = undefined;
-    });
-  }
-
-  function setAgentRegistration(serviceId: string, enabled: boolean): Promise<void> {
-    return queueServiceOperation(async () => {
-      await persistPendingLogout();
-      if (activeAccountId !== serviceId || !selectedConnection) return;
-      try {
-        const state = await invoke<RegistrationSetting>('set_agent_registration', { serviceId, enabled });
-        if (state?.serviceId !== serviceId || state.enabled !== enabled) throw new Error();
-        if (!disposed) agentRegistration = state;
-      } catch {
-        throw new Error($t('无法保存 Agent 自动注册设置。'));
-      }
-    });
-  }
-
-  function changeConnections(change: ConnectionChange): Promise<void> {
-    return queueServiceOperation(async () => {
-      const next = applyConnectionChange(connections, change);
-      if (next === connections) return;
-      if (change.type === 'sign-in') {
-        if (!belongsTo(change.connection, currentService)) throw disconnected();
-        const selected = selectService(directory, { ...currentService, account: change.connection.id });
-        await publishDirectory(selected, next, change.connection);
-        initialInvite = undefined;
-        return;
-      }
-      const updated = restoreDirectory(directory, next, activeAccountId);
-      await publishDirectory(updated, next, undefined, change.type === 'logout');
-      if (signedOut && !settingsDialog) openDialog('profile');
-    });
-  }
-
-  async function removeRevokedSessions(profileId: string): Promise<void> {
-    const session = connections.find(item => item.profile.id === profileId && belongsTo(item, currentService));
-    if (session) await changeConnections({ type: 'logout', connection: session });
-  }
-
-  async function identifyLegacyService(entry: ServiceEntry): Promise<void> {
-    const info = await describeService(entry);
-    await queueServiceOperation(async () => {
-      if (currentService !== entry || directory.entries.some(item => item.id === info.serviceId)) return;
-      if (entry.certificate !== info.verifiedCertificate) return;
-      const next = selectService(directory, { ...entry, id: info.serviceId });
-      await publishDirectory(next, connections);
-    });
-  }
-
-  async function refreshService(connection: ServiceConnection): Promise<void> {
-    const library = currentLibrary;
-    if (connection.kind !== 'remote' || disposed || library?.connectionId !== connection.id) return;
-    const key = connection.id;
-    const ticket = Symbol();
-    refreshes.set(key, ticket);
-    const current = () => !disposed && library === currentLibrary && refreshes.get(key) === ticket &&
-      connections.some(item => item.id === key && item.remote?.token === connection.remote.token);
-    try {
-      if (connection.sessionExpires * 1000 <= Date.now()) throw disconnected();
-      const known = new Set(topicSummaries.filter(item => item.revision !== 0).map(item => item.id));
-      const summaries = await library.list();
-      if (!current()) return;
-      const visible = new Set(summaries.map(item => item.id));
-      for (const id of visible) known.delete(id);
-      removeTopics(known);
-      for (const summary of summaries) {
-        const session = sessions.get(summary.id);
-        if (!session) upsertTopicSummary(summary);
-        else void session.saver.checkExternal();
-      }
-      if (active && visible.has(active.topic.id)) await checkRole(active.topic.id);
-      if (!offlineServices.has(library.prefix)) replay(library);
-      topicIndex.schedule();
-      if (current() && currentService.id.startsWith('legacy:') && !offlineServices.has(library.prefix)) {
-        void identifyLegacyService(currentService).catch(error => {
-          if (current() && topicErrorCode(error) !== 'TOPIC_NETWORK') notify(errorMessage(error));
-        });
-      }
-    } catch (error) {
-      if (!current()) return;
-      if (topicErrorCode(error) === 'UNAUTHORIZED') {
-        await changeConnections({ type: 'logout', connection });
-      }
-      throw error;
-    } finally {
-      if (refreshes.get(key) === ticket) refreshes.delete(key);
-    }
-  }
-
-  async function restoreConnections(): Promise<void> {
-    if (!vault) return;
-    let list: ServiceConnection[] = [];
-    let saved: ServiceDirectory | null = null;
-    let topicScopes: Record<string, string> = {};
-    try {
-      list = await vault.read();
-      ({ directory: saved, topicScopes } = await vault.readDirectory());
-    } catch {
-      if (list.length) throw new Error($t('无法读取当前服务。'));
-      if (!disposed) notify($t('无法读取已保存的连接，本次更改仅在当前窗口有效。'));
-    }
-    if (disposed) return;
-    try {
-      agentRegistration = await invoke<RegistrationSetting>('read_agent_registration');
-    } catch {
-      notify(desktop ? $t('无法读取 Agent 自动注册设置。') : $t('无法读取当前服务。'));
-    }
-    const restored = restoreDirectory(saved, list, agentRegistration?.serviceId ?? LOCAL_CONNECTION_ID);
-    connections = list.filter(item => item.kind === 'remote' && item.sessionExpires * 1000 > Date.now());
-    directory = restoreDirectory(restored, connections, LOCAL_CONNECTION_ID);
-    for (const connection of connections) {
-      const library = await ServiceTopics.connect(connection, offlineEvents, topicScopes[connection.id]);
-      if (disposed) return;
-      if (libraries.has(library.prefix)) throw new Error($t('无法读取当前服务。'));
-      libraries.set(library.prefix, library);
-    }
-    if (connections.length !== list.length) notify($t('请重新登录。'));
-    if (agentRegistration && (connections.length !== list.length || (!saved && list.length))) {
-      try { await saveConnections(connections, directory); }
-      catch (error) { if (!disposed) notify(errorMessage(error)); }
-    }
-    vaultLoaded = true;
-  }
-
   function resumeRemoteTopic(connection: ServiceConnection, resumeId?: string) {
     const generation = openGeneration;
-    void refreshService(connection).then(() => {
+    void workspaceServices.refreshService(connection).then(() => {
       if (!disposed && resumeId && generation === openGeneration) pendingResume = { id: resumeId, generation };
     }).catch(error => { if (!disposed) notify(errorMessage(error)); });
-  }
-
-  async function probeSignedOutService(entry: ServiceEntry, openProfileOnReachable: boolean): Promise<boolean> {
-    if (!native || entry.id === LOCAL_CONNECTION_ID) return true;
-    const ticket = Symbol();
-    remoteProbeTicket = ticket;
-    const current = () => !disposed && remoteProbeTicket === ticket && currentService.id === entry.id
-      && sameEndpoint(currentService, entry) && signedOut;
-    try {
-      await describeService(entry);
-      if (!current()) return false;
-      signedOutUnreachable = false;
-      if (openProfileOnReachable && !dialog) openDialog('profile');
-      return true;
-    } catch (error) {
-      if (!current()) return false;
-      if (topicErrorCode(error) === 'TOPIC_NETWORK') signedOutUnreachable = true;
-      return false;
-    }
   }
 
   function openServiceSettings(): void {
@@ -1048,40 +692,21 @@
     settingsTarget = 'services';
   }
 
-  async function retryRemoteService(): Promise<void> {
-    if (retryingRemote || !native || !isRemoteService) return;
-    const entry = currentService;
-    const connection = selectedConnection;
-    const library = currentLibrary;
-    const targetTopic = remoteTopicUnavailable;
-    retryingRemote = true;
-    try {
-      if (signedOut) {
-        await probeSignedOutService(entry, true);
-        return;
-      }
-      if (!connection || !library) return;
-      await refreshService(connection);
-      if (disposed || currentLibrary !== library || offlineServices.has(library.prefix)) return;
-      if (targetTopic && topicSummaries.some(item => item.id === targetTopic.id)) {
-        remoteTopicUnavailable = null;
-        await openTopic(targetTopic);
-      } else if (screen === 'project' && !hasCachedActiveTopic) {
-        remoteTopicUnavailable = null;
-        const resumeId = config.lastTopicByScope?.[library.prefix];
-        const candidate = availableTopics.find(item => item.id === resumeId);
-        if (candidate) await openTopic(candidate, undefined, undefined, { resume: true });
-        else await openBlankDraft();
-      } else if (screen === 'all') {
-        remoteTopicUnavailable = null;
-        void topicIndex.update();
-      } else {
-        remoteTopicUnavailable = null;
-      }
-    } catch (error) {
-      if (!disposed && topicErrorCode(error) !== 'TOPIC_NETWORK') notify(errorMessage(error));
-    } finally {
-      retryingRemote = false;
+  async function onRetryRecovered(targetTopic: TopicSummary | null, prefix: string): Promise<void> {
+    if (targetTopic && topicSummaries.some(item => item.id === targetTopic.id)) {
+      workspaceServices.setRemoteTopicUnavailable(null);
+      await openTopic(targetTopic);
+    } else if (screen === 'project' && !hasCachedActiveTopic) {
+      workspaceServices.setRemoteTopicUnavailable(null);
+      const resumeId = config.lastTopicByScope?.[prefix];
+      const candidate = availableTopics.find(item => item.id === resumeId);
+      if (candidate) await openTopic(candidate, undefined, undefined, { resume: true });
+      else await openBlankDraft();
+    } else if (screen === 'all') {
+      workspaceServices.setRemoteTopicUnavailable(null);
+      void topicIndex.update();
+    } else {
+      workspaceServices.setRemoteTopicUnavailable(null);
     }
   }
 
@@ -1106,7 +731,7 @@
   }
 
   function upsertTopicSummary(summary: TopicSummary): void {
-    if (disposed || !inCurrentService(summary.id)) return;
+    if (disposed || !workspaceServices.inCurrentService(summary.id)) return;
     const index = topicSummaries.findIndex(item => item.id === summary.id);
     if (index >= 0) {
       topicSummaries = topicSummaries.map((item, at) => at === index ? summary : item);
@@ -1374,7 +999,7 @@
       for (const session of sessions.values()) session.saver.dispose();
       sessions.clear();
       live?.stop();
-      currentLibrary?.offline.pause();
+      workspaceServices.pauseCurrent();
       rows?.destroy();
       editor?.destroy(); editor = undefined; active = null;
       try { localStorage.removeItem(bootThemeKey); } catch { }
@@ -1430,7 +1055,7 @@
     if (!active || active.saver.isPersisted || active.saver.hasLocalChanges) return;
     active.saver.dispose();
     sessions.delete(active.topic.id);
-    roles.delete(active.topic.id);
+    workspaceServices.deleteRole(active.topic.id);
     active = null;
   }
 
@@ -1458,13 +1083,13 @@
     } else {
       editor.restoreState(editor.createState(text, mode, taskAnchors));
     }
-    setTopicWritable(editor.view, editable(resourceTopicId));
+    setTopicWritable(editor.view, workspaceServices.editable(resourceTopicId));
     editor.setUIState(ui);
   }
 
   function documentChanged(): void {
     if (backupBusy || backupController?.writebackBlocked) return;
-    if (switching || !active || !editor || !editable(active.topic.id)) return;
+    if (switching || !active || !editor || !workspaceServices.editable(active.topic.id)) return;
     active.state = editor.state;
     active.ui = editor.getUIState();
     if (!active.saver.isPersisted && active.saver.hasLocalChanges) {
@@ -1533,14 +1158,14 @@
   }
 
   async function openBlankDraft(): Promise<void> {
-    if (signedOut) {
-      if (!signedOutUnreachable && !settingsDialog) openDialog('profile');
+    if (workspaceServices.signedOut) {
+      if (!workspaceServices.signedOutUnreachable && !settingsDialog) openDialog('profile');
       return;
     }
     if (compact) sidebar = false;
     if (topicActionBusy && active) return;
     ++openGeneration;
-    remoteTopicUnavailable = null;
+    workspaceServices.setRemoteTopicUnavailable(null);
     menuOpen = false; topicMenu = null; crumbMenu = null; topicIndex.closeSearch(); toast = null; fatal = ''; screen = 'project';
     if (active && !active.saver.isPersisted && !active.saver.hasLocalChanges) {
       await tick();
@@ -1551,12 +1176,12 @@
     captureUI();
     discardUntouchedDraft();
     const rawId = crypto.randomUUID();
-    const id = currentLibrary?.virtualId(rawId) ?? rawId;
+    const id = workspaceServices.currentLibrary?.virtualId(rawId) ?? rawId;
     const resourcePath = topicResourcePath(topicsDir, id);
     const ui: ProjectView = { mode: 'todo', cursor: 0, scrollTop: 0, folded: [] };
     const summary: TopicSummary = { id, name: $t('未命名主题'), archived: false, revision: 0 };
     switching = true;
-    roles.set(id, 'owner');
+    workspaceServices.setRole(id, 'owner');
     resourceTopicId = id;
     ensureEditor('', 'todo', [], ui, resourcePath);
     if (generation !== openGeneration) { switching = false; return; }
@@ -1584,7 +1209,7 @@
   ): SaveCoordinator {
     return new SaveCoordinator({
       topic: {
-        topics: portFor(current.topic.id),
+        topics: workspaceServices.portFor(current.topic.id),
         id: current.topic.id,
         name: () => current.topic.name,
         icon: () => current.topic.icon,
@@ -1630,14 +1255,14 @@
             if (native && anchors && reason === 'external') {
               if (!applyRemoteDocument(editor.view, { text, anchors }, () => !canvasSession)) return false;
             } else editor.setText(text, true, anchors);
-            setTopicWritable(editor.view, editable(current.topic.id));
+            setTopicWritable(editor.view, workspaceServices.editable(current.topic.id));
             if (rows?.session === current) rows.rebind();
             current.state = editor.state;
           } finally {
             switching = false;
           }
           if (rows?.session === current) void rows.refresh();
-          else if (reason === 'external' && editable(current.topic.id) && !current.saver.hasProtectedRecovery) editor.normalizeArchive();
+          else if (reason === 'external' && workspaceServices.editable(current.topic.id) && !current.saver.hasProtectedRecovery) editor.normalizeArchive();
         } else {
           current.state = editor.createState(text, current.ui.mode, anchors);
         }
@@ -1661,25 +1286,25 @@
   }
 
   async function openTopic(topic: TopicSummary, position?: number, targetMode?: ViewMode, options?: { allowArchived?: boolean; resume?: boolean }): Promise<void> {
-    if (signedOut) return;
+    if (workspaceServices.signedOut) return;
     if (compact && !options?.resume) sidebar = false;
-    if (!inCurrentService(topic.id) || (topic.archived && !options?.allowArchived) || topicActionBusy) return;
+    if (!workspaceServices.inCurrentService(topic.id) || (topic.archived && !options?.allowArchived) || topicActionBusy) return;
     if (backupBusy || backupController?.writebackBlocked) return;
     const generation = ++openGeneration;
     captureUI();
-    remoteTopicUnavailable = null;
+    workspaceServices.setRemoteTopicUnavailable(null);
     screen = 'project'; fatal = ''; menuOpen = false; toast = null;
     try {
       const session = await runWithTopicLock(topic.id, async () => {
         if (generation !== openGeneration) return null;
         const existing = sessions.get(topic.id);
-        if (native && (!libraryFor(topic.id) || existing)) await checkRole(topic.id);
+        if (native && (!workspaceServices.libraryFor(topic.id) || existing)) await workspaceServices.checkRole(topic.id);
         if (generation !== openGeneration) return null;
         if (existing) {
           if (native) await existing.saver.checkExternal();
           return existing;
         }
-        const doc = await portFor(topic.id).read(topic.id);
+        const doc = await workspaceServices.portFor(topic.id).read(topic.id);
         if (generation !== openGeneration) return null;
         upsertTopicSummary(toSummary(doc));
         return buildSession(doc, generation, options?.resume);
@@ -1694,7 +1319,7 @@
       resourceTopicId = topic.id;
       resourceDocumentPath = session.resourcePath;
       editor!.restoreState(session.state, resolveLocationUI(session, targetMode, position));
-      setTopicWritable(editor!.view, editable(topic.id));
+      setTopicWritable(editor!.view, workspaceServices.editable(topic.id));
       if (rows?.session === session) rows.rebind();
       switching = false;
       version += 1; scheduleConfig();
@@ -1707,13 +1332,13 @@
       // 手机端切换主题不主动聚焦编辑器：软键盘会在切换瞬间弹出，遮住刚打开的正文。
       else if (!mobile) editor!.view.focus();
       if (generation !== openGeneration) return;
-      if (editable(topic.id) && !session.saver.hasProtectedRecovery) editor!.normalizeArchive();
+      if (workspaceServices.editable(topic.id) && !session.saver.hasProtectedRecovery) editor!.normalizeArchive();
       captureUI(); version += 1;
     } catch (error) {
       if (generation !== openGeneration) return;
       switching = false;
-      if (isRemoteService && topicErrorCode(error) === 'TOPIC_NETWORK') {
-        remoteTopicUnavailable = topic;
+      if (workspaceServices.isRemoteService && topicErrorCode(error) === 'TOPIC_NETWORK') {
+        workspaceServices.setRemoteTopicUnavailable(topic);
         return;
       }
       fatal = errorMessage(error);
@@ -1763,7 +1388,7 @@
     topicId: string,
     patch: { name: string; icon?: string | null; archived: boolean },
   ): Promise<TopicSummary> {
-    if (!editable(topicId)) throw disconnected();
+    if (!workspaceServices.editable(topicId)) throw disconnected();
     const session = sessions.get(topicId);
     if (session) {
       return session.saver.updateMetadata(patch);
@@ -1772,8 +1397,8 @@
       const liveSession = sessions.get(topicId);
       if (liveSession) return liveSession.saver.updateMetadata(patch);
       const current = topicSummaries.find(item => item.id === topicId);
-      const expectedRevision = current?.revision ?? (await portFor(topicId).read(topicId)).revision;
-      const updated = await portFor(topicId).update({
+      const expectedRevision = current?.revision ?? (await workspaceServices.portFor(topicId).read(topicId)).revision;
+      const updated = await workspaceServices.portFor(topicId).update({
         id: topicId,
         expectedRevision,
         name: patch.name,
@@ -1811,15 +1436,15 @@
 
   async function toggleAggregateTask(result: AggregateResult, group = false): Promise<void> {
     const topicId = result.projectId;
-    if (result.locked || !editable(topicId) || backupBusy || backupController?.writebackBlocked || aggregateBusyTopics.has(topicId)) return;
+    if (result.locked || !workspaceServices.editable(topicId) || backupBusy || backupController?.writebackBlocked || aggregateBusyTopics.has(topicId)) return;
     aggregateBusyTopics.add(topicId);
     topicIndex.clearPrompt();
     try {
       let completed = false;
       await runWithTopicLock(topicId, async () => {
-        const port = portFor(topicId);
-        if (native) await checkRole(topicId);
-        if (!editable(topicId) || portFor(topicId) !== port) return;
+        const port = workspaceServices.portFor(topicId);
+        if (native) await workspaceServices.checkRole(topicId);
+        if (!workspaceServices.editable(topicId) || workspaceServices.portFor(topicId) !== port) return;
         const session = sessions.get(topicId);
         if (session) {
           if (session.status.kind === 'conflict' || session.saver.hasProtectedRecovery) {
@@ -1827,7 +1452,7 @@
             return;
           }
           const locked = await topicIndex.lockedTasks(topicId, getTaskAnchors(session.state));
-          if (locked.has(result.taskId) || !editable(topicId) || sessions.get(topicId) !== session) return;
+          if (locked.has(result.taskId) || !workspaceServices.editable(topicId) || sessions.get(topicId) !== session) return;
           const model = getDocumentModel(session.state);
           const anchor = getTaskAnchors(session.state).find(candidate => candidate.id === result.taskId);
           const item = model.items.find(candidate => candidate.from === anchor?.from);
@@ -1866,7 +1491,7 @@
           notify($t('该主题存在未恢复草稿，请先打开主题处理。'));
           return;
         }
-        if (doc.archived || (await topicIndex.lockedTasks(topicId, doc.anchors)).has(result.taskId) || !editable(topicId)) return;
+        if (doc.archived || (await topicIndex.lockedTasks(topicId, doc.anchors)).has(result.taskId) || !workspaceServices.editable(topicId)) return;
         const anchor = doc.anchors.find(candidate => candidate.id === result.taskId);
         if (!anchor) return;
         const standalone = createStandaloneTopicState(doc.text, doc.anchors);
@@ -1933,16 +1558,10 @@
     }
   }
 
-  const destinations = $derived(services.filter(item => item.id !== (serviceTarget && connectionFor(serviceTarget.id)?.id)
-    && (item.kind === 'local' || [...libraries.values()].some(library => library.connectionId === item.id))));
-  const shareConnection = $derived(serviceTarget ? connectionFor(serviceTarget.id) : null);
+  const destinations = $derived(workspaceServices.destinationsFor(serviceTarget));
+  const shareConnection = $derived(serviceTarget ? workspaceServices.connectionFor(serviceTarget.id) : null);
   const shareId = $derived(serviceTarget && shareConnection
-    ? libraryFor(serviceTarget.id)?.rawId(serviceTarget.id) ?? serviceTarget.id : '');
-
-  function serviceLabel(item: ServiceConnection): string {
-    const label = directory.entries.find(entry => belongsTo(item, entry))?.label ?? item.label;
-    return `${label} (${item.profile.name})`;
-  }
+    ? workspaceServices.libraryFor(serviceTarget.id)?.rawId(serviceTarget.id) ?? serviceTarget.id : '');
 
   async function prepareArchiveCleanup(library: ServiceTopics | undefined, selected: string[]): Promise<void> {
     for (const topic of selected) {
@@ -1954,16 +1573,16 @@
       if (library && await library.offline.draft(topic)) throw new Error($t('部分草稿尚未同步。'));
       if (!session) {
         const draft = await files.loadRecovery(topicResourcePath(topicsDir, id));
-        if (draft && recoveryDraftDiffers(draft, await portFor(id).read(id))) {
+        if (draft && recoveryDraftDiffers(draft, await workspaceServices.portFor(id).read(id))) {
           throw new Error($t('该主题存在未恢复草稿，请先打开主题处理。'));
         }
       }
     }
-    if (disposed || signedOut || currentLibrary !== library || backupBusy || backupController?.writebackBlocked) throw disconnected();
+    if (disposed || workspaceServices.signedOut || workspaceServices.currentLibrary !== library || backupBusy || backupController?.writebackBlocked) throw disconnected();
   }
 
   async function refreshClearedTopics(library: ServiceTopics | undefined, selected: string[]): Promise<void> {
-    if (disposed || signedOut || currentLibrary !== library) return;
+    if (disposed || workspaceServices.signedOut || workspaceServices.currentLibrary !== library) return;
     const ids = new Set(selected.map(topic => library ? library.virtualId(topic) : topic));
     for (const id of ids) {
       topicIndex.invalidate(id);
@@ -1977,27 +1596,17 @@
     topicIndex.schedule();
   }
 
-  function topicTitle(topic: TopicSummary): string {
-    const connection = connectionFor(topic.id);
-    return connection?.remote ? topic.name + '\n' + serviceLabel(connection) : topic.name;
-  }
-
-  function canMigrate(id: string): boolean {
-    if (!owner(id) || !connectionFor(id)) return false;
-    return id.startsWith('r_') ? !!localConnection || libraries.size > 1 : libraries.size > 0;
-  }
-
   async function migrateTopic(): Promise<void> {
     const source = serviceTarget;
     const target = destinations.find(item => item.id === destination);
-    if (!source || !target || !owner(source.id) || topicActionBusy || backupBusy || backupController?.writebackBlocked) return;
-    const library = [...libraries.values()].find(item => item.connectionId === target.id);
+    if (!source || !target || !workspaceServices.owner(source.id) || topicActionBusy || backupBusy || backupController?.writebackBlocked) return;
+    const library = workspaceServices.libraryForConnection(target.id);
     if (target.remote && !library) return;
     topicActionBusy = true;
     captureUI();
     try {
       await runWithTopicLock(source.id, async () => {
-        const port = portFor(source.id);
+        const port = workspaceServices.portFor(source.id);
         const session = sessions.get(source.id);
         if (session && (session.saver.hasProtectedRecovery || !await session.saver.flush())) {
           throw new Error($t('该主题存在未处理的冲突或恢复草稿，请先打开主题处理。'));
@@ -2006,8 +1615,8 @@
         const draft = await files.loadRecovery(topicResourcePath(topicsDir, source.id));
         if (recoveryDraftDiffers(draft, doc)) throw new Error($t('该主题存在未恢复草稿，请先打开主题处理。'));
         if (conflicts.has(source.id) || doc.revision < 0) throw new Error($t('部分草稿尚未同步。'));
-        await checkRole(source.id);
-        if (portFor(source.id) !== port || !owner(source.id) || disposed || backupController?.writebackBlocked) throw disconnected();
+        await workspaceServices.checkRole(source.id);
+        if (workspaceServices.portFor(source.id) !== port || !workspaceServices.owner(source.id) || disposed || backupController?.writebackBlocked) throw disconnected();
         const raw = crypto.randomUUID();
         const id = library ? library.virtualId(raw) : raw;
         const assets = topicAssets(library?.client ?? localClient, raw, topicResourcePath(topicsDir, id));
@@ -2015,7 +1624,7 @@
       });
       if (disposed) return;
       dialog = null;
-      notify($t('已复制到 {service}。', { service: serviceLabel(target) }));
+      notify($t('已复制到 {service}。', { service: workspaceServices.serviceLabel(target) }));
     } catch (error) {
       notify(errorMessage(error));
     } finally {
@@ -2043,23 +1652,7 @@
   }
 
   function checkGuideSetup() {
-    if (!guide || guide.collapsed || guide.dismissed) return;
-    if (!availableTopics.length && !guide.completed.includes('agent')) {
-      void listAgents().then(agents => {
-        if (agents.some(agent => agent.hasValidCredential)) completeStep('agent');
-      }).catch(() => {});
-    }
-    if (!desktop) return;
-    if (showCliTools && !guide.completed.includes('cli')) {
-      void invoke<CliCheck>('cli_status').then(status => {
-        if (cliReady(status)) completeStep('cli');
-      }).catch(() => {});
-    }
-    if (!guide.completed.includes('skill')) {
-      void invoke<SkillCheck>('agent_skill', { request: { action: 'list' } }).then(result => {
-        if (skillInstalled(result)) completeStep('skill');
-      }).catch(() => {});
-    }
+    detectGuideSetup({ guide, desktop, showCliTools, hasTopics: availableTopics.length > 0, onComplete: completeStep });
   }
 
   $effect(() => {
@@ -2067,7 +1660,7 @@
   });
 
   function openAgentSettings() {
-    if (!activeConnection && !selectedConnection) {
+    if (!activeConnection && !workspaceServices.selectedConnection) {
       notify($t('请先连接服务。'));
       return;
     }
@@ -2139,7 +1732,7 @@
   }
 
   function openDialog(next: typeof dialog, target?: TopicSummary | null): void {
-    if (signedOut && next === 'import') next = 'profile';
+    if (workspaceServices.signedOut && next === 'import') next = 'profile';
     settingsTarget = 'appearance';
     if (mobile && next === 'help') return;
     menuOpen = false; topicMenu = null; dialog = next;
@@ -2148,9 +1741,9 @@
       destination = '';
     }
     if (next === 'archived-topics' && native) {
-      for (const topic of archivedTopics) void checkRole(topic.id).catch(error => notify(errorMessage(error)));
+      for (const topic of archivedTopics) void workspaceServices.checkRole(topic.id).catch(error => notify(errorMessage(error)));
     }
-    initialInvite = undefined;
+    workspaceServices.setInitialInvite();
     if (next === 'remove') removeTarget = target ?? active?.topic ?? null;
     if (next === 'rename') {
       renameTarget = target ?? active?.topic ?? null;
@@ -2194,7 +1787,7 @@
   }
 
   async function retireTopic(topic: TopicSummary, archive: boolean): Promise<void> {
-    if (!owner(topic.id) || topicActionBusy || !topicSummaries.some(item => item.id === topic.id)) return;
+    if (!workspaceServices.owner(topic.id) || topicActionBusy || !topicSummaries.some(item => item.id === topic.id)) return;
     topicMenu = null; topicActionBusy = true;
     captureUI();
     try {
@@ -2211,7 +1804,7 @@
           ? Number(session.saver.diskSnapshot.revision)
           : (topicSummaries.find(item => item.id === topic.id)?.revision ?? topic.revision);
         await runWithTopicLock(topic.id, async () => {
-          await portFor(topic.id).remove(topic.id, expectedRevision);
+          await workspaceServices.portFor(topic.id).remove(topic.id, expectedRevision);
           await files.clearRecovery(topicResourcePath(topicsDir, topic.id)).catch(() => {});
         });
       }
@@ -2260,7 +1853,7 @@
   }
 
   async function restoreTopic(topic: TopicSummary): Promise<void> {
-    if (!owner(topic.id) || topicActionBusy) return;
+    if (!workspaceServices.owner(topic.id) || topicActionBusy) return;
     topicActionBusy = true;
     try {
       const updated = await updateTopicMetadata(topic.id, { name: topic.name, icon: topic.icon ?? null, archived: false });
@@ -2280,7 +1873,7 @@
   function showTopicMenu(event: MouseEvent, topic: TopicSummary): void {
     event.preventDefault();
     if (topicActionBusy) return;
-    if (native) void checkRole(topic.id).catch(error => notify(errorMessage(error)));
+    if (native) void workspaceServices.checkRole(topic.id).catch(error => notify(errorMessage(error)));
     const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
     topicMenu = { topic, x: Math.max(8, Math.min(event.clientX || bounds.left, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY || bounds.bottom, window.innerHeight - 330)) };
     menuOpen = false;
@@ -2372,7 +1965,7 @@
     topicIndex.schedule();
 
     const firstOpenable = importedTopics.find(doc => !doc.archived);
-    if (importedTopics.length && currentLibrary && !importedIntoCurrentLibrary) {
+    if (importedTopics.length && workspaceServices.currentLibrary && !importedIntoCurrentLibrary) {
       notify($t('已导入本机内嵌服务。'));
     } else if (firstOpenable) {
       await openTopic(toSummary(firstOpenable));
@@ -2392,12 +1985,12 @@
     if (conflict) {
       const session = active;
       const id = session.topic.id;
-      const library = libraryFor(id);
-      if (!library || keepLocal && !canWrite(roles.get(id))) return;
+      const library = workspaceServices.libraryFor(id);
+      if (!library || keepLocal && !canWrite(workspaceServices.roleOf(id))) return;
       topicActionBusy = true;
       try {
         const resolved = await library.offline.resolve(library.rawId(id), conflict.external.revision, keepLocal ? 'local' : 'remote');
-        if (active !== session || libraryFor(id) !== library || disposed) return;
+        if (active !== session || workspaceServices.libraryFor(id) !== library || disposed) return;
         conflicts.delete(id);
         const summary = toSummary(library.scoped(resolved));
         await session.saver.acceptExternal({
@@ -2608,8 +2201,8 @@
         void probeMissingLegacySources();
         sidebar = compact ? false : config.preferences.sidebarOpen ?? true;
         sidebarView = config.preferences.sidebarView ?? 'nav';
-        if (native) await restoreConnections();
-        const listed = signedOut || currentLibrary ? [] : await topics.list();
+        if (native) await workspaceServices.restoreConnections();
+        const listed = workspaceServices.signedOut || workspaceServices.currentLibrary ? [] : await topics.list();
         if (disposed) return;
         topicSummaries = listed;
         configReady = true; ready = true;
@@ -2618,21 +2211,21 @@
           scheduleConfig();
         }
         checkGuideSetup();
-        const scope = currentLibrary?.prefix ?? LOCAL_CONNECTION_ID;
+        const scope = workspaceServices.currentLibrary?.prefix ?? LOCAL_CONNECTION_ID;
         const resumeId = config.lastTopicByScope?.[scope] ?? config.activeTopicId ?? undefined;
         const initialTopic = availableTopics.find(item => item.id === resumeId) ?? availableTopics[0];
         try {
           if (initialTopic) await openTopic(initialTopic);
-          else if (!(signedOut && isRemoteService)) await openBlankDraft();
+          else if (!(workspaceServices.signedOut && workspaceServices.isRemoteService)) await openBlankDraft();
         } finally {
           if (!disposed) booted = true;
         }
         await revealDesktopWindow();
         if (native && !disposed) {
-          if (currentLibrary && selectedConnection) resumeRemoteTopic(selectedConnection, resumeId);
-          else if (signedOut && isRemoteService) void probeSignedOutService(currentService, true);
+          if (workspaceServices.currentLibrary && workspaceServices.selectedConnection) resumeRemoteTopic(workspaceServices.selectedConnection, resumeId);
+          else if (workspaceServices.signedOut && workspaceServices.isRemoteService) void workspaceServices.probeSignedOutService(workspaceServices.currentService, true);
           void fetchProfile().then(profile => {
-            if (!disposed && profile.kind === 'user') localProfile = profile;
+            if (!disposed && profile.kind === 'user') workspaceServices.setLocalProfile(profile);
           }).catch(error => notify(errorMessage(error)));
         }
         if (android) {
@@ -2657,7 +2250,7 @@
               captureUI();
               const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
               if (backupController?.writebackBlocked) return;
-              await vault?.settled();
+              await workspaceServices.waitVaultSettled();
               if (saved.every(Boolean) && await persistConfig() && !backupBusy && !backupController?.writebackBlocked) await exit(0);
               else notifyUnsaved();
             })();
@@ -2678,7 +2271,7 @@
           void listen<{ serviceId: string; agentId: string; name: string }>('agent-registered', ({ payload }) => {
             if (disposed) return;
             const { serviceId, agentId, name } = payload;
-            registeredAgents.set(serviceId, agentId);
+            workspaceServices.noteRegisteredAgent(serviceId, agentId);
             completeStep('agent');
             notify($t('已自动注册 Agent「{name}」。', { name }));
           }).then(registered => {
@@ -2697,8 +2290,8 @@
               await captureWindowPlacement();
               const saved = await Promise.all([...sessions.values()].map(session => session.saver.flush()));
               const configured = await persistConfig();
-              await serviceOperations;
-              await vault?.settled();
+              await workspaceServices.waitOperations();
+              await workspaceServices.waitVaultSettled();
               if (updateInstalling || backupBusy || backupController?.writebackBlocked) return;
               if (saved.every(Boolean) && configured) await getCurrentWindow().destroy();
               else notifyUnsaved();
@@ -2739,14 +2332,14 @@
     };
     const focus = () => {
       if (backupBusy || backupController?.writebackBlocked) return;
-      if (native && active?.saver.isPersisted) void checkRole(active.topic.id).catch(error => notify(errorMessage(error)));
+      if (native && active?.saver.isPersisted) void workspaceServices.checkRole(active.topic.id).catch(error => notify(errorMessage(error)));
       for (const session of sessions.values()) void session.saver.checkExternal();
     };
     const visibility = () => { if (document.hidden) beforeUnload(); };
     const online = () => {
       if (!backupBusy && !backupController?.writebackBlocked) {
-        if (showServiceUnreachable) void retryRemoteService();
-        else if (currentLibrary) replay(currentLibrary);
+        if (showServiceUnreachable) void workspaceServices.retryRemoteService();
+        else if (workspaceServices.currentLibrary) workspaceServices.replay(workspaceServices.currentLibrary);
       }
     };
     localClient.onMissingImages = warnMissingImages;
@@ -2763,7 +2356,7 @@
       window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', visibility); window.visualViewport?.removeEventListener('resize', viewport);
       live?.stop();
-      currentLibrary?.offline.pause();
+      workspaceServices.pauseCurrent();
       rows?.destroy();
       ++openGeneration;
       topicIndex.cancel();
@@ -2823,7 +2416,7 @@
             ondragend={() => { draggedTopicId = null; topicDropTarget = null; }}
             oncontextmenu={event => showTopicMenu(event, topic)}
             onkeydown={event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); showTopicMenu(event as unknown as MouseEvent, topic); } }}
-            onclick={() => void openTopic(topic)} title={topicTitle(topic)}><ProjectIcon icon={topic.icon}/><span class="project-name">{topic.name}</span>{#if pinnedTopicIds.has(topic.id)}<svg class="topic-pin-mark" width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5 13 11l.5 3.5-4.5-4.5-5 5 5-5-4.5-4.5L8 7z"/></svg>{/if}</button>
+            onclick={() => void openTopic(topic)} title={workspaceServices.topicTitle(topic)}><ProjectIcon icon={topic.icon}/><span class="project-name">{topic.name}</span>{#if pinnedTopicIds.has(topic.id)}<svg class="topic-pin-mark" width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 3.5 16.5 7.5 13 11l.5 3.5-4.5-4.5-5 5 5-5-4.5-4.5L8 7z"/></svg>{/if}</button>
         {/each}
       </nav>
       {#if guide && !guide.dismissed && !guideFinished}
@@ -2831,8 +2424,8 @@
           onChange={change => { updateGuide(change); if (change.collapsed === false) checkGuideSetup(); }} />
       {/if}
       <div class="sidebar-bottom">
-        {#if native && activeConnection && vaultLoaded}
-          <button class="profile-button" aria-label={$t('个人资料')} title={serviceLabel(activeConnection)} onclick={() => openDialog('profile')}>
+        {#if native && activeConnection && workspaceServices.vaultLoaded}
+          <button class="profile-button" aria-label={$t('个人资料')} title={workspaceServices.serviceLabel(activeConnection)} onclick={() => openDialog('profile')}>
             <AccountAvatar name={activeConnection.profile.name} avatar={activeConnection.profile.avatar} size="sm" />
           </button>
         {/if}
@@ -2852,7 +2445,7 @@
     {/if}
     {#if !cardMode}
     <header class="topbar" data-tauri-drag-region={desktop ? true : undefined}>
-      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider" aria-hidden="true">›</span>{#if screen === 'project' && showServiceUnreachable}<strong>{currentService.label}</strong>{:else if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t('全部待办') : screen === 'assignments' ? $t('委托列表') : $t('欢迎')}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges && !showServiceUnreachable}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
+      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider" aria-hidden="true">›</span>{#if screen === 'project' && showServiceUnreachable}<strong>{workspaceServices.currentService.label}</strong>{:else if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t('全部待办') : screen === 'assignments' ? $t('委托列表') : $t('欢迎')}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges && !showServiceUnreachable}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
       <div class="top-actions"><button class="search-button" data-global-search aria-expanded={topicIndex.searchOpen} onclick={() => { topicIndex.searchOpen = !topicIndex.searchOpen; topicIndex.schedule(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
       {#if menuOpen}
         {@const currentTopic = screen === 'project' && activePersisted ? activeTopic : null}
@@ -2898,7 +2491,7 @@
             <button role="menuitem" onclick={() => openDialog('help')}>{$t("快捷键")}</button>
           {/if}
           <button role="menuitem" onclick={() => openDialog('updates')}>{$t("检查更新")}</button>
-          {#if currentTopic && owner(currentTopic.id)}
+          {#if currentTopic && workspaceServices.owner(currentTopic.id)}
             <hr/>
             {@render removeAction(currentTopic)}
           {/if}
@@ -2911,7 +2504,7 @@
       <SearchPanel index={topicIndex} onLocate={locate} />
     {/if}
 
-    {#if screen === 'project' && !cardMode && !showServiceUnreachable && !signedOut}
+    {#if screen === 'project' && !cardMode && !showServiceUnreachable && !workspaceServices.signedOut}
       <div class="viewbar"><div class="tabs" aria-label={$t("文档视图")}>{#each [['todo',$t("正文"),counts.todo],['archive',$t("归档"),counts.archive]] as tab}<button class:tab-active={previewMode === tab[0]} onclick={() => setMode(tab[0] as ViewMode)}>{tab[1]}{#if tab[2] !== null}<span>{tab[2]}</span>{/if}</button>{/each}</div></div>
     {/if}
 
@@ -2930,18 +2523,18 @@
 
     {#if showServiceUnreachable}
       <ServiceUnreachable
-        label={currentService.label}
-        url={currentService.url}
-        retrying={retryingRemote}
-        onRetry={() => void retryRemoteService()}
+        label={workspaceServices.currentService.label}
+        url={workspaceServices.currentService.url}
+        retrying={workspaceServices.retryingRemote}
+        onRetry={() => void workspaceServices.retryRemoteService()}
         onOpenSettings={openServiceSettings}
       />
-    {:else if signedOut && screen === 'project'}
+    {:else if workspaceServices.signedOut && screen === 'project'}
       <section class="workspace-list"><button class="primary" onclick={() => openDialog('profile')}>{$t('登录')}</button></section>
     {/if}
     <div class="editor-region" class:offscreen={screen !== 'project' || !active || !!fatal || showServiceUnreachable} bind:this={editorHost}></div>
     {#if !showServiceUnreachable && screen === 'all'}
-      <AggregateView index={topicIndex} topics={aggregatedTopics} {native} {editable}
+      <AggregateView index={topicIndex} topics={aggregatedTopics} {native} editable={workspaceServices.editable}
         resolveRemoteResource={resolveResource} onToggleTask={toggleAggregateTask} onLocate={locate} />
     {:else if !showServiceUnreachable && screen === 'assignments'}
       <section class="workspace-list assignments" aria-labelledby="assignment-heading">
@@ -3009,9 +2602,9 @@
 {/if}
 
 {#snippet serviceActions(topic: TopicSummary)}
-  {#if owner(topic.id) && native && connectionFor(topic.id)}
+  {#if workspaceServices.owner(topic.id) && native && workspaceServices.connectionFor(topic.id)}
     <button role="menuitem" onclick={() => openDialog('share', topic)}>{$t('共享成员')}</button>
-    {#if canMigrate(topic.id)}<button role="menuitem" onclick={() => openDialog('migrate', topic)}>{$t('迁移主题')}</button>{/if}
+    {#if workspaceServices.canMigrate(topic.id)}<button role="menuitem" onclick={() => openDialog('migrate', topic)}>{$t('迁移主题')}</button>{/if}
   {/if}
 {/snippet}
 
@@ -3032,13 +2625,13 @@
       if (event.key === 'Tab') topicMenu = null;
     }}>
     <button role="menuitem" onclick={() => { toggleTopicPin(topic); }}>{$t(pinnedTopicIds.has(topic.id) ? "取消置顶" : "置顶主题")}</button>
-    {#if editable(topic.id)}
+    {#if workspaceServices.editable(topic.id)}
     <button role="menuitem" onclick={() => { openDialog('rename', topic); }}>{$t("重命名主题")}</button>
     <button role="menuitem" onclick={() => { openIconPicker(topic); }}>{$t("设置主题图标")}</button>
     {/if}
     <button role="menuitem" onclick={() => { toggleTopicAggregation(topic); }}>{$t(excludedProjectIds.has(topic.id) ? "加入全部待办" : "退出全部待办")}</button>
     {@render serviceActions(topic)}
-    {#if owner(topic.id)}
+    {#if workspaceServices.owner(topic.id)}
       <button role="menuitem" onclick={() => void retireTopic(topic, true)}>{$t("归档主题")}</button>
       {@render removeAction(topic)}
     {/if}
@@ -3079,7 +2672,7 @@
       <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || topicActionBusy || importBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'import'}
         <ImportDialog bind:config getImportStorage={() => ({ files, topics, topicsDir })} {canvasAssets} {assetsFor} {native} {android}
-          localLibrary={currentService.id === LOCAL_CONNECTION_ID ? currentLibrary : undefined}
+          localLibrary={workspaceServices.currentService.id === LOCAL_CONNECTION_ID ? workspaceServices.currentLibrary : undefined}
           {availableLegacySources} {unimportedLegacySources} bind:busy={importBusy}
           onRemoveLegacySource={removeLegacySource} onTopicImported={doc => upsertTopicSummary(toSummary(doc))}
           onBatchImported={finishBatchImport} onClose={() => dialog = null} {notify}/>
@@ -3088,14 +2681,14 @@
       {:else if dialog === 'icon'}
         <ProjectIconPicker projectName={iconTarget?.name ?? ''} icon={iconTarget?.icon} {mobile} onSelect={icon => void saveTopicIcon(icon)} onReset={() => void saveTopicIcon(null)}/>
       {:else if dialog === 'remove'}
-        <h2 id="dialog-title">{$t('删除「{name}」主题？', { name: removeTarget?.name ?? '' })}</h2><p>{removeTarget && connectionFor(removeTarget.id)?.remote ? $t('将从远端服务永久删除该主题及其编辑记录。') : $t("将从本机主题库永久删除该主题及其编辑记录。")}</p><div class="modal-actions"><button onclick={() => dialog = null}>{$t("取消")}</button><button class="primary" disabled={topicActionBusy} onclick={() => void removeTopic()}>{$t("删除主题")}</button></div>
+        <h2 id="dialog-title">{$t('删除「{name}」主题？', { name: removeTarget?.name ?? '' })}</h2><p>{removeTarget && workspaceServices.connectionFor(removeTarget.id)?.remote ? $t('将从远端服务永久删除该主题及其编辑记录。') : $t("将从本机主题库永久删除该主题及其编辑记录。")}</p><div class="modal-actions"><button onclick={() => dialog = null}>{$t("取消")}</button><button class="primary" disabled={topicActionBusy} onclick={() => void removeTopic()}>{$t("删除主题")}</button></div>
       {:else if dialog === 'archived-topics'}
         <h2 id="dialog-title">{$t("归档主题列表")}</h2><p class="muted">{$t("恢复后，主题会重新显示在左侧列表中。")}</p>
         <div class="archived-project-list">
           {#each archivedTopics as topic (topic.id)}
             <div class="archived-project-row">
-              <button title={topicTitle(topic)} onclick={() => { dialog = null; void openTopic(topic, undefined, undefined, { allowArchived: true }); }}>{topic.name}</button>
-              {#if owner(topic.id)}<button aria-label={$t("恢复主题：{name}", { name: topic.name })} onclick={() => void restoreTopic(topic)}>{$t("恢复")}</button>{/if}
+              <button title={workspaceServices.topicTitle(topic)} onclick={() => { dialog = null; void openTopic(topic, undefined, undefined, { allowArchived: true }); }}>{topic.name}</button>
+              {#if workspaceServices.owner(topic.id)}<button aria-label={$t("恢复主题：{name}", { name: topic.name })} onclick={() => void restoreTopic(topic)}>{$t("恢复")}</button>{/if}
             </div>
           {:else}<p class="muted">{$t("暂无归档主题")}</p>{/each}
         </div>
@@ -3119,10 +2712,10 @@
           <button onclick={() => dialog = null}>{$t('取消')}</button>
           <button class="primary" onclick={() => { dialog = null; forceEnd?.(); forceEnd = null; }}>{$t('强制结束')}</button>
         </div>
-      {:else if dialog === 'share' && serviceTarget && shareConnection && owner(serviceTarget.id)}
+      {:else if dialog === 'share' && serviceTarget && shareConnection && workspaceServices.owner(serviceTarget.id)}
         <SharePanel topicId={shareId} topicName={serviceTarget.name} remote={shareConnection.remote}
           topicServiceKey={serviceScopeKey(shareConnection.remote, shareConnection.profile.id)}
-          expectedServiceKey={shareConnection.id} currentProfile={shareConnection.profile} serviceLabel={serviceLabel(shareConnection)}
+          expectedServiceKey={shareConnection.id} currentProfile={shareConnection.profile} serviceLabel={workspaceServices.serviceLabel(shareConnection)}
           onMembersChange={() => { if (serviceTarget?.id === active?.topic.id) void rows?.refresh(); }} />
       {:else if dialog === 'migrate' && serviceTarget}
         <h2 id="dialog-title">{$t('迁移主题')}</h2>
@@ -3130,7 +2723,7 @@
         <label>{$t('目标服务')}
           <select bind:value={destination} disabled={topicActionBusy}>
             <option value="" disabled>{$t('选择目标服务')}</option>
-            {#each destinations as item (item.id)}<option value={item.id}>{serviceLabel(item)}</option>{/each}
+            {#each destinations as item (item.id)}<option value={item.id}>{workspaceServices.serviceLabel(item)}</option>{/each}
           </select>
         </label>
         <div class="modal-actions">
@@ -3140,9 +2733,9 @@
       {:else if settingsDialog}
         {#snippet archivePanel()}
           {#if panelAccount}
-            {@const library = currentLibrary}
+            {@const library = workspaceServices.currentLibrary}
             {#key panelAccount}
-              <ArchiveSettings client={panelAccount} disabled={backupBusy || offlineServices.has(panelAccount.serviceId)}
+              <ArchiveSettings client={panelAccount} disabled={backupBusy || workspaceServices.isOffline(panelAccount.serviceId)}
                 beforeClear={ids => prepareArchiveCleanup(library, ids)}
                 onCleared={ids => refreshClearedTopics(library, ids)} />
             {/key}
@@ -3151,32 +2744,32 @@
         <SettingsPanel bind:this={settingsPanel} startPage={dialog === 'profile' ? 'account' : dialog === 'updates' ? 'updates' : settingsTarget} onInstalled={completeStep}
           archivePanel={native && panelAccount ? archivePanel : undefined}
           restoreGuide={guide?.dismissed && !guideFinished ? restoreGuide : undefined}
-          showServices={native && vaultLoaded} showAgents={native && !!selectedConnection}
+          showServices={native && workspaceServices.vaultLoaded} showAgents={native && !!workspaceServices.selectedConnection}
           bind:preferences={config.preferences} {themes} {selectedTheme} material={selectedWindowMaterial} {desktop} {configReady}
           importBusy={themeImportBusy} exportBusy={themeExportBusy} canRemoveTheme={config.customThemes?.some(theme => theme.id === selectedTheme.id) ?? false}
           onImport={importTheme} onExport={exportThemeTemplate} onRemove={removeTheme}
           updateSummary={updateNotice || packageInfo.version}
           {showCliTools} backups={backupController} {backupBusy}>
           {#snippet servicePanel(page: 'account' | 'services')}
-            <ServicePanel {page} {desktop} {connections} {localProfile}
-              {directory} {initialInvite} activeConnectionId={activeAccountId}
-              onUseService={useService} onRenameService={renameService} onRemoveService={removeService}
-              {beforeLeave} onRefresh={refreshService}
-              onUseConnection={useConnection}
-              onConnectionsChange={changeConnections}
-              onSessionsRevoked={removeRevokedSessions}
-              agentRegistrationEnabled={agentRegistration?.serviceId === selectedConnection?.id ? agentRegistration?.enabled : undefined}
-              onSetAgentRegistration={desktop ? setAgentRegistration : undefined}
-              onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) localProfile = profile; }} />
+            <ServicePanel {page} {desktop} connections={workspaceServices.connections} localProfile={workspaceServices.localProfile}
+              directory={workspaceServices.directory} initialInvite={workspaceServices.initialInvite} activeConnectionId={workspaceServices.activeAccountId}
+              onUseService={workspaceServices.useService} onRenameService={workspaceServices.renameService} onRemoveService={workspaceServices.removeService}
+              beforeLeave={workspaceServices.beforeLeave} onRefresh={workspaceServices.refreshService}
+              onUseConnection={workspaceServices.useConnection}
+              onConnectionsChange={workspaceServices.changeConnections}
+              onSessionsRevoked={workspaceServices.removeRevokedSessions}
+              agentRegistrationEnabled={workspaceServices.agentRegistration?.serviceId === workspaceServices.selectedConnection?.id ? workspaceServices.agentRegistration?.enabled : undefined}
+              onSetAgentRegistration={desktop ? workspaceServices.setAgentRegistration : undefined}
+              onProfileUpdated={({ connectionId, profile }) => { if (connectionId === LOCAL_CONNECTION_ID) workspaceServices.setLocalProfile(profile); }} />
           {/snippet}
           {#snippet agentPanel()}
-            {#if selectedConnection}
-              {#key selectedConnection}
-                <AgentPanel remote={selectedConnection.remote} serviceKey={selectedConnection.id}
-                  registeredAgentId={registeredAgents.get(selectedConnection.id)}
+            {#if workspaceServices.selectedConnection}
+              {#key workspaceServices.selectedConnection}
+                <AgentPanel remote={workspaceServices.selectedConnection.remote} serviceKey={workspaceServices.selectedConnection.id}
+                  registeredAgentId={workspaceServices.registeredAgentId(workspaceServices.selectedConnection.id)}
                   onAgentsChange={agents => {
                     if (agents.some(agent => agent.hasValidCredential)) completeStep('agent');
-                    if (selectedConnection?.id === activeConnection?.id) void rows?.refresh();
+                    if (workspaceServices.selectedConnection?.id === activeConnection?.id) void rows?.refresh();
                   }} />
               {/key}
             {/if}
@@ -3209,7 +2802,7 @@
           right={{ label: $t("最新版本"), text: conflict?.external.text ?? active?.status.external?.text }}
           exportAction={{ label: $t("另存当前副本"), onclick: () => exportMarkdown(conflict?.local.text) }}
           secondaryAction={{ label: $t("选用最新版本"), onclick: () => resolveConflict(false) }}
-          primaryAction={{ label: $t("保留当前编辑"), disabled: topicActionBusy || !(writable || conflict && activeTopic && canWrite(roles.get(activeTopic.id))), onclick: () => resolveConflict(true) }}/>
+          primaryAction={{ label: $t("保留当前编辑"), disabled: topicActionBusy || !(writable || conflict && activeTopic && canWrite(workspaceServices.roleOf(activeTopic.id))), onclick: () => resolveConflict(true) }}/>
       {:else if dialog === 'recovery'}
         <TopicDiffDialog eyebrow={$t("编辑恢复")} title={$t("发现一份未写入主题库的草稿")}
           description={$t("草稿与当前主题内容均保留。恢复后可继续编辑，也可先另存草稿副本。")}
