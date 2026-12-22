@@ -2,7 +2,8 @@
   import { defaultPreferences } from './lib/config-defaults';
   import OnboardingChecklist from './lib/OnboardingChecklist.svelte';
   import { cliReady, guideSteps, skillInstalled, type CliCheck, type GuideProgress, type GuideStep, type SkillCheck } from './lib/onboarding';
-  import { dismissOnOutsidePress } from './lib/dialog';
+  import { dismissOnOutsidePress, modalFocus } from './lib/dialog';
+  import { downloadCanvasFile, exportMarkdownFile, exportThemeTemplateFile } from './lib/file-export';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
@@ -35,6 +36,8 @@
   import Toast from './lib/Toast.svelte';
   import SettingsPanel from './lib/SettingsPanel.svelte';
   import ArchiveSettings from './lib/topics/ArchiveSettings.svelte';
+  import ImportDialog from './lib/topics/ImportDialog.svelte';
+  import TopicDiffDialog from './lib/topics/TopicDiffDialog.svelte';
   import ProjectIcon from './lib/ProjectIcon.svelte';
   import ProjectIconPicker from './lib/ProjectIconPicker.svelte';
   import { UpdateCoordinator } from './lib/updater/update-coordinator';
@@ -46,7 +49,6 @@
   import { renderTaskTitle } from './lib/editor/preview';
   import { canDelegate, delegationShortcutLabel, taskAt } from './lib/editor/task-menu';
   import { sourceVisibleRanges } from './lib/editor/source-scope';
-  import { MAX_CANVAS_BUNDLE_BYTES } from './lib/canvas/bundle';
   import { BrowserFilePort } from './lib/browser-files';
   import type { AppConfig, FilePort, ProjectView, RecoveryDraft, ViewMode } from './lib/contracts';
   import { createTopicPort, type TopicDocument, type TopicPort, type TopicSummary } from './lib/topics';
@@ -56,15 +58,11 @@
     type LegacyImportSource,
     createStandaloneTopicState,
     exportTopicZip,
-    importMarkdownTopic,
-    importZipTopic,
-    readNativeImport,
     reorderTopics,
     resolveTopicsDirectory,
     sortTopics,
     togglePinnedTopic,
     toggleTaskInState,
-    topicNameFromFilename,
     topicResourcePath,
   } from './lib/session/topic-transfer';
   import { errorMessage } from './lib/errors';
@@ -82,7 +80,7 @@
   import { createCardWindowController } from './lib/card-window';
   import CanvasPanel from './lib/canvas/CanvasPanel.svelte';
   import './lib/canvas/canvas.css';
-  import { createCanvasAssetPort, nativeSaveCanvasFile } from './lib/canvas/assets';
+  import { createCanvasAssetPort } from './lib/canvas/assets';
   import { scanCanvasBlocks } from './lib/canvas/model';
   import type { CanvasAssetPort, CanvasSession } from './lib/canvas/types';
   import { createTopicBackupController, TauriTopicBackupPort } from './lib/topics/backups';
@@ -98,7 +96,6 @@
   let canvasSession = $state.raw<CanvasSession | null>(null);
   let canvasClosing = $state(false);
   let canvasPanel = $state.raw<CanvasPanel>();
-  let importFileInput = $state<HTMLInputElement>();
   let bundleBusy = $state(false);
   const windowMaterial = new WindowMaterialController(document.documentElement, (material, theme, keepTransparentOnBlur) =>
     desktop ? invoke<boolean>('set_window_material', { material, theme: theme === 'system' ? null : theme, keepTransparentOnBlur }) : Promise.resolve(false));
@@ -257,15 +254,7 @@
   let themeImportBusy = $state(false);
   let themeExportBusy = $state(false);
 
-  type PendingImportFile = {
-    id: string;
-    name: string;
-    kind: 'md' | 'zip';
-    checked: boolean;
-  } & ({ path: string; file?: never } | { file: File; path?: never });
-  let selectedLegacyKeys = $state<string[]>([]);
   let missingLegacyKeys = $state.raw<Set<string> | null>(null);
-  let pendingImportFiles = $state<PendingImportFile[]>([]);
   let importBusy = $state(false);
 
   const themes = $derived([...builtInThemes, ...(config.customThemes ?? [])]);
@@ -289,10 +278,6 @@
     const missing = missingLegacyKeys;
     return missing ? unimportedLegacySources.filter(source => !missing.has(source.key)) : [];
   });
-  const selectedImportCount = $derived(
-    selectedLegacyKeys.filter(key => unimportedLegacySources.some(source => source.key === key)).length
-    + pendingImportFiles.filter(file => file.checked).length,
-  );
   const activeTopic = $derived.by(() => { void version; return active?.topic ?? null; });
   const writable = $derived(!!activeTopic && editable(activeTopic.id));
   const activeConnection = $derived(activeTopic ? connectionFor(activeTopic.id) : selectedConnection);
@@ -1361,21 +1346,16 @@
     themeExportBusy = true;
     const template = { ...selectedTheme, id: `custom-${selectedTheme.id}`.slice(0, 64), name: $t("{name}（自制）", { name: selectedTheme.name }).slice(0, 80) };
     try {
-      const text = JSON.stringify(template, null, 2);
-      if (mobile && native) { await (files as import('./lib/files/android').AndroidFilePort).exportText(text, `${template.id}.json`); return; }
-      if (desktop) {
-        const { save } = await import('@tauri-apps/plugin-dialog');
-        const path = await save({ title: $t("保存主题模板"), defaultPath: `${template.id}.json`, filters: [{ name: $t("JSON 主题"), extensions: ['json'] }] });
-        if (!path) return;
-        await files.create(path, text);
-        notify($t("主题模板已保存"));
-        return;
-      }
-      const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
-      const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${template.id}.json`;
-      document.body.append(anchor);
-      try { anchor.click(); }
-      finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+      const saved = await exportThemeTemplateFile({
+        text: JSON.stringify(template, null, 2),
+        name: `${template.id}.json`,
+        files,
+        android: mobile && native,
+        desktop,
+        title: () => $t("保存主题模板"),
+        filterName: () => $t("JSON 主题"),
+      });
+      if (saved && desktop && !(mobile && native)) notify($t("主题模板已保存"));
     } catch (error) { notify($t("主题模板保存失败：{error}", { error: errorMessage(error) })); }
     finally { themeExportBusy = false; }
   }
@@ -2352,29 +2332,6 @@
       renameTarget = target ?? active?.topic ?? null;
       topicNameInput = renameTarget?.name ?? '';
     }
-    if (next === 'import') {
-      selectedLegacyKeys = availableLegacySources.map(source => source.key);
-      pendingImportFiles = [];
-    }
-  }
-
-  function modalFocus(node: HTMLElement) {
-    const previous = document.activeElement as HTMLElement | null;
-    const focusable = () => [...node.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not([type="hidden"]):not([type="file"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]')]
-      .filter(element => {
-        if (element.closest('[hidden], [inert]') || getComputedStyle(element).display === 'none') return false;
-        const closed = element.closest('details:not([open])');
-        return !closed || element === closed.querySelector(':scope > summary');
-      });
-    (focusable().find(element => element.matches('[data-autofocus]')) ?? focusable().find(element => element.matches('[role="combobox"], input, select, textarea')) ?? focusable()[0] ?? node).focus();
-    const trap = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || event.target instanceof Element && event.target.closest('dialog[open]')) return;
-      const elements = focusable(); const first = elements[0]; const last = elements.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
-    node.addEventListener('keydown', trap);
-    return { destroy() { node.removeEventListener('keydown', trap); previous?.focus(); } };
   }
 
   async function renameTopic(): Promise<void> {
@@ -2536,25 +2493,6 @@
     }
   }
 
-  /** 系统对话框确定输出路径后才写入；浏览器预览使用下载，不把附件挤入 localStorage。 */
-  async function downloadCanvasFile(blob: Blob, name: string): Promise<void> {
-    const extension = blob.type === 'image/png' ? 'png' : 'zip';
-    const basename = name.replace(/\.(?:png|zip)$/i, '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').slice(0, 110) || 'canvas';
-    const safeName = `${basename}.${extension}`;
-    if (native) {
-      const { save } = await import('@tauri-apps/plugin-dialog');
-      const path = await save({ defaultPath: safeName, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
-      if (!path) return;
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (android) { const { writeFile } = await import('@tauri-apps/plugin-fs'); await writeFile(path, bytes); }
-      else await nativeSaveCanvasFile(path, bytes);
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a'); link.href = url; link.download = safeName; link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
   async function exportCanvasBundle(): Promise<void> {
     if (!active || bundleBusy) return;
     bundleBusy = true; menuOpen = false;
@@ -2567,24 +2505,19 @@
         topicsDir,
         canvasAssets: assetsFor(current.topic.id),
       });
-      await downloadCanvasFile(new Blob([bytes as BlobPart], { type: 'application/zip' }), `${current.topic.name}.zip`);
+      await downloadCanvasFile(new Blob([bytes as BlobPart], { type: 'application/zip' }), `${current.topic.name}.zip`, { native, android });
     } catch (error) { notify(errorMessage(error)); }
     finally { bundleBusy = false; }
   }
 
   async function exportMarkdown(text = active?.state.doc.toString() ?? '', name = `${active?.topic.name ?? $t("未命名主题")}.md`): Promise<void> {
     menuOpen = false;
-    if (mobile && native) {
-      try { if (await (files as import('./lib/files/android').AndroidFilePort).exportText(text, name)) notify($t('副本已保存')); } catch (error) { notify(errorMessage(error)); }
-      return;
+    try {
+      if (await exportMarkdownFile({ text, name, files, android: mobile && native, desktop })) notify($t("副本已保存"));
+    } catch (error) {
+      if (!native) throw error;
+      notify(errorMessage(error));
     }
-    if (desktop) {
-      try { const path = await files.chooseFile(true); if (path) { await files.create(path, text); notify($t("副本已保存")); } }
-      catch (error) { notify(errorMessage(error)); }
-      return;
-    }
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
-    const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); URL.revokeObjectURL(url);
   }
 
   async function probeMissingLegacySources(): Promise<void> {
@@ -2595,11 +2528,6 @@
       } catch {}
     }));
     if (!disposed) missingLegacyKeys = missing;
-  }
-
-  function toggleLegacySelection(key: string): void {
-    if (selectedLegacyKeys.includes(key)) selectedLegacyKeys = selectedLegacyKeys.filter(item => item !== key);
-    else selectedLegacyKeys = [...selectedLegacyKeys, key];
   }
 
   function removeLegacySource(source: LegacyImportSource): void {
@@ -2614,147 +2542,26 @@
         config.excludedProjectIds = config.excludedProjectIds?.filter(item => item !== id);
       }
     }
-    selectedLegacyKeys = selectedLegacyKeys.filter(key => key !== source.key);
     void persistConfig();
   }
 
-  function toggleAllLegacy(): void {
-    if (selectedLegacyKeys.length === unimportedLegacySources.length) selectedLegacyKeys = [];
-    else selectedLegacyKeys = unimportedLegacySources.map(source => source.key);
-  }
+  async function finishBatchImport(importedTopics: TopicDocument[], importedIntoCurrentLibrary: boolean, failedMessages: string[]): Promise<void> {
+    await persistConfig();
+    scheduleIndex();
 
-  async function pickImportFiles(): Promise<void> {
-    if (!native) {
-      importFileInput?.click();
-      return;
+    const firstOpenable = importedTopics.find(doc => !doc.archived);
+    if (importedTopics.length && currentLibrary && !importedIntoCurrentLibrary) {
+      notify($t('已导入本机内嵌服务。'));
+    } else if (firstOpenable) {
+      await openTopic(toSummary(firstOpenable));
     }
-    try {
-      const { open } = await import('@tauri-apps/plugin-dialog');
-      const selected = await open({
-        multiple: true,
-        directory: false,
-        filters: [{ name: 'Markdown, ZIP', extensions: ['md', 'markdown', 'txt', 'zip'] }],
-      });
-      if (!selected) return;
-      const paths = Array.isArray(selected) ? selected : [selected];
-      const added: PendingImportFile[] = [];
-      for (const path of paths) {
-        if (typeof path !== 'string') continue;
-        const kind: 'md' | 'zip' = /\.zip$/i.test(path) ? 'zip' : 'md';
-        added.push({
-          id: crypto.randomUUID(),
-          name: topicNameFromFilename(path, $t('未命名主题')),
-          kind,
-          path,
-          checked: true,
-        });
-      }
-      pendingImportFiles = [...pendingImportFiles, ...added];
-    } catch (error) {
-      notify(errorMessage(error));
-    }
-  }
 
-  function onImportFileInputChange(event: Event): void {
-    const input = event.currentTarget as HTMLInputElement;
-    const chosen = [...(input.files ?? [])];
-    if (!chosen.length) return;
-    const added: PendingImportFile[] = chosen.map(file => ({
-      id: crypto.randomUUID(),
-      name: topicNameFromFilename(file.name, $t('未命名主题')),
-      kind: /\.zip$/i.test(file.name) ? 'zip' : 'md',
-      file,
-      checked: true,
-    }));
-    pendingImportFiles = [...pendingImportFiles, ...added];
-    input.value = '';
-  }
-
-  async function runBatchImport(): Promise<void> {
-    if (importBusy || selectedImportCount === 0) return;
-    importBusy = true;
-    const importedTopics: TopicDocument[] = [];
-    const failedMessages: string[] = [];
-    const newlyImportedLegacyKeys = new Set(config.importedLegacyKeys ?? []);
-    const excludedNext = new Set(config.excludedProjectIds ?? []);
-    const succeededFileIds = new Set<string>();
-    const localLibrary = currentService.id === LOCAL_CONNECTION_ID ? currentLibrary : undefined;
-    const destination = {
-      topics: localLibrary ?? topics, canvasAssets, topicsDir, assetsFor: native ? assetsFor : undefined,
-      newTopicId: localLibrary ? () => localLibrary.virtualId(crypto.randomUUID()) : undefined,
-    };
-
-    try {
-      for (const source of unimportedLegacySources) {
-        if (!selectedLegacyKeys.includes(source.key)) continue;
-        try {
-          const doc = await importMarkdownTopic({
-            ...destination,
-            files,
-            name: source.name,
-            sourcePath: source.path,
-            icon: source.icon,
-            archived: source.archived,
-          });
-          upsertTopicSummary(toSummary(doc));
-          importedTopics.push(doc);
-          newlyImportedLegacyKeys.add(source.key);
-          if (source.excluded) excludedNext.add(doc.id);
-          const view = source.kind === 'inspiration' ? config.inspiration?.view : config.projectViews[source.legacyId];
-          if (view) config.projectViews[doc.id] = $state.snapshot(view);
-        } catch (error) {
-          failedMessages.push(`${source.name}：${errorMessage(error)}`);
-        }
-      }
-
-      for (const item of pendingImportFiles) {
-        if (!item.checked) continue;
-        try {
-          if (item.file && item.kind === 'zip' && item.file.size > MAX_CANVAS_BUNDLE_BYTES) {
-            throw new Error($t('完整文档包不能超过 128 MiB。'));
-          }
-          const source = item.file
-            ? item.kind === 'zip'
-              ? { bytes: new Uint8Array(await item.file.arrayBuffer()) }
-              : { rawText: await item.file.text() }
-            : await readNativeImport(item.path, android, item.kind === 'zip');
-          const options = { ...destination, name: item.name };
-          const doc = 'bytes' in source
-            ? await importZipTopic({ ...options, bytes: source.bytes })
-            : await importMarkdownTopic({ ...options, files, ...source });
-          upsertTopicSummary(toSummary(doc));
-          importedTopics.push(doc);
-          succeededFileIds.add(item.id);
-        } catch (error) {
-          failedMessages.push(`${item.name}：${errorMessage(error)}`);
-        }
-      }
-
-      if (newlyImportedLegacyKeys.size) config.importedLegacyKeys = [...newlyImportedLegacyKeys];
-      config.excludedProjectIds = excludedNext.size ? [...excludedNext] : undefined;
-      pendingImportFiles = pendingImportFiles.filter(item => !succeededFileIds.has(item.id));
-      selectedLegacyKeys = selectedLegacyKeys.filter(key => !newlyImportedLegacyKeys.has(key));
-      await persistConfig();
-      scheduleIndex();
-
-      const firstOpenable = importedTopics.find(doc => !doc.archived);
-      if (importedTopics.length && currentLibrary && !localLibrary) {
-        notify($t('已导入本机内嵌服务。'));
-      } else if (firstOpenable) {
-        await openTopic(toSummary(firstOpenable));
-      }
-
-      if (failedMessages.length === 0) {
-        dialog = null;
-      } else {
-        notify($t('导入完成（成功 {ok}，失败 {failed}）：{errors}', {
-          ok: importedTopics.length,
-          failed: failedMessages.length,
-          errors: failedMessages.join('；'),
-        }));
-      }
-    } finally {
-      importBusy = false;
+    if (failedMessages.length) {
+      notify($t('导入完成（成功 {ok}，失败 {failed}）：{errors}', {
+        ok: importedTopics.length,
+        failed: failedMessages.length,
+        errors: failedMessages.join('；'),
+      }));
     }
   }
 
@@ -3150,7 +2957,6 @@
 
 <svelte:window onkeydown={keydown} onpointerdowncapture={event => { suppressFocusPress = null; dismissPopovers(event); }} onmousedowncapture={suppressDismissFocus} onclick={dismissPopovers} />
 
-<input class="canvas-bundle-input" type="file" multiple accept=".md,.markdown,.txt,.zip,application/zip" bind:this={importFileInput} onchange={onImportFileInputChange} tabindex="-1" aria-hidden="true"/>
 <div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={compact} inert={updateInstalling || canvasClosing || cardTransitioning || topicActionBusy || backupBusy || !!canvasSession}>
 
   {#if compact && sidebar}<button class="drawer-scrim" aria-label={$t("关闭主题导航")} onclick={() => sidebar = false}></button>{/if}
@@ -3412,7 +3218,7 @@
 </div>
 
 {#if canvasSession && active}
-  <CanvasPanel bind:this={canvasPanel} session={canvasSession} documentPath={active.resourcePath} assets={assetsFor(active.topic.id)} theme={resolvedThemeMode} {desktop} documentSaved={saveStatus?.kind === 'saved'} onClose={closeCanvas} onSave={async () => { captureUI(); return await active?.saver.flush() ?? false; }} onDownload={downloadCanvasFile} onError={notify}/>
+  <CanvasPanel bind:this={canvasPanel} session={canvasSession} documentPath={active.resourcePath} assets={assetsFor(active.topic.id)} theme={resolvedThemeMode} {desktop} documentSaved={saveStatus?.kind === 'saved'} onClose={closeCanvas} onSave={async () => { captureUI(); return await active?.saver.flush() ?? false; }} onDownload={(blob, name) => downloadCanvasFile(blob, name, { native, android })} onError={notify}/>
 {/if}
 
 {#snippet serviceActions(topic: TopicSummary)}
@@ -3485,61 +3291,11 @@
       use:modalFocus use:dismissOnOutsidePress={dismissDialog}>
       <button class="modal-close icon-button" aria-label={$t("关闭对话框")} disabled={updateInstalling || topicActionBusy || importBusy || backupBusy} onclick={() => dialog = null}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
       {#if dialog === 'import'}
-        <h2 id="dialog-title">{$t("导入文档")}</h2>
-        {#if unimportedLegacySources.length > 0}
-          <section class="import-section">
-            <div class="import-section-head">
-              <h3>{$t("旧版来源")}</h3>
-              <button type="button" disabled={importBusy} onclick={toggleAllLegacy}>{$t(selectedLegacyKeys.length === unimportedLegacySources.length ? "取消全选" : "全选")}</button>
-            </div>
-            <div class="import-list">
-              {#each unimportedLegacySources as source, index (source.key)}
-                <div class="import-item">
-                  <input id="legacy-source-{index}" type="checkbox" disabled={importBusy} checked={selectedLegacyKeys.includes(source.key)} onchange={() => toggleLegacySelection(source.key)}/>
-                  <label class="import-item-body" for="legacy-source-{index}">
-                    <span class="import-item-head">
-                      <strong>{source.name}</strong>
-                      {#if source.archived}<span class="import-item-tag">{$t("已归档")}</span>{/if}
-                    </span>
-                    <span class="import-item-path" title={source.path}>{source.path}</span>
-                  </label>
-                  <button type="button" class="import-item-remove" disabled={importBusy} aria-label={$t("删除旧版来源 {name}", { name: source.name })} title={$t("仅删除来源记录，保留原文件")} onclick={() => removeLegacySource(source)}>{$t("删除")}</button>
-                </div>
-              {/each}
-            </div>
-          </section>
-        {/if}
-        <section class="import-section">
-          <div class="import-section-head">
-            <h3>{$t("选择文件")}</h3>
-          </div>
-          <div class="file-buttons">
-            <button type="button" disabled={importBusy} onclick={() => void pickImportFiles()}>{$t("选择 Markdown 或 ZIP 文件")}</button>
-          </div>
-          {#if pendingImportFiles.length > 0}
-            <div class="import-list">
-              {#each pendingImportFiles as item (item.id)}
-                <div class="import-item">
-                  <input type="checkbox" disabled={importBusy} bind:checked={item.checked} aria-label={item.name}/>
-                  <span class="import-item-body">
-                    <span class="import-item-head">
-                      <strong>{item.name}</strong>
-                      {#if !android || /\.(md|markdown|txt|zip)$/i.test(item.path ?? '')}
-                        <span class="import-item-tag">{item.kind === 'zip' ? 'ZIP' : 'MD'}</span>
-                      {/if}
-                    </span>
-                    {#if item.path}<span class="import-item-path" title={item.path}>{item.path}</span>{/if}
-                  </span>
-                  <button type="button" class="import-item-remove" disabled={importBusy} onclick={() => pendingImportFiles = pendingImportFiles.filter(candidate => candidate.id !== item.id)}>{$t("移除")}</button>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </section>
-        <div class="modal-actions">
-          <button type="button" disabled={importBusy} onclick={() => dialog = null}>{$t("取消")}</button>
-          <button type="button" class="primary" disabled={importBusy || selectedImportCount === 0} onclick={() => void runBatchImport()}>{$t("导入所选（{count}）", { count: selectedImportCount })}</button>
-        </div>
+        <ImportDialog bind:config getImportStorage={() => ({ files, topics, topicsDir })} {canvasAssets} {assetsFor} {native} {android}
+          localLibrary={currentService.id === LOCAL_CONNECTION_ID ? currentLibrary : undefined}
+          {availableLegacySources} {unimportedLegacySources} bind:busy={importBusy}
+          onRemoveLegacySource={removeLegacySource} onTopicImported={doc => upsertTopicSummary(toSummary(doc))}
+          onBatchImported={finishBatchImport} onClose={() => dialog = null} {notify}/>
       {:else if dialog === 'rename'}
         <h2 id="dialog-title">{$t("重命名主题")}</h2><label>{$t("主题名称")}<input bind:value={topicNameInput} onkeydown={event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void renameTopic(); } }}/></label><button class="primary" disabled={topicActionBusy || !topicNameInput.trim()} onclick={() => void renameTopic()}>{$t("保存名称")}</button>
       {:else if dialog === 'icon'}
@@ -3660,13 +3416,21 @@
           <dt>Ctrl Shift F</dt><dd>{$t("跨主题搜索")}</dd>
         </dl>
       {:else if dialog === 'conflict'}
-        <p class="eyebrow">{$t("外部修改")}</p><h2 id="dialog-title">{$t("选择要保留的内容")}</h2><p class="muted">{$t("可先另存副本，再选择版本；也可以关闭此窗口，在编辑器中手动合并。")}</p>
-        <div class="compare"><label>{$t("当前编辑")}<textarea readonly value={conflict?.local.text ?? active?.state.doc.toString()}></textarea></label><label>{$t("最新版本")}<textarea readonly value={conflict?.external.text ?? active?.status.external?.text}></textarea></label></div>
-        <div class="modal-actions"><button onclick={() => exportMarkdown(conflict?.local.text)}>{$t("另存当前副本")}</button><button onclick={() => resolveConflict(false)}>{$t("选用最新版本")}</button><button class="primary" disabled={topicActionBusy || !(writable || conflict && activeTopic && canWrite(roles.get(activeTopic.id)))} onclick={() => resolveConflict(true)}>{$t("保留当前编辑")}</button></div>
+        <TopicDiffDialog eyebrow={$t("外部修改")} title={$t("选择要保留的内容")}
+          description={$t("可先另存副本，再选择版本；也可以关闭此窗口，在编辑器中手动合并。")} muted
+          left={{ label: $t("当前编辑"), text: conflict?.local.text ?? active?.state.doc.toString() }}
+          right={{ label: $t("最新版本"), text: conflict?.external.text ?? active?.status.external?.text }}
+          exportAction={{ label: $t("另存当前副本"), onclick: () => exportMarkdown(conflict?.local.text) }}
+          secondaryAction={{ label: $t("选用最新版本"), onclick: () => resolveConflict(false) }}
+          primaryAction={{ label: $t("保留当前编辑"), disabled: topicActionBusy || !(writable || conflict && activeTopic && canWrite(roles.get(activeTopic.id))), onclick: () => resolveConflict(true) }}/>
       {:else if dialog === 'recovery'}
-        <p class="eyebrow">{$t("编辑恢复")}</p><h2 id="dialog-title">{$t("发现一份未写入主题库的草稿")}</h2><p>{$t("草稿与当前主题内容均保留。恢复后可继续编辑，也可先另存草稿副本。")}</p>
-        <div class="compare"><label>{$t("恢复草稿")}<textarea readonly value={recovery?.text}></textarea></label><label>{$t("主题库内容")}<textarea readonly value={recovery?.disk.text}></textarea></label></div>
-        <div class="modal-actions"><button onclick={() => exportMarkdown(recovery?.text)}>{$t("另存草稿副本")}</button><button onclick={() => { dialog = null; }}>{$t("暂不恢复")}</button><button class="primary" disabled={!writable} onclick={recoverDraft}>{$t("恢复草稿继续编辑")}</button></div>
+        <TopicDiffDialog eyebrow={$t("编辑恢复")} title={$t("发现一份未写入主题库的草稿")}
+          description={$t("草稿与当前主题内容均保留。恢复后可继续编辑，也可先另存草稿副本。")}
+          left={{ label: $t("恢复草稿"), text: recovery?.text }}
+          right={{ label: $t("主题库内容"), text: recovery?.disk.text }}
+          exportAction={{ label: $t("另存草稿副本"), onclick: () => exportMarkdown(recovery?.text) }}
+          secondaryAction={{ label: $t("暂不恢复"), onclick: () => { dialog = null; } }}
+          primaryAction={{ label: $t("恢复草稿继续编辑"), disabled: !writable, onclick: recoverDraft }}/>
       {/if}
     </div>
   </div>

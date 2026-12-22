@@ -46,3 +46,22 @@ export function dismissOnOutsidePress(node: HTMLElement, dismiss: Dialog['dismis
     },
   };
 }
+
+export function modalFocus(node: HTMLElement) {
+  const previous = document.activeElement as HTMLElement | null;
+  const focusable = () => [...node.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not([type="hidden"]):not([type="file"]):not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]')]
+    .filter(element => {
+      if (element.closest('[hidden], [inert]') || getComputedStyle(element).display === 'none') return false;
+      const closed = element.closest('details:not([open])');
+      return !closed || element === closed.querySelector(':scope > summary');
+    });
+  (focusable().find(element => element.matches('[data-autofocus]')) ?? focusable().find(element => element.matches('[role="combobox"], input, select, textarea')) ?? focusable()[0] ?? node).focus();
+  const trap = (event: KeyboardEvent) => {
+    if (event.key !== 'Tab' || event.target instanceof Element && event.target.closest('dialog[open]')) return;
+    const elements = focusable(); const first = elements[0]; const last = elements.at(-1);
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+  };
+  node.addEventListener('keydown', trap);
+  return { destroy() { node.removeEventListener('keydown', trap); previous?.focus(); } };
+}
