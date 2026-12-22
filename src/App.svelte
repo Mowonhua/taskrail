@@ -17,7 +17,7 @@
   import { canWrite, disconnected, ServiceTopics } from './lib/session/service-topics';
   import {
     AssignmentInbox, AssignmentList, AssignmentSettings, clearDiscussionDrafts,
-    type AssignmentSession, type Destination, type InboxEntry, type TaskActivity,
+    type AssignmentSession, type Destination, type InboxEntry,
   } from './lib/assignments';
   import { bindDiscussion } from './lib/session/topic-discussion';
   import { migrateTopicCopy } from './lib/session/migrate-topic';
@@ -38,6 +38,8 @@
   import ArchiveSettings from './lib/topics/ArchiveSettings.svelte';
   import ImportDialog from './lib/topics/ImportDialog.svelte';
   import TopicDiffDialog from './lib/topics/TopicDiffDialog.svelte';
+  import SearchPanel from './lib/topics/SearchPanel.svelte';
+  import AggregateView from './lib/topics/AggregateView.svelte';
   import ProjectIcon from './lib/ProjectIcon.svelte';
   import ProjectIconPicker from './lib/ProjectIconPicker.svelte';
   import { UpdateCoordinator } from './lib/updater/update-coordinator';
@@ -46,7 +48,6 @@
   import packageInfo from '../package.json';
   import { convertFileSrc, invoke } from '@tauri-apps/api/core';
   import { EditorController, getDocumentModel, getTaskAnchors, type TaskAnchor } from './lib/editor';
-  import { renderTaskTitle } from './lib/editor/preview';
   import { canDelegate, delegationShortcutLabel, taskAt } from './lib/editor/task-menu';
   import { sourceVisibleRanges } from './lib/editor/source-scope';
   import { BrowserFilePort } from './lib/browser-files';
@@ -66,9 +67,10 @@
     topicResourcePath,
   } from './lib/session/topic-transfer';
   import { errorMessage } from './lib/errors';
-  import type { SearchResult, TaskResult, TopicSession } from './lib/session/types';
-  import { foldKey, getHiddenRanges, parseDocument, searchDocument, searchTasks, taskIsArchived, taskToggleChanges } from './lib/markdown';
-  import type { DocumentModel, DocumentPartition, DocumentSearchResult, ListItem } from './lib/markdown';
+  import { createTopicIndex } from './lib/session/topic-index.svelte';
+  import type { AggregateResult, SearchResult, TaskResult, TopicSession } from './lib/session/types';
+  import { foldKey, getHiddenRanges, parseDocument, taskIsArchived, taskToggleChanges } from './lib/markdown';
+  import type { DocumentModel, DocumentPartition } from './lib/markdown';
   import { countWords } from './lib/word-count';
   import { activeOutlineFrom, outlineEntries } from './lib/markdown/outline';
   import { resolveDocumentResource } from './lib/resource-paths';
@@ -193,7 +195,7 @@
       else await cardWindow?.enter({ animate });
       cardMode = !cardMode;
       menuOpen = false;
-      searchOpen = false;
+      topicIndex.closeSearch();
       await tick();
       transition?.cancel();
       if (animate && appShell.animate) {
@@ -217,25 +219,7 @@
   let projectSearchOpen = $state(false);
   let draggedTopicId = $state<string | null>(null);
   let topicDropTarget = $state<{ id: string; after: boolean } | null>(null);
-  let query = $state('');
-  let searchOpen = $state(false);
-  let tasksOnly = $state(false);
-  let includeArchived = $state(false);
-  let results = $state<SearchResult[]>([]);
-  let resultLimit = $state(100);
-  type AggregateResult = TaskResult & {
-    model: DocumentModel; item: ListItem; path: string; taskId: string; locked: boolean;
-    sectionChain: { from: number; text: string }[];
-    depth: number; ancestorTos: number[];
-  };
-  let aggregateResults = $state.raw<AggregateResult[]>([]);
-  let aggregateLimits = $state<Record<string, number>>({});
-  let aggregateGroupPrompt = $state<AggregateResult | null>(null);
   const aggregateBusyTopics = new Set<string>();
-  let indexing = $state(false);
-  let indexGeneration = 0;
-  const indexCache = new Map<string, { text: string; model: DocumentModel }>();
-  let searchTimer: ReturnType<typeof setTimeout>;
   let configTimer: ReturnType<typeof setTimeout>;
   let configQueue: Promise<void> = Promise.resolve();
   let toast = $state<{ message: string; undoable: boolean } | null>(null);
@@ -272,6 +256,18 @@
   const pinnedTopicIds = $derived(new Set(config.pinnedTopicIds ?? []));
   const excludedProjectIds = $derived(new Set(config.excludedProjectIds ?? []));
   const aggregatedTopics = $derived(availableTopics.filter(topic => !excludedProjectIds.has(topic.id)));
+  const topicIndex = createTopicIndex({
+    native,
+    isAllScreen: () => screen === 'all',
+    orderedTopics: () => orderedTopics,
+    availableTopics: () => availableTopics,
+    excludedProjectIds: () => excludedProjectIds,
+    hasRole: id => roles.has(id),
+    checkRole, editable, libraryFor, portFor,
+    sessionStateFor: id => sessions.get(id)?.state,
+    topicsDir: () => topicsDir,
+    onDiscussionFailure: discussionFailure,
+  });
   const visibleTopics = $derived(availableTopics.filter(topic => topic.name.toLocaleLowerCase().includes(projectFilter.toLocaleLowerCase())));
   const unimportedLegacySources = $derived(collectLegacySources(config, $t('灵感')).filter(source => !source.imported));
   const availableLegacySources = $derived.by(() => {
@@ -383,7 +379,7 @@
 
   function activityChanged(): void {
     activityVersion++;
-    if (screen === 'all' || searchOpen) scheduleIndex();
+    if (screen === 'all' || topicIndex.searchOpen) topicIndex.schedule();
     const account = activeConnection && accountFor(activeConnection);
     if (account) void checkInbox(account);
   }
@@ -482,7 +478,7 @@
     const position = editor.taskAnchors.find(item => item.id === target.task);
     if (!position) return false;
     dialog = null;
-    searchOpen = false;
+    topicIndex.closeSearch();
     editor.focusAt(position.from);
     if (target.commentId) {
       binding.discussion.focusComment(target.task, target.commentId);
@@ -534,7 +530,7 @@
     void library.offline.syncPending().then(results => {
       if (disposed || currentLibrary !== library) return;
       if (results.some(result => result.status === 'rejected')) notify($t('部分草稿尚未同步。'));
-      if (results.length) scheduleIndex();
+      if (results.length) topicIndex.schedule();
     }).catch(error => {
       if (!disposed && currentLibrary === library) notify(errorMessage(error));
     });
@@ -690,7 +686,7 @@
   function removeTopics(ids: Set<string>): void {
     if (!ids.size) return;
     ++openGeneration;
-    ++indexGeneration;
+    topicIndex.removeTopics(ids);
     if (active && ids.has(active.topic.id)) void canvasPanel?.flush();
     captureUI();
     pendingEdits = pendingEdits.filter(id => !ids.has(id));
@@ -701,13 +697,10 @@
         void session.saver.protectChanges().catch(error => notify(errorMessage(error)));
         sessions.delete(id);
       }
-      indexCache.delete(id);
       roles.delete(id);
       conflicts.delete(id);
-      delete aggregateLimits[id];
     }
     if (topicMenu && ids.has(topicMenu.topic.id)) topicMenu = null;
-    if (aggregateGroupPrompt && ids.has(aggregateGroupPrompt.projectId)) aggregateGroupPrompt = null;
     if (serviceTarget && ids.has(serviceTarget.id)) {
       if (dialog === 'share' || dialog === 'migrate') dialog = null;
       serviceTarget = null;
@@ -721,8 +714,6 @@
     if (iconTarget && ids.has(iconTarget.id)) iconTarget = null;
     if (config.activeTopicId && ids.has(config.activeTopicId)) config.activeTopicId = null;
     topicSummaries = topicSummaries.filter(item => !ids.has(item.id));
-    aggregateResults = aggregateResults.filter(item => !ids.has(item.projectId));
-    results = results.filter(item => !ids.has(item.projectId));
     if (active && ids.has(active.topic.id)) {
       if (dialog === 'conflict') dialog = null;
       canvasSession = null;
@@ -733,7 +724,7 @@
       screen = previous;
     }
     scheduleConfig();
-    scheduleIndex();
+    topicIndex.schedule();
   }
 
   async function beforeLeave(connection: ServiceConnection): Promise<void> {
@@ -799,7 +790,7 @@
       previous.offline.pause();
     }
     projectFilter = '';
-    query = '';
+    topicIndex.query = '';
     pendingResume = undefined;
     remoteProbeTicket = undefined;
     signedOutUnreachable = false;
@@ -828,7 +819,7 @@
         const listed = await topics.list();
         if (disposed || currentLibrary || signedOut) return;
         for (const topic of listed) upsertTopicSummary(topic);
-        scheduleIndex();
+        topicIndex.schedule();
         if (resumeId && generation === openGeneration) pendingResume = { id: resumeId, generation };
       } catch (error) { notify(errorMessage(error)); }
     }
@@ -974,7 +965,7 @@
       }
       if (active && visible.has(active.topic.id)) await checkRole(active.topic.id);
       if (!offlineServices.has(library.prefix)) replay(library);
-      scheduleIndex();
+      topicIndex.schedule();
       if (current() && currentService.id.startsWith('legacy:') && !offlineServices.has(library.prefix)) {
         void identifyLegacyService(currentService).catch(error => {
           if (current() && topicErrorCode(error) !== 'TOPIC_NETWORK') notify(errorMessage(error));
@@ -1083,7 +1074,7 @@
         else await openBlankDraft();
       } else if (screen === 'all') {
         remoteTopicUnavailable = null;
-        void updateIndex();
+        void topicIndex.update();
       } else {
         remoteTopicUnavailable = null;
       }
@@ -1105,7 +1096,7 @@
 
   function resumeAllowed(): boolean {
     return !!active && !active.saver.isPersisted && !active.saver.hasLocalChanges &&
-      !editor?.view.composing && !dialog && !searchOpen && !canvasSession && !menuOpen && !topicMenu && screen === 'project';
+      !editor?.view.composing && !dialog && !topicIndex.searchOpen && !canvasSession && !menuOpen && !topicMenu && screen === 'project';
   }
 
   function toSummary(doc: TopicDocument | TopicSummary): TopicSummary {
@@ -1202,7 +1193,7 @@
     void sortByUpdate;
     if (ready) scheduleConfig();
   });
-  $effect(() => { void query; void includeArchived; void tasksOnly; if (ready && (searchOpen || screen === 'all')) scheduleIndex(); });
+  $effect(() => { void topicIndex.query; void topicIndex.includeArchived; void topicIndex.tasksOnly; if (ready && (topicIndex.searchOpen || screen === 'all')) topicIndex.schedule(); });
   $effect(() => {
     if (!configReady) return;
     document.documentElement.dataset.canvasPreview = config.preferences.canvasPreview ?? 'compact';
@@ -1376,8 +1367,9 @@
     },
     flushConfig: () => { clearTimeout(configTimer); return persistConfig(); },
     freezeAndReload: () => {
-      clearTimeout(searchTimer); clearTimeout(configTimer);
-      ++openGeneration; ++indexGeneration;
+      clearTimeout(configTimer);
+      ++openGeneration;
+      topicIndex.cancel();
       updater?.dispose();
       for (const session of sessions.values()) session.saver.dispose();
       sessions.clear();
@@ -1485,12 +1477,12 @@
     active.saver.changed();
     version += 1;
     scheduleConfig();
-    if (searchOpen || screen === 'all') scheduleIndex();
+    if (topicIndex.searchOpen || screen === 'all') topicIndex.schedule();
   }
 
   function openCanvas(session: CanvasSession): void {
     if (canvasSession) return;
-    menuOpen = false; searchOpen = false; topicMenu = null; crumbMenu = null;
+    menuOpen = false; topicIndex.closeSearch(); topicMenu = null; crumbMenu = null;
     canvasSession = session;
   }
   function closeCanvas(): void {
@@ -1549,7 +1541,7 @@
     if (topicActionBusy && active) return;
     ++openGeneration;
     remoteTopicUnavailable = null;
-    menuOpen = false; topicMenu = null; crumbMenu = null; searchOpen = false; toast = null; fatal = ''; screen = 'project';
+    menuOpen = false; topicMenu = null; crumbMenu = null; topicIndex.closeSearch(); toast = null; fatal = ''; screen = 'project';
     if (active && !active.saver.isPersisted && !active.saver.hasLocalChanges) {
       await tick();
       if (!showServiceUnreachable) editor?.view.focus();
@@ -1614,7 +1606,7 @@
             void rows.refresh();
           }
           upsertTopicSummary(toSummary(doc));
-          indexCache.delete(doc.id);
+          topicIndex.invalidate(doc.id);
           version += 1;
         },
         onUpdated: updated => {
@@ -1649,9 +1641,9 @@
         } else {
           current.state = editor.createState(text, current.ui.mode, anchors);
         }
-        indexCache.delete(current.topic.id);
+        topicIndex.invalidate(current.topic.id);
         version += 1;
-        scheduleIndex();
+        topicIndex.schedule();
         return true;
       },
       onStatus: status => {
@@ -1707,7 +1699,7 @@
       switching = false;
       version += 1; scheduleConfig();
       if (position !== undefined) {
-        searchOpen = false;
+        topicIndex.closeSearch();
         await tick();
         if (generation !== openGeneration) return;
         editor!.focusAt(position);
@@ -1808,81 +1800,20 @@
     captureUI();
     discardUntouchedDraft();
     screen = next;
-    query = ''; searchOpen = false; toast = null; aggregateGroupPrompt = null;
-    if (next === 'all') void updateIndex();
+    topicIndex.query = ''; topicIndex.closeSearch(); toast = null; topicIndex.clearPrompt();
+    if (next === 'all') void topicIndex.update();
   }
 
-  /** Svelte 只管理挂载点；内容由正文共享渲染器生成，更新时整体替换只读 DOM。 */
   function resolveResource(id: string, path: string, url: string): string {
     if (id.startsWith('r_')) return /^(https?:|data:|#)/i.test(url) ? url : '';
     return native ? resolveDocumentResource(path, url, convertFileSrc) : url;
-  }
-
-  function taskTitle(node: HTMLElement, result: AggregateResult): { update: (next: AggregateResult) => void } {
-    const update = (next: AggregateResult): void => {
-      node.replaceChildren(renderTaskTitle(next.model, next.item, {
-        resolveResource: url => next.projectId.startsWith('r_') ? resolveResource(next.projectId, next.path, url) : resolveDocumentResource(next.path, url, path => native ? convertFileSrc(path) : path),
-      }));
-    };
-    update(result);
-    return { update };
-  }
-
-  interface AggregateGuide { level: number; continues: boolean; drop: boolean }
-  function aggregateGuides(rows: AggregateResult[], index: number): AggregateGuide[] {
-    const result = rows[index];
-    const chain = result.sectionChain;
-    const continuesBelow = (within: number): boolean => rows.some((row, at) => at > index && row.from < within);
-    const continuesHeading = (from: number): boolean => rows.some((row, at) => at > index && row.sectionChain.some(heading => heading.from === from));
-    const guides: AggregateGuide[] = chain.map((heading, level) => ({ level, continues: continuesHeading(heading.from), drop: false }));
-    const base = Math.max(chain.length, 1);
-    for (let level = 1; level <= result.depth; level++) guides.push({ level: base + level - 1, continues: continuesBelow(result.ancestorTos[level - 1]), drop: false });
-    if (continuesBelow(result.item.to)) guides.push({ level: base + result.depth, continues: true, drop: true });
-    return guides;
-  }
-  function aggregateHeadings(rows: AggregateResult[], index: number): (AggregateResult['sectionChain'][number] & { depth: number })[] {
-    const chain = rows[index].sectionChain;
-    const previous = index > 0 ? rows[index - 1].sectionChain : [];
-    let shared = 0;
-    while (shared < chain.length && shared < previous.length && chain[shared].from === previous[shared].from) shared++;
-    return chain.slice(shared).map((heading, offset) => ({ ...heading, depth: shared + offset }));
-  }
-  function aggregateDepth(result: AggregateResult): number {
-    return Math.max(result.sectionChain.length - 1, 0) + result.depth;
-  }
-
-  async function lockedTasks(id: string, anchors: readonly TaskAnchor[]): Promise<Set<string>> {
-    const locked = new Set<string>();
-    if (!native || !anchors.length || !editable(id)) return locked;
-    const port = portFor(id);
-    const library = port instanceof ServiceTopics ? port : undefined;
-    const client = library?.client ?? localClient;
-    try {
-      const activity = await client.rpc<TaskActivity[]>('task_activity', { topic: library?.rawId(id) ?? id });
-      const roots = new Set(activity.filter(item => item.assignment && item.assignment.state !== 'pending').map(item => item.task));
-      const parents = new Map(anchors.map(anchor => [anchor.id, anchor.parentId]));
-      for (const anchor of anchors) {
-        if (!roots.has(anchor.id) && !(anchor.parentId && roots.has(anchor.parentId))) continue;
-        roots.add(anchor.id);
-        let task: string | null | undefined = anchor.id;
-        while (task && !locked.has(task)) {
-          locked.add(task);
-          task = parents.get(task);
-        }
-      }
-      return locked;
-    } catch (error) {
-      if (library && libraryFor(id) !== library) return new Set(anchors.map(anchor => anchor.id));
-      discussionFailure(id, error);
-      return new Set(anchors.map(anchor => anchor.id));
-    }
   }
 
   async function toggleAggregateTask(result: AggregateResult, group = false): Promise<void> {
     const topicId = result.projectId;
     if (result.locked || !editable(topicId) || backupBusy || backupController?.writebackBlocked || aggregateBusyTopics.has(topicId)) return;
     aggregateBusyTopics.add(topicId);
-    aggregateGroupPrompt = null;
+    topicIndex.clearPrompt();
     try {
       let completed = false;
       await runWithTopicLock(topicId, async () => {
@@ -1895,7 +1826,7 @@
             notify($t('该主题存在未处理的冲突或恢复草稿，请先打开主题处理。'));
             return;
           }
-          const locked = await lockedTasks(topicId, getTaskAnchors(session.state));
+          const locked = await topicIndex.lockedTasks(topicId, getTaskAnchors(session.state));
           if (locked.has(result.taskId) || !editable(topicId) || sessions.get(topicId) !== session) return;
           const model = getDocumentModel(session.state);
           const anchor = getTaskAnchors(session.state).find(candidate => candidate.id === result.taskId);
@@ -1917,10 +1848,10 @@
             }
             completed = await session.saver.flush();
             if (!completed) notify(session.status.message);
-            indexCache.delete(topicId);
+            topicIndex.invalidate(topicId);
           } catch (error) {
             if (error instanceof Error && error.message.includes('TASK_GROUP_REQUIRED')) {
-              aggregateGroupPrompt = result;
+              topicIndex.aggregateGroupPrompt = result;
               return;
             }
             throw error;
@@ -1935,7 +1866,7 @@
           notify($t('该主题存在未恢复草稿，请先打开主题处理。'));
           return;
         }
-        if (doc.archived || (await lockedTasks(topicId, doc.anchors)).has(result.taskId) || !editable(topicId)) return;
+        if (doc.archived || (await topicIndex.lockedTasks(topicId, doc.anchors)).has(result.taskId) || !editable(topicId)) return;
         const anchor = doc.anchors.find(candidate => candidate.id === result.taskId);
         if (!anchor) return;
         const standalone = createStandaloneTopicState(doc.text, doc.anchors);
@@ -1951,17 +1882,17 @@
             anchors: toggled.anchors,
           });
           upsertTopicSummary(toSummary(saved));
-          indexCache.delete(topicId);
+          topicIndex.invalidate(topicId);
           completed = true;
         } catch (error) {
           if (error instanceof Error && error.message.includes('TASK_GROUP_REQUIRED')) {
-            aggregateGroupPrompt = result;
+            topicIndex.aggregateGroupPrompt = result;
             return;
           }
           throw error;
         }
       });
-      if (!aggregateGroupPrompt) await updateIndex();
+      if (!topicIndex.aggregateGroupPrompt) await topicIndex.update();
       if (completed) {
         version += 1;
       }
@@ -1970,37 +1901,6 @@
     } finally {
       aggregateBusyTopics.delete(topicId);
     }
-  }
-
-  function scheduleIndex(): void { clearTimeout(searchTimer); searchTimer = setTimeout(() => { void updateIndex(); }, 350); }
-  function modelForTopic(topicId: string, text: string): DocumentModel {
-    const session = sessions.get(topicId);
-    if (session) return getDocumentModel(session.state);
-    const previous = indexCache.get(topicId);
-    if (previous?.text === text) return previous.model;
-    const model = parseDocument(text); indexCache.set(topicId, { text, model }); return model;
-  }
-  function toSearchResult(topicId: string, topicName: string, hit: DocumentSearchResult, topicArchived: boolean): SearchResult {
-    const snippet = (hit.kind === 'task' || hit.kind === 'list') && hit.excerpt !== hit.title ? hit.excerpt : '';
-    return {
-      projectId: topicId,
-      projectName: topicName,
-      kind: hit.kind,
-      from: hit.from,
-      title: hit.title,
-      snippet,
-      section: hit.heading,
-      partition: hit.partition,
-      checked: Boolean(hit.checked),
-      topicArchived,
-    };
-  }
-  function searchKindLabel(result: SearchResult): string {
-    if (result.kind === 'task') return result.checked ? $t("已完成") : $t("待办");
-    if (result.kind === 'topic') return $t("主题名");
-    if (result.kind === 'heading') return $t("标题");
-    if (result.kind === 'list') return $t("列表");
-    return $t("段落");
   }
 
   function toggleTopicAggregation(topic: TopicSummary): void {
@@ -2013,8 +1913,8 @@
     menuOpen = false;
     scheduleConfig();
     if (screen === 'all') {
-      if (!excluded) aggregateResults = aggregateResults.filter(item => item.projectId !== topic.id);
-      void updateIndex();
+      if (!excluded) topicIndex.excludeTopic(topic.id);
+      void topicIndex.update();
     }
   }
 
@@ -2023,82 +1923,6 @@
     topicMenu = null;
     menuOpen = false;
     scheduleConfig();
-  }
-
-  async function updateIndex(): Promise<void> {
-    const generation = ++indexGeneration;
-    const runSearch = searchOpen && query.trim().length > 0;
-    const runAggregate = screen === 'all';
-    if (!runSearch && !runAggregate) {
-      if (searchOpen && !query.trim()) { results = []; resultLimit = 100; }
-      indexing = false;
-      return;
-    }
-    indexing = true;
-    const found: SearchResult[] = [];
-    const allFound: AggregateResult[] = [];
-    const candidates = runSearch && includeArchived ? orderedTopics : availableTopics;
-    for (const topic of candidates) {
-      if (generation !== indexGeneration) return;
-      const needsSearch = runSearch && (includeArchived || !topic.archived);
-      const needsAggregate = runAggregate && !topic.archived && !excludedProjectIds.has(topic.id);
-      if (!needsSearch && !needsAggregate) continue;
-      try {
-        if (needsAggregate && !roles.has(topic.id) && !libraryFor(topic.id)) await checkRole(topic.id);
-        if (generation !== indexGeneration) return;
-        const state = sessions.get(topic.id)?.state;
-        const snapshot = state
-          ? { text: state.doc.toString(), anchors: getTaskAnchors(state) }
-          : await portFor(topic.id).read(topic.id);
-        if (generation !== indexGeneration) return;
-        const model = modelForTopic(topic.id, snapshot.text);
-        if (needsSearch) {
-          for (const hit of searchDocument(model, query, { topicName: topic.name, tasksOnly, includeArchived, topicArchived: Boolean(topic.archived) })) {
-            found.push(toSearchResult(topic.id, topic.name, hit, Boolean(topic.archived)));
-          }
-        }
-        if (needsAggregate) {
-          const locked = await lockedTasks(topic.id, snapshot.anchors);
-          if (generation !== indexGeneration) return;
-          const ids = new Map(snapshot.anchors.map(anchor => [anchor.from, anchor.id]));
-          const chain: DocumentModel['headings'] = [];
-          let headingIndex = -1;
-          const resourcePath = topicResourcePath(topicsDir, topic.id);
-          for (const result of searchTasks(model, '', false)) {
-            while (headingIndex + 1 < model.headings.length && model.headings[headingIndex + 1].from < result.from) {
-              const heading = model.headings[++headingIndex];
-              while (chain.length && chain.at(-1)!.level >= heading.level) chain.pop();
-              if (heading.level > 1) chain.push(heading);
-            }
-            const taskId = ids.get(result.from);
-            if (!taskId) continue;
-            allFound.push({
-              taskId,
-              locked: locked.has(taskId),
-              projectId: topic.id,
-              projectName: topic.name,
-              from: result.from,
-              title: result.title,
-              section: chain.at(-1)?.text ?? '',
-              checked: false,
-              model,
-              item: result.item,
-              path: resourcePath,
-              depth: result.depth,
-              ancestorTos: result.ancestorTos,
-              sectionChain: chain.map(({ from, text }) => ({ from, text })),
-            });
-          }
-        }
-      } catch { }
-      await new Promise(resolve => setTimeout(resolve, 0));
-    }
-    if (generation === indexGeneration) {
-      if (runSearch) { results = found; resultLimit = 100; }
-      else if (searchOpen && !query.trim()) { results = []; resultLimit = 100; }
-      if (runAggregate) aggregateResults = allFound;
-      indexing = false;
-    }
   }
 
   async function locate(result: SearchResult | TaskResult): Promise<void> {
@@ -2142,7 +1966,7 @@
     if (disposed || signedOut || currentLibrary !== library) return;
     const ids = new Set(selected.map(topic => library ? library.virtualId(topic) : topic));
     for (const id of ids) {
-      indexCache.delete(id);
+      topicIndex.invalidate(id);
       await sessions.get(id)?.saver.checkExternal();
     }
     if ([...ids].some(id => !sessions.has(id))) {
@@ -2150,7 +1974,7 @@
         if (ids.has(summary.id) && !sessions.has(summary.id)) upsertTopicSummary(summary);
       }
     }
-    scheduleIndex();
+    topicIndex.schedule();
   }
 
   function topicTitle(topic: TopicSummary): string {
@@ -2253,7 +2077,7 @@
 
   async function openGuideStep(id: GuideStep) {
     if (compact) sidebar = false;
-    searchOpen = false;
+    topicIndex.closeSearch();
     if (id === 'cli' || id === 'skill') {
       openDialog('settings');
       settingsTarget = id;
@@ -2341,7 +2165,7 @@
     topicActionBusy = true;
     try {
       await updateTopicMetadata(target.id, { name: nextName, icon: target.icon ?? null, archived: target.archived });
-      dialog = null; renameTarget = null; version += 1; scheduleIndex();
+      dialog = null; renameTarget = null; version += 1; topicIndex.schedule();
     } catch (error) {
       notify(errorMessage(error));
     } finally {
@@ -2394,7 +2218,7 @@
       ++openGeneration;
       session?.saver.dispose(); sessions.delete(topic.id);
       pendingEdits = pendingEdits.filter(id => id !== topic.id);
-      indexCache.delete(topic.id);
+      topicIndex.invalidate(topic.id);
       if (!archive) {
         topicSummaries = topicSummaries.filter(item => item.id !== topic.id);
         delete config.projectViews[topic.id];
@@ -2417,9 +2241,7 @@
         if (config.activeTopicId === topic.id) config.activeTopicId = null;
       }
       dialog = null; removeTarget = null;
-      ++indexGeneration;
-      results = results.filter(item => item.projectId !== topic.id);
-      aggregateResults = aggregateResults.filter(item => item.projectId !== topic.id);
+      topicIndex.retireTopic(topic.id);
       topicActionBusy = false;
       const next = availableTopics[0];
       if (replaceActive && screen === 'project') {
@@ -2427,7 +2249,7 @@
         else await openBlankDraft();
       }
       await persistConfig();
-      scheduleIndex();
+      topicIndex.schedule();
     } catch (error) {
       notify(errorMessage(error));
     } finally { topicActionBusy = false; }
@@ -2442,7 +2264,7 @@
     topicActionBusy = true;
     try {
       const updated = await updateTopicMetadata(topic.id, { name: topic.name, icon: topic.icon ?? null, archived: false });
-      scheduleIndex();
+      topicIndex.schedule();
       if (!active || (!active.saver.isPersisted && !active.saver.hasLocalChanges)) {
         topicActionBusy = false;
         dialog = null;
@@ -2547,7 +2369,7 @@
 
   async function finishBatchImport(importedTopics: TopicDocument[], importedIntoCurrentLibrary: boolean, failedMessages: string[]): Promise<void> {
     await persistConfig();
-    scheduleIndex();
+    topicIndex.schedule();
 
     const firstOpenable = importedTopics.find(doc => !doc.archived);
     if (importedTopics.length && currentLibrary && !importedIntoCurrentLibrary) {
@@ -2636,7 +2458,7 @@
     setSidebarView('nav');
     expandSidebar();
     projectSearchOpen = true;
-    searchOpen = false;
+    topicIndex.closeSearch();
     void tick().then(() => document.getElementById('project-filter')?.focus());
   }
 
@@ -2650,7 +2472,7 @@
     if (!mobile) return;
     return registerDrawerGestures({
       isOpen: () => sidebar,
-      blocked: () => !booted || !!dialog || !!canvasSession || menuOpen || searchOpen || !!crumbMenu || updateInstalling || topicActionBusy || backupBusy,
+      blocked: () => !booted || !!dialog || !!canvasSession || menuOpen || topicIndex.searchOpen || !!crumbMenu || updateInstalling || topicActionBusy || backupBusy,
       setOpen: open => open ? expandSidebar() : closeSidebar(),
     });
   });
@@ -2711,7 +2533,7 @@
     if (!(target instanceof Element)) return;
     let dismissed = false;
     if (projectSearchOpen && !target.closest('[data-project-search]')) { closeProjectSearch(); dismissed = true; }
-    if (searchOpen && !target.closest('[data-global-search]')) { searchOpen = false; dismissed = true; }
+    if (topicIndex.searchOpen && !target.closest('[data-global-search]')) { topicIndex.closeSearch(); dismissed = true; }
     if (menuOpen && !target.closest('[data-more-menu]')) { menuOpen = false; dismissed = true; }
     if (topicMenu && !target.closest('[data-project-menu]')) { topicMenu = null; dismissed = true; }
     if (crumbMenu && !target.closest('[data-crumb-menu]')) { crumbMenu = null; dismissed = true; }
@@ -2723,7 +2545,7 @@
     if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
     if (updateInstalling || topicActionBusy || importBusy || backupBusy) { event.preventDefault(); return; }
     if (event.isComposing || event.target instanceof Element && event.target.closest('.fm-task-comments')) return;
-    if (event.key === 'Escape') { closeTopicMenu(); dialog = null; searchOpen = false; closeProjectSearch(); menuOpen = false; crumbMenu = null; aggregateGroupPrompt = null; return; }
+    if (event.key === 'Escape') { closeTopicMenu(); dialog = null; topicIndex.closeSearch(); closeProjectSearch(); menuOpen = false; crumbMenu = null; topicIndex.clearPrompt(); return; }
     if (!(event.ctrlKey || event.metaKey)) return;
     if (event.key.toLowerCase() === 'n' && !event.shiftKey && !event.altKey) {
       if (dialog || screen !== 'project' || !active || !editor || editor.view.composing) return;
@@ -2734,7 +2556,7 @@
     }
     if (event.key.toLowerCase() === 's') { event.preventDefault(); void save(); }
     if (event.key.toLowerCase() === 'p') { event.preventDefault(); openProjectSearch(); }
-    if (event.key.toLowerCase() === 'f' && event.shiftKey) { event.preventDefault(); closeProjectSearch(); searchOpen = true; scheduleIndex(); void tick().then(() => document.getElementById('global-search')?.focus()); }
+    if (event.key.toLowerCase() === 'f' && event.shiftKey) { event.preventDefault(); closeProjectSearch(); topicIndex.searchOpen = true; topicIndex.schedule(); void tick().then(() => document.getElementById('global-search')?.focus()); }
   }
 
   onMount(() => {
@@ -2829,7 +2651,7 @@
               if (back) { back.click(); return; }
             }
             if (dialog) { if (!topicActionBusy) dialog = null; return; }
-            if (searchOpen) { searchOpen = false; return; }
+            if (topicIndex.searchOpen) { topicIndex.closeSearch(); return; }
             if (sidebar) { sidebar = false; return; }
             void (async () => {
               captureUI();
@@ -2943,9 +2765,10 @@
       live?.stop();
       currentLibrary?.offline.pause();
       rows?.destroy();
-      ++openGeneration; ++indexGeneration;
+      ++openGeneration;
+      topicIndex.cancel();
       disposed = true; unlistenClose(); unlistenBack(); unlistenRestore(); unlistenAgentRegistration(); windowMaterial.dispose(); window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('focus', focus);
-      clearTimeout(searchTimer); clearTimeout(configTimer);
+      clearTimeout(configTimer);
       updater?.dispose();
       discardUntouchedDraft();
       for (const session of sessions.values()) { session.saver.dispose(); }
@@ -3030,7 +2853,7 @@
     {#if !cardMode}
     <header class="topbar" data-tauri-drag-region={desktop ? true : undefined}>
       <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider" aria-hidden="true">›</span>{#if screen === 'project' && showServiceUnreachable}<strong>{currentService.label}</strong>{:else if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t('全部待办') : screen === 'assignments' ? $t('委托列表') : $t('欢迎')}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges && !showServiceUnreachable}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
-      <div class="top-actions"><button class="search-button" data-global-search aria-expanded={searchOpen} onclick={() => { searchOpen = !searchOpen; scheduleIndex(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
+      <div class="top-actions"><button class="search-button" data-global-search aria-expanded={topicIndex.searchOpen} onclick={() => { topicIndex.searchOpen = !topicIndex.searchOpen; topicIndex.schedule(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
       {#if menuOpen}
         {@const currentTopic = screen === 'project' && activePersisted ? activeTopic : null}
         {@const showNavigationActions = !sidebar || outlineVisible}
@@ -3084,14 +2907,8 @@
     </header>
     {/if}
 
-    {#if searchOpen}
-      <section class="search-panel" data-global-search aria-label={$t("跨主题搜索")}>
-        <div class="search-row"><input id="global-search" aria-label={$t("搜索所有主题")} placeholder={$t("搜索任务和正文…")} bind:value={query} /><button class="icon-button" aria-label={$t("关闭搜索")} onclick={() => searchOpen = false}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
-        <div class="search-filters"><label class="check-label"><input type="checkbox" bind:checked={tasksOnly}/> {$t("只搜待办")}</label><label class="check-label"><input type="checkbox" bind:checked={includeArchived}/> {$t("包含归档")}</label></div>
-        {#if query.trim()}
-          <div class="search-results">{#each results.slice(0, resultLimit) as result}<button class="search-result" onclick={() => locate(result)}><span class="search-result-head"><span class="search-kind">{searchKindLabel(result)}</span><span class="search-title">{result.title}</span></span>{#if result.snippet}<span class="search-excerpt">{result.snippet}</span>{/if}<small class="search-meta"><span>{result.projectName}</span>{#if result.section}<span>{result.section}</span>{/if}{#if result.topicArchived || result.partition === 'archive'}<span>{$t("已归档")}</span>{/if}</small></button>{:else}<p class="muted">{indexing ? $t("正在搜索…") : $t(tasksOnly ? "没有匹配的任务" : "没有匹配的内容")}</p>{/each}{#if resultLimit < results.length}<button class="load-more" onclick={() => resultLimit += 100}>{$t('显示更多（还有 {count} 条）', { count: results.length - resultLimit })}</button>{/if}</div>
-        {/if}
-      </section>
+    {#if topicIndex.searchOpen}
+      <SearchPanel index={topicIndex} onLocate={locate} />
     {/if}
 
     {#if screen === 'project' && !cardMode && !showServiceUnreachable && !signedOut}
@@ -3124,38 +2941,8 @@
     {/if}
     <div class="editor-region" class:offscreen={screen !== 'project' || !active || !!fatal || showServiceUnreachable} bind:this={editorHost}></div>
     {#if !showServiceUnreachable && screen === 'all'}
-      <section class="workspace-list aggregate"><h1>{$t("全部待办")}<span>{aggregateResults.length}</span></h1>
-        {#each aggregatedTopics as topic}
-          {@const topicResults = aggregateResults.filter(result => result.projectId === topic.id)}
-          {@const limit = aggregateLimits[topic.id] ?? 100}
-          {@const visibleResults = topicResults.slice(0, limit)}
-          {#if topicResults.length}
-            <section class="aggregate-group">
-              <h2>{topic.name}<span>{topicResults.length}</span></h2>
-              {#each visibleResults as result, index}
-                {@const headings = aggregateHeadings(visibleResults, index)}
-                {#each headings as heading}
-                  <h3 class="aggregate-section-heading" style:--depth={heading.depth}><span>{heading.text}</span></h3>
-                {/each}
-                <div class="aggregate-task" class:aggregate-section-task={result.sectionChain.length > 0} class:aggregate-nested={result.depth > 0} style:--depth={aggregateDepth(result)}>
-                  {#each aggregateGuides(visibleResults, index) as guide}<i class="task-guide" class:task-guide-end={!guide.continues} class:task-guide-drop={guide.drop} style:--level={guide.level} aria-hidden="true"></i>{/each}
-                  <button type="button" class="aggregate-checkbox" disabled={result.locked || !editable(result.projectId)} role="checkbox" aria-checked="false" aria-label={$t("完成任务：{title}", { title: result.title })} onclick={() => void toggleAggregateTask(result)}></button>
-                  <button type="button" class="aggregate-jump" aria-label={result.title} onclick={() => void locate(result)}><span class="aggregate-content"><span class="aggregate-title" use:taskTitle={result}></span></span><svg class="result-arrow" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 15 15 5M5 5h10v10"/></svg></button>
-                </div>
-                {#if aggregateGroupPrompt && aggregateGroupPrompt.projectId === result.projectId && aggregateGroupPrompt.taskId === result.taskId}
-                  <div class="aggregate-group-prompt" role="status" style:--depth={aggregateDepth(result)}>
-                    <span>{$t('还有未完成子任务')}</span>
-                    <button type="button" class="aggregate-group-confirm" onclick={() => void toggleAggregateTask(result, true)}>{$t('完成整组')}</button>
-                    <button type="button" onclick={() => aggregateGroupPrompt = null}>{$t('取消')}</button>
-                  </div>
-                {/if}
-              {/each}
-              {#if topicResults.length > limit}<button class="load-more" onclick={() => aggregateLimits[topic.id] = limit + 100}>{$t('显示更多（还有 {count} 条）', { count: topicResults.length - limit })}</button>{/if}
-            </section>
-          {/if}
-        {/each}
-        {#if !aggregateResults.length}<p class="all-clear">{indexing ? $t("正在读取主题…") : $t("暂时没有待办。给自己留一点空闲。")}</p>{/if}
-      </section>
+      <AggregateView index={topicIndex} topics={aggregatedTopics} {native} {editable}
+        resolveRemoteResource={resolveResource} onToggleTask={toggleAggregateTask} onLocate={locate} />
     {:else if !showServiceUnreachable && screen === 'assignments'}
       <section class="workspace-list assignments" aria-labelledby="assignment-heading">
         <header class="assignment-heading">

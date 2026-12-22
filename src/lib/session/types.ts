@@ -1,6 +1,6 @@
 import type { EditorState } from '@codemirror/state';
 import type { Project, ProjectView } from '../contracts';
-import type { DocumentPartition, DocumentSearchKind } from '../markdown';
+import type { DocumentModel, DocumentPartition, DocumentSearchKind, ListItem } from '../markdown';
 import type { TopicSummary } from '../topics';
 import type { SaveCoordinator, SaveStatus } from './save-coordinator';
 
@@ -25,6 +25,12 @@ export interface ProjectSession {
 }
 
 export interface TaskResult { projectId: string; projectName: string; from: number; title: string; section: string; checked: boolean }
+
+export type AggregateResult = TaskResult & {
+  model: DocumentModel; item: ListItem; path: string; taskId: string; locked: boolean;
+  sectionChain: { from: number; text: string }[];
+  depth: number; ancestorTos: number[];
+};
 
 export interface SearchResult {
   projectId: string;
