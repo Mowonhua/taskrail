@@ -3293,6 +3293,7 @@ describe('主界面多服务接线', () => {
       requests.push(action);
       if (action === 'service_info') {
         await finishConnection;
+        if (offline) throw { code: 'TOPIC_NETWORK', message: '断网' };
         return { serviceId: '80cf1066-9cf5-4914-93e9-ea09d08cc16d', registration: 'invite' };
       }
       if (action === 'login') {
@@ -3898,6 +3899,52 @@ describe('主界面多服务接线', () => {
     expect(copy.anchors[0].id).not.toBe(original.anchors[0].id);
     expect(await topicStore.read(firstTopic.id)).toEqual(original);
     expect(requests.filter(name => name === 'create_topic')).toHaveLength(1);
+  });
+
+  it('选择远程服务但不可达时展示不可达页，可快捷跳转服务设置、切回本机或重试恢复', async () => {
+    await connect();
+    offline = true;
+    await remount();
+    await vi.waitFor(() => expect(document.querySelector('.service-unreachable')).not.toBeNull());
+    const unreachable = document.querySelector('.service-unreachable')!;
+    expect(unreachable.textContent).toContain('service.example');
+    expect(unreachable.textContent).toContain(url);
+    expect(document.querySelector('.viewbar')).toBeNull();
+    expect(document.querySelector('.editor-region')?.classList.contains('offscreen')).toBe(true);
+
+    button('前往服务设置').click(); await tick();
+    expect(button('服务').getAttribute('aria-current')).toBe('page');
+    expect(currentServiceRow()).toContain('service.example');
+    button('切换').click();
+    await waitForLocalTopics();
+    button('关闭对话框').click(); await tick();
+    expect(document.querySelector('.service-unreachable')).toBeNull();
+    expect(document.querySelector('.editor-region')?.classList.contains('offscreen')).toBe(false);
+
+    await openServices();
+    button('切换').click();
+    await vi.waitFor(() => expect(currentServiceRow()).toContain('service.example'));
+    button('关闭对话框').click(); await tick();
+    await vi.waitFor(() => expect(document.querySelector('.service-unreachable')).not.toBeNull());
+
+    offline = false;
+    button('重新连接').click();
+    await vi.waitFor(() => expect(document.querySelector('.service-unreachable')).toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('.project-list button[data-topic-id^="r_"]')).not.toBeNull());
+  });
+
+  it('未登录远端服务不可达时展示不可达页而非弹出登录表单，并可快捷前往服务设置', async () => {
+    await openServices();
+    await addService();
+    await vi.waitFor(() => expect(document.querySelector('.tr-auth-form input[type=password]')).not.toBeNull());
+    offline = true;
+    await unmount(mounted!);
+    mounted = mount(App, { target: container });
+    await vi.waitFor(() => expect(document.querySelector('.service-unreachable')).not.toBeNull());
+    expect(document.querySelector('.tr-auth-form')).toBeNull();
+    expect(document.querySelector('.service-unreachable')?.textContent).toContain(url);
+    button('前往服务设置').click(); await tick();
+    expect(button('服务').getAttribute('aria-current')).toBe('page');
   });
 });
 

@@ -99,6 +99,7 @@ export class OfflineTopicPort implements TopicPort {
   pause() {
     this.generation++;
     this.baselines.clear();
+    this.offline = undefined;
   }
 
   async dispose() {

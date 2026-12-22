@@ -6,7 +6,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
-    AccountAvatar, AgentPanel, ServicePanel, SharePanel,
+    AccountAvatar, AgentPanel, ServicePanel, ServiceUnreachable, SharePanel,
     createLocalConnection, describeService, fetchProfile, fetchTopicRole, LOCAL_CONNECTION_ID, serviceScopeKey, localClient,
     listAgents, type Profile, type Role, type ServiceConnection,
   } from './lib/collaboration';
@@ -120,11 +120,16 @@
   const localConnection = $derived(localProfile ? createLocalConnection(localProfile, $t('本机内嵌')) : null);
   const services = $derived(localConnection ? [localConnection, ...connections] : connections);
   const currentService = $derived(directory.entries.find(item => item.id === directory.current)!);
+  const isRemoteService = $derived(currentService.id !== LOCAL_CONNECTION_ID);
   const activeAccountId = $derived(currentService.account ?? '');
   const libraries = new SvelteMap<string, ServiceTopics>();
   const currentLibrary = $derived([...libraries.values()].find(item => item.connectionId === activeAccountId));
   const signedOut = $derived(native && activeAccountId !== LOCAL_CONNECTION_ID && !currentLibrary);
   const selectedConnection = $derived(signedOut ? undefined : services.find(item => item.id === activeAccountId));
+  let signedOutUnreachable = $state(false);
+  let remoteTopicUnavailable = $state.raw<TopicSummary | null>(null);
+  let retryingRemote = $state(false);
+  let remoteProbeTicket: symbol | undefined;
   const roles = new SvelteMap<string, Role>();
   const refreshes = new Map<string, symbol>();
   let serviceTarget = $state.raw<TopicSummary | null>(null);
@@ -143,7 +148,7 @@
   let config = $state<AppConfig>({ projects: [], activeProjectId: null, activeTopicId: null, preferences: { ...defaultPreferences }, projectViews: {} });
   const guide = $derived(config.onboarding);
   const guideFinished = $derived(steps.every(step => guide?.completed.includes(step.id)));
-  let settingsTarget = $state<'cli' | 'skill' | 'agents' | 'appearance'>('appearance');
+  let settingsTarget = $state<'cli' | 'skill' | 'agents' | 'services' | 'appearance'>('appearance');
   let ready = $state(false);
   let configReady = $state(false);
   let booted = $state(false);
@@ -284,7 +289,6 @@
     const missing = missingLegacyKeys;
     return missing ? unimportedLegacySources.filter(source => !missing.has(source.key)) : [];
   });
-  const showLegacyBanner = $derived(booted && !signedOut && !fatal && !config.legacyMigrationDismissed && availableLegacySources.length > 0);
   const selectedImportCount = $derived(
     selectedLegacyKeys.filter(key => unimportedLegacySources.some(source => source.key === key)).length
     + pendingImportFiles.filter(file => file.checked).length,
@@ -308,6 +312,21 @@
   });
 
   const offlineServices = new SvelteSet<string>();
+  const remoteOffline = $derived(
+    native && isRemoteService && (signedOut ? signedOutUnreachable : !!currentLibrary && offlineServices.has(currentLibrary.prefix)),
+  );
+  const hasCachedActiveTopic = $derived(
+    !remoteTopicUnavailable && !!active && (active.saver.isPersisted || active.saver.hasLocalChanges),
+  );
+  const showServiceUnreachable = $derived(
+    remoteOffline && (
+      signedOut
+      || (screen === 'project' && !hasCachedActiveTopic)
+      || screen === 'assignments'
+      || (screen === 'all' && aggregatedTopics.length === 0)
+    ),
+  );
+  const showLegacyBanner = $derived(booted && !signedOut && !fatal && !showServiceUnreachable && !config.legacyMigrationDismissed && availableLegacySources.length > 0);
   const conflicts = new SvelteMap<string, { local: TopicDocument; external: TopicDocument }>();
   const conflict = $derived(activeTopic && conflicts.get(activeTopic.id));
   const liveSession = $derived.by(() => {
@@ -797,6 +816,10 @@
     projectFilter = '';
     query = '';
     pendingResume = undefined;
+    remoteProbeTicket = undefined;
+    signedOutUnreachable = false;
+    remoteTopicUnavailable = null;
+    retryingRemote = false;
     const ids = new Set([...sessions.keys(), ...topicSummaries.map(item => item.id)]);
     if (active) ids.add(active.topic.id);
     const wasOpen = sidebar;
@@ -805,6 +828,7 @@
       editor?.destroy();
       editor = undefined;
       screen = 'project';
+      if (isRemoteService) void probeSignedOutService(currentService, false);
     } else if (!active && screen === 'project') {
       await openBlankDraft();
     }
@@ -1024,6 +1048,67 @@
     }).catch(error => { if (!disposed) notify(errorMessage(error)); });
   }
 
+  async function probeSignedOutService(entry: ServiceEntry, openProfileOnReachable: boolean): Promise<boolean> {
+    if (!native || entry.id === LOCAL_CONNECTION_ID) return true;
+    const ticket = Symbol();
+    remoteProbeTicket = ticket;
+    const current = () => !disposed && remoteProbeTicket === ticket && currentService.id === entry.id
+      && sameEndpoint(currentService, entry) && signedOut;
+    try {
+      await describeService(entry);
+      if (!current()) return false;
+      signedOutUnreachable = false;
+      if (openProfileOnReachable && !dialog) openDialog('profile');
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      if (topicErrorCode(error) === 'TOPIC_NETWORK') signedOutUnreachable = true;
+      return false;
+    }
+  }
+
+  function openServiceSettings(): void {
+    openDialog('settings');
+    settingsTarget = 'services';
+  }
+
+  async function retryRemoteService(): Promise<void> {
+    if (retryingRemote || !native || !isRemoteService) return;
+    const entry = currentService;
+    const connection = selectedConnection;
+    const library = currentLibrary;
+    const targetTopic = remoteTopicUnavailable;
+    retryingRemote = true;
+    try {
+      if (signedOut) {
+        await probeSignedOutService(entry, true);
+        return;
+      }
+      if (!connection || !library) return;
+      await refreshService(connection);
+      if (disposed || currentLibrary !== library || offlineServices.has(library.prefix)) return;
+      if (targetTopic && topicSummaries.some(item => item.id === targetTopic.id)) {
+        remoteTopicUnavailable = null;
+        await openTopic(targetTopic);
+      } else if (screen === 'project' && !hasCachedActiveTopic) {
+        remoteTopicUnavailable = null;
+        const resumeId = config.lastTopicByScope?.[library.prefix];
+        const candidate = availableTopics.find(item => item.id === resumeId);
+        if (candidate) await openTopic(candidate, undefined, undefined, { resume: true });
+        else await openBlankDraft();
+      } else if (screen === 'all') {
+        remoteTopicUnavailable = null;
+        void updateIndex();
+      } else {
+        remoteTopicUnavailable = null;
+      }
+    } catch (error) {
+      if (!disposed && topicErrorCode(error) !== 'TOPIC_NETWORK') notify(errorMessage(error));
+    } finally {
+      retryingRemote = false;
+    }
+  }
+
   $effect(() => {
     const pending = pendingResume;
     if (!pending || dialog) return;
@@ -1096,7 +1181,7 @@
     const archived = model.tasks.filter(item => taskIsArchived(model, item)).length;
     return { todo: model.tasks.length - archived, archive: archived };
   });
-  const outlineVisible = $derived(sidebarView === 'outline' && screen === 'project' && !!active);
+  const outlineVisible = $derived(sidebarView === 'outline' && screen === 'project' && !!active && !showServiceUnreachable);
   const outlineItems = $derived.by(() => {
     void version;
     if (!active || !editor) return [];
@@ -1477,16 +1562,17 @@
 
   async function openBlankDraft(): Promise<void> {
     if (signedOut) {
-      if (!settingsDialog) openDialog('profile');
+      if (!signedOutUnreachable && !settingsDialog) openDialog('profile');
       return;
     }
     if (compact) sidebar = false;
     if (topicActionBusy && active) return;
     ++openGeneration;
+    remoteTopicUnavailable = null;
     menuOpen = false; topicMenu = null; crumbMenu = null; searchOpen = false; toast = null; fatal = ''; screen = 'project';
     if (active && !active.saver.isPersisted && !active.saver.hasLocalChanges) {
       await tick();
-      editor?.view.focus();
+      if (!showServiceUnreachable) editor?.view.focus();
       return;
     }
     const generation = openGeneration;
@@ -1515,7 +1601,7 @@
     switching = false;
     version += 1;
     await tick();
-    if (generation === openGeneration) editor?.view.focus();
+    if (generation === openGeneration && !showServiceUnreachable) editor?.view.focus();
   }
 
   function createTopicSaver(
@@ -1609,6 +1695,7 @@
     if (backupBusy || backupController?.writebackBlocked) return;
     const generation = ++openGeneration;
     captureUI();
+    remoteTopicUnavailable = null;
     screen = 'project'; fatal = ''; menuOpen = false; toast = null;
     try {
       const session = await runWithTopicLock(topic.id, async () => {
@@ -1652,7 +1739,12 @@
       captureUI(); version += 1;
     } catch (error) {
       if (generation !== openGeneration) return;
-      switching = false; fatal = errorMessage(error);
+      switching = false;
+      if (isRemoteService && topicErrorCode(error) === 'TOPIC_NETWORK') {
+        remoteTopicUnavailable = topic;
+        return;
+      }
+      fatal = errorMessage(error);
     }
   }
 
@@ -2902,13 +2994,14 @@
         const initialTopic = availableTopics.find(item => item.id === resumeId) ?? availableTopics[0];
         try {
           if (initialTopic) await openTopic(initialTopic);
-          else await openBlankDraft();
+          else if (!(signedOut && isRemoteService)) await openBlankDraft();
         } finally {
           if (!disposed) booted = true;
         }
         await revealDesktopWindow();
         if (native && !disposed) {
           if (currentLibrary && selectedConnection) resumeRemoteTopic(selectedConnection, resumeId);
+          else if (signedOut && isRemoteService) void probeSignedOutService(currentService, true);
           void fetchProfile().then(profile => {
             if (!disposed && profile.kind === 'user') localProfile = profile;
           }).catch(error => notify(errorMessage(error)));
@@ -3023,7 +3116,8 @@
     const visibility = () => { if (document.hidden) beforeUnload(); };
     const online = () => {
       if (!backupBusy && !backupController?.writebackBlocked) {
-        if (currentLibrary) replay(currentLibrary);
+        if (showServiceUnreachable) void retryRemoteService();
+        else if (currentLibrary) replay(currentLibrary);
       }
     };
     localClient.onMissingImages = warnMissingImages;
@@ -3129,13 +3223,13 @@
     {/if}
     {#if !cardMode}
     <header class="topbar" data-tauri-drag-region={desktop ? true : undefined}>
-      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider" aria-hidden="true">›</span>{#if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t('全部待办') : screen === 'assignments' ? $t('委托列表') : $t('欢迎')}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
+      <div class="breadcrumb" data-tauri-drag-region={desktop ? true : undefined}>{#if !sidebar}<button class="icon-button" aria-label={$t("展开主题导航")} onclick={expandSidebar}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h10M5 10h10M5 14h10"/></svg></button>{/if}<span class="crumb-label">{$t("工作空间")}</span><span class="crumb-divider" aria-hidden="true">›</span>{#if screen === 'project' && showServiceUnreachable}<strong>{currentService.label}</strong>{:else if screen === 'project' && activeTopic}<button class="crumb-project" data-crumb-menu aria-label={$t("切换主题")} title={$t("切换主题")} aria-expanded={!!crumbMenu} onclick={showCrumbMenu}><span>{activeTopic.name}</span><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button>{:else}<strong>{screen === 'all' ? $t('全部待办') : screen === 'assignments' ? $t('委托列表') : $t('欢迎')}</strong>{/if}{#if screen === 'project' && hasUnsavedChanges && !showServiceUnreachable}<span class="unsaved-mark" role="status" aria-label={$t("未保存")} title={$t("未保存")}>*</span>{/if}</div>
       <div class="top-actions"><button class="search-button" data-global-search aria-expanded={searchOpen} onclick={() => { searchOpen = !searchOpen; scheduleIndex(); void tick().then(() => document.getElementById('global-search')?.focus()); }}><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m12 12 5 5" stroke="currentColor" stroke-width="1.7"/></svg>{$t("搜索")}<span class="key-hint">Ctrl ⇧ F</span></button><button class="icon-button" data-more-menu aria-label={$t("更多操作")} aria-expanded={menuOpen} onclick={() => menuOpen = !menuOpen}><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="16" cy="10" r="1.5"/></svg></button>{#if desktop}<WindowControls onerror={notify} />{/if}</div>
       {#if menuOpen}
         {@const currentTopic = screen === 'project' && activePersisted ? activeTopic : null}
         {@const showNavigationActions = !sidebar || outlineVisible}
         <div class="dropdown" data-more-menu role="menu">
-          {#if screen === 'project' && active && writable}
+          {#if screen === 'project' && active && writable && !showServiceUnreachable}
             {#if activePersisted}
               <button role="menuitem" onclick={() => { menuOpen = false; void save(); }}>{$t("保存")} <kbd>Ctrl S</kbd></button>
             {/if}
@@ -3194,7 +3288,7 @@
       </section>
     {/if}
 
-    {#if screen === 'project' && !cardMode}
+    {#if screen === 'project' && !cardMode && !showServiceUnreachable && !signedOut}
       <div class="viewbar"><div class="tabs" aria-label={$t("文档视图")}>{#each [['todo',$t("正文"),counts.todo],['archive',$t("归档"),counts.archive]] as tab}<button class:tab-active={previewMode === tab[0]} onclick={() => setMode(tab[0] as ViewMode)}>{tab[1]}{#if tab[2] !== null}<span>{tab[2]}</span>{/if}</button>{/each}</div></div>
     {/if}
 
@@ -3211,11 +3305,19 @@
       </div>
     {/if}
 
-    {#if signedOut && screen === 'project'}
+    {#if showServiceUnreachable}
+      <ServiceUnreachable
+        label={currentService.label}
+        url={currentService.url}
+        retrying={retryingRemote}
+        onRetry={() => void retryRemoteService()}
+        onOpenSettings={openServiceSettings}
+      />
+    {:else if signedOut && screen === 'project'}
       <section class="workspace-list"><button class="primary" onclick={() => openDialog('profile')}>{$t('登录')}</button></section>
     {/if}
-    <div class="editor-region" class:offscreen={screen !== 'project' || !active || !!fatal} bind:this={editorHost}></div>
-    {#if screen === 'all'}
+    <div class="editor-region" class:offscreen={screen !== 'project' || !active || !!fatal || showServiceUnreachable} bind:this={editorHost}></div>
+    {#if !showServiceUnreachable && screen === 'all'}
       <section class="workspace-list aggregate"><h1>{$t("全部待办")}<span>{aggregateResults.length}</span></h1>
         {#each aggregatedTopics as topic}
           {@const topicResults = aggregateResults.filter(result => result.projectId === topic.id)}
@@ -3248,7 +3350,7 @@
         {/each}
         {#if !aggregateResults.length}<p class="all-clear">{indexing ? $t("正在读取主题…") : $t("暂时没有待办。给自己留一点空闲。")}</p>{/if}
       </section>
-    {:else if screen === 'assignments'}
+    {:else if !showServiceUnreachable && screen === 'assignments'}
       <section class="workspace-list assignments" aria-labelledby="assignment-heading">
         <header class="assignment-heading">
           <h1 id="assignment-heading">{$t('委托列表')}</h1>
@@ -3265,7 +3367,7 @@
         {/if}
       </section>
     {/if}
-    {#if mobile && active && writable && screen === 'project'}
+    {#if mobile && active && writable && screen === 'project' && !showServiceUnreachable}
       <div class="mobile-edit-tools" role="toolbar" aria-label="编辑操作">
         {#each [['task','新增任务'],['outdent','减少缩进'],['indent','增加缩进'],['up','上移'],['down','下移'],['undo','撤销'],['redo','重做']] as action}
           <button aria-label={action[1]} title={action[1]} onpointerdown={event => event.preventDefault()} onclick={() => editor?.mobileCommand(action[0] as 'task' | 'indent' | 'outdent' | 'up' | 'down' | 'undo' | 'redo')}>
@@ -3287,21 +3389,21 @@
         <footer class="statusbar" data-tauri-drag-region={desktop && cardMode ? true : undefined}>
           <div class="statusbar-actions">
             {#if screen === 'project'}
-              <button class="source-button" class:source-active={mode === 'source'} aria-label={mode === 'source' ? $t("返回预览") : $t("查看源码")} title={mode === 'source' ? $t("返回预览") : $t("查看源码")} aria-pressed={mode === 'source'} disabled={!active} onclick={toggleSource}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 5-4 5 4 5m8-10 4 5-4 5M12 3 8 17"/></svg></button>
-              <button class="outline-button" class:outline-active={outlineVisible} aria-label={outlineVisible ? $t("返回导航") : $t("大纲目录")} title={outlineVisible ? $t("返回导航") : $t("大纲目录")} aria-pressed={outlineVisible} disabled={!active} onclick={toggleOutlineView}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5h.01M3.5 10h.01M3.5 14.5h.01M8 5.5h8.5M8 10h8.5M8 14.5h8.5"/></svg></button>
+              <button class="source-button" class:source-active={mode === 'source'} aria-label={mode === 'source' ? $t("返回预览") : $t("查看源码")} title={mode === 'source' ? $t("返回预览") : $t("查看源码")} aria-pressed={mode === 'source'} disabled={!active || showServiceUnreachable} onclick={toggleSource}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 5-4 5 4 5m8-10 4 5-4 5M12 3 8 17"/></svg></button>
+              <button class="outline-button" class:outline-active={outlineVisible} aria-label={outlineVisible ? $t("返回导航") : $t("大纲目录")} title={outlineVisible ? $t("返回导航") : $t("大纲目录")} aria-pressed={outlineVisible} disabled={!active || showServiceUnreachable} onclick={toggleOutlineView}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5.5h.01M3.5 10h.01M3.5 14.5h.01M8 5.5h8.5M8 10h8.5M8 14.5h8.5"/></svg></button>
             {/if}
             {#if !mobile}<button class="card-button" aria-label={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} title={cardMode ? $t("退出卡片模式") : $t("进入卡片模式")} aria-pressed={cardMode} disabled={cardTransitioning} onclick={toggleCardMode}><svg width="17" height="19" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="13" height="19" rx="2"/><path d="M7 7h6M7 11h6M7 15h3"/></svg></button>{/if}
           </div>
-          {#if screen === 'project' && activeTopic && offline}
+          {#if screen === 'project' && activeTopic && offline && !showServiceUnreachable}
             <span role="status">{$t(activeTopic.revision < 0 ? '已保存到本机，等待同步' : '离线')}</span>
           {/if}
           {#if desktop && updateNotice}
             <button onclick={() => openDialog('updates')}>{updateNotice}{updateDownloadSize}</button>
           {/if}
           {#if mobile}
-            <span>{$t('{count} 字', { count: characterCount })}</span>
+            {#if !showServiceUnreachable}<span>{$t('{count} 字', { count: characterCount })}</span>{/if}
           {:else}
-            <button aria-label={$t("快捷键")} onclick={() => openDialog('help')}>{#if screen === 'project' && active}{$t('{count} 字', { count: characterCount })}{:else}{$t("快捷键")}{/if}</button>
+            <button aria-label={$t("快捷键")} onclick={() => openDialog('help')}>{#if screen === 'project' && active && !showServiceUnreachable}{$t('{count} 字', { count: characterCount })}{:else}{$t("快捷键")}{/if}</button>
           {/if}
         </footer>
       </div>
