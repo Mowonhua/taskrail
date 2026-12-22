@@ -956,13 +956,12 @@
     config.preferences.themeId = 'paper';
   }
 
-  /** 桌面 WebView 不依赖浏览器下载行为，必须经系统对话框与文件端口保存；取消不写入，失败保留错误反馈。 */
   async function exportThemeTemplate(): Promise<void> {
     if (themeExportBusy) return;
     themeExportBusy = true;
     const template = { ...selectedTheme, id: `custom-${selectedTheme.id}`.slice(0, 64), name: $t("{name}（自制）", { name: selectedTheme.name }).slice(0, 80) };
     try {
-      const saved = await exportThemeTemplateFile({
+      const result = await exportThemeTemplateFile({
         text: JSON.stringify(template, null, 2),
         name: `${template.id}.json`,
         files,
@@ -971,7 +970,7 @@
         title: () => $t("保存主题模板"),
         filterName: () => $t("JSON 主题"),
       });
-      if (saved && desktop && !(mobile && native)) notify($t("主题模板已保存"));
+      if (result === 'saved' && desktop && !(mobile && native)) notify($t("主题模板已保存"));
     } catch (error) { notify($t("主题模板保存失败：{error}", { error: errorMessage(error) })); }
     finally { themeExportBusy = false; }
   }
@@ -1928,7 +1927,7 @@
   async function exportMarkdown(text = active?.state.doc.toString() ?? '', name = `${active?.topic.name ?? $t("未命名主题")}.md`): Promise<void> {
     menuOpen = false;
     try {
-      if (await exportMarkdownFile({ text, name, files, android: mobile && native, desktop })) notify($t("副本已保存"));
+      if (await exportMarkdownFile({ text, name, files, android: mobile && native, desktop }) === 'saved') notify($t("副本已保存"));
     } catch (error) {
       if (!native) throw error;
       notify(errorMessage(error));
