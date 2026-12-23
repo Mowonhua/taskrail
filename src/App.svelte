@@ -111,7 +111,12 @@
   let updateInstalling = $state(false);
   let backupBusy = $state(false);
   let screen = $state<'project' | 'all' | 'assignments'>('project');
-  let sidebar = $state(true);
+  let sidebar = $state(!mobile);
+  let drawerPanel = $state<HTMLElement>();
+  let drawerHeld = $state(false);
+  let drawerProgress = $state<number | null>(null);
+  const draggingDrawer = $derived(drawerProgress !== null);
+  const renderSidebar = $derived(sidebar || drawerHeld || draggingDrawer);
   let sidebarView = $state<'nav' | 'outline'>('nav');
   let activeHeadingFrom = $state<number | null>(null);
   let reducedMotion = $state(false);
@@ -904,10 +909,31 @@
   $effect(() => {
     if (!mobile) return;
     return registerDrawerGestures({
+      panel: () => drawerPanel,
+      setProgress: progress => drawerProgress = progress,
       isOpen: () => sidebar,
       blocked: () => !booted || !!dialog || !!canvasSession || menuOpen || topicIndex.searchOpen || !!crumbMenu || updateInstalling || topicSessions.topicActionBusy || backupBusy,
       setOpen: open => open ? expandSidebar() : closeSidebar(),
     });
+  });
+
+  $effect(() => {
+    if (!mobile) return;
+    if (sidebar || draggingDrawer) {
+      drawerHeld = true;
+      return;
+    }
+    // 关闭时仅保留正在滑出的面板，反向拖动或重新展开会取消本次卸载。
+    const transitions = drawerPanel?.getAnimations().filter(animation => animation instanceof CSSTransition);
+    if (!transitions?.length) {
+      drawerHeld = false;
+      return;
+    }
+    let cancelled = false;
+    void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
+      if (!cancelled) drawerHeld = false;
+    });
+    return () => { cancelled = true; };
   });
 
   function closeSidebar(): void {
@@ -1213,10 +1239,16 @@
 
 <div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={compact} inert={updateInstalling || canvasClosing || cardTransitioning || topicSessions.topicActionBusy || backupBusy || !!canvasSession}>
 
-  {#if compact && sidebar}<button class="drawer-scrim" aria-label={$t("关闭主题导航")} onclick={() => sidebar = false}></button>{/if}
-  {#if sidebar && !cardMode}
+  {#if compact && renderSidebar}
+    <button class="drawer-scrim" class:dragging={draggingDrawer} style:opacity={drawerProgress}
+      inert={!sidebar} aria-label={$t("关闭主题导航")} onclick={() => sidebar = false}></button>
+  {/if}
+  {#if renderSidebar && !cardMode}
     <div class="sidebar-slot">
-    <aside class="sidebar" aria-label={outlineVisible ? $t("大纲目录") : $t("主题导航")} inert={!sidebar || cardMode} transition:fly={{ x: -16, duration: reducedMotion || cardTransitioning ? 0 : 180, easing: cubicOut }}>
+    <aside class="sidebar" bind:this={drawerPanel} class:dragging={draggingDrawer}
+      style:transform={drawerProgress === null ? null : `translate3d(${(drawerProgress - 1) * 100}%,0,0)`}
+      aria-label={outlineVisible ? $t("大纲目录") : $t("主题导航")} inert={!sidebar || cardMode}
+      transition:fly={{ x: -16, duration: mobile || reducedMotion || cardTransitioning ? 0 : 180, easing: cubicOut }}>
       <div class="brand" data-tauri-drag-region={desktop ? true : undefined}><img src={appIcon} width="32" height="32" alt="" draggable={false} /><span>Taskrail</span><button class="icon-button sidebar-close" onclick={closeSidebar} aria-label={$t("收起主题导航")}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 4-6 6 6 6"/></svg></button></div>
       {#if outlineVisible}
         {#key topicSessions.previewMode}

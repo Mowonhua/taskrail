@@ -35,21 +35,61 @@ try {
   assert.equal(await page.locator('.modal[role="dialog"]').count(), 0, '弹窗外触屏关闭弹窗');
   assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Markdown 任务文档', '弹窗外关闭后焦点不落回正文');
   const cdp = await page.context().newCDPSession(page);
-  async function swipe(x, y, dx, dy = 0) {
+  // Chromium 可能把最后一个触点合入 touchend，跟手位置应以页面实际收到的移动事件为准。
+  await page.evaluate(() => {
+    let origin = 0;
+    window.addEventListener('touchstart', event => {
+      origin = event.touches[0].clientX;
+      window.dragDistance = 0;
+    }, { passive: true });
+    window.addEventListener('touchmove', event => {
+      window.dragDistance = event.touches[0].clientX - origin;
+    }, { passive: true });
+  });
+  async function drag(x, y, dx, dy = 0) {
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
     for (let step = 1; step <= 8; step++) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * step / 8, y: y + dy * step / 8 }] });
       // 每步跨过一个绘制帧，避免 CDP 合并的上一轮移动事件迟到下一次手势。
       await page.waitForTimeout(20);
     }
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+  async function release(type = 'touchEnd') {
+    await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [] });
     await page.waitForTimeout(320);
+  }
+  async function swipe(x, y, dx, dy = 0) {
+    await drag(x, y, dx, dy);
+    await release();
+  }
+  async function checkProgress(distance) {
+    await page.waitForFunction(distance => {
+      const panel = document.querySelector('.sidebar');
+      const scrim = document.querySelector('.drawer-scrim');
+      if (!panel || !scrim || window.dragDistance / distance < .75) return false;
+      const bounds = panel.getBoundingClientRect();
+      const expected = (distance > 0 ? 0 : bounds.width) + window.dragDistance;
+      return Math.abs(bounds.right - expected) < 2
+        && Math.abs(parseFloat(getComputedStyle(scrim).opacity) - expected / bounds.width) < .01;
+    }, distance, { timeout: 1500 });
   }
   const drawer = () => page.locator('.sidebar').count();
   const { width: viewWidth, height: viewHeight } = page.viewportSize();
-  await swipe(viewWidth / 2, viewHeight * 0.45, 130);
+  await drag(viewWidth / 2, viewHeight * 0.45, 42);
+  await checkProgress(42);
+  await release();
+  assert.equal(await drawer(), 0, '短拖松手后侧栏回到关闭位置');
+  await drag(viewWidth / 2, viewHeight * 0.45, 130);
+  await checkProgress(130);
+  await release('touchCancel');
+  assert.equal(await drawer(), 0, '触摸取消不提交开合');
+  await drag(viewWidth / 2, viewHeight * 0.45, 130);
+  await checkProgress(130);
+  await release();
   assert.equal(await drawer(), 1, '视口中心向右滑动展开导航');
-  await swipe(viewWidth / 2, viewHeight * 0.45, -130);
+  await drag(viewWidth / 2, viewHeight * 0.45, -130);
+  await checkProgress(-130);
+  await release();
   assert.equal(await drawer(), 0, '视口中心向左滑动收起导航');
   await swipe(10, viewHeight * 0.45, 130);
   assert.equal(await drawer(), 0, '左侧边缘向右滑动不展开导航');
@@ -78,5 +118,23 @@ try {
   await page.locator('[aria-label="Markdown 任务文档"]').tap();
   await page.waitForTimeout(200);
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Markdown 任务文档', '轻点正文仍聚焦编辑器');
-  console.log('手机导航验收通过：三个浮层外部关闭、弹窗外部关闭不聚焦正文、快捷键入口移除、更新入口、中心手势区开合与滑动不聚焦。');
+  await page.keyboard.press('Control+End');
+  const columns = Array.from({ length: 14 }, (_, index) => `列${index}`);
+  await page.keyboard.insertText(`\n\n|${columns.join('|')}|\n|${columns.map(() => '---').join('|')}|\n|${columns.join('|')}|\n\n表格后`);
+  const table = page.locator('.fm-table-wrap');
+  const tableY = await table.evaluate(node => {
+    node.scrollLeft = 100;
+    const bounds = node.getBoundingClientRect();
+    return bounds.y + bounds.height / 2;
+  });
+  assert.equal(await table.evaluate(node => node.scrollLeft), 100);
+  await swipe(centerX, tableY, 90);
+  assert.equal(await drawer(), 0, '宽表格横滑不触发导航');
+  assert(await table.evaluate(node => node.scrollLeft < 100), '表格保留原生横向滚动');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByRole('button', { name: '展开主题导航', exact: true }).tap();
+  assert.equal(await page.locator('.sidebar').evaluate(node => node.getAnimations().length), 0, '减少动态效果时直接展开');
+  await page.getByRole('button', { name: '收起主题导航', exact: true }).tap();
+  await page.locator('.sidebar').waitFor({ state: 'detached' });
+  console.log('手机导航验收通过：浮层关闭、手势区、跟手开合、取消回弹、横向滚动、正文焦点与减少动态效果。');
 } finally { await browser.close(); }
