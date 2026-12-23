@@ -28,14 +28,17 @@ export function paragraphLayout(state: EditorState): ParagraphLayout {
   const softBreaks = state.field(softBreaksField, false) ?? emptyBreaks;
   const cached = layouts.get(model);
   if (cached?.breaks === softBreaks) return cached.layout;
-  const { doc } = state;
+  const { text } = model;
+  const endOfLine = (position: number) => {
+    const end = text.indexOf('\n', position);
+    return end < 0 ? text.length : end;
+  };
   const blocks = new Map<number, { last: number; literal: boolean }>();
   model.tree.iterate({ enter(node) {
     const literal = /^(FencedCode|CodeBlock|MathBlock|Table|Blockquote|HTMLBlock|HorizontalRule|LinkReference|ATXHeading[1-6]|SetextHeading[12])$/.test(node.name);
     if (!literal && node.name !== 'Paragraph' && node.name !== 'Task') return;
-    const first = doc.lineAt(node.from).number;
-    const last = doc.lineAt(node.to).number;
-    blocks.set(first, { last, literal });
+    const start = node.from === 0 ? 0 : text.lastIndexOf('\n', node.from - 1) + 1;
+    blocks.set(start, { last: endOfLine(node.to), literal });
     return false;
   } });
   const headers = new Map<number, ListItem>();
@@ -44,74 +47,73 @@ export function paragraphLayout(state: EditorState): ParagraphLayout {
   const separators: ParagraphSeparator[] = [];
   const lineBreaks: ParagraphLineBreak[] = [];
   const positions = new Set(softBreaks);
-  const explicitBreak = (number: number): boolean => {
-    if (number >= doc.lines) return false;
-    return positions.has(doc.line(number).to) && !blocks.get(number + 1)?.literal && !headers.has(doc.line(number + 1).from);
-  };
+  const explicitBreak = (end: number): boolean =>
+    end < text.length && positions.has(end) && !blocks.get(end + 1)?.literal && !headers.has(end + 1);
   const owners: ListItem[] = [];
   let itemIndex = 0;
   let needsParagraph = true;
-  for (let number = 1; number <= doc.lines;) {
-    const line = doc.line(number);
-    while (owners.length && owners.at(-1)!.moveTo <= line.from && line.text.trim()) owners.pop();
-    while (itemIndex < model.items.length && model.items[itemIndex].from <= line.to) {
+  for (let from = 0; from <= text.length;) {
+    const to = endOfLine(from);
+    const line = text.slice(from, to);
+    const blank = !line.trim();
+    while (!blank && owners.length && owners.at(-1)!.moveTo <= from) owners.pop();
+    while (itemIndex < model.items.length && model.items[itemIndex].from <= to) {
       const item = model.items[itemIndex++];
       while (owners.length && owners.at(-1)!.to < item.from) owners.pop();
       owners.push(item);
     }
-    const block = blocks.get(number);
-    const whitespace = line.text.match(/^[ \t]*/)?.[0] ?? '';
-    const blank = !line.text.trim();
-    if (blank && !block?.literal && !needsParagraph && number < doc.lines) {
-      separators.push({ from: paragraphs.at(-1)!.to, to: line.to + 1, blankTo: line.to });
+    const block = blocks.get(from);
+    if (blank && !block?.literal && !needsParagraph && to < text.length) {
+      separators.push({ from: paragraphs.at(-1)!.to, to: to + 1, blankTo: to });
       needsParagraph = true;
-      number++;
+      from = to + 1;
       continue;
     }
-    const header = headers.get(line.from);
+    const header = headers.get(from);
+    const whitespace = line.match(/^[ \t]*/)?.[0] ?? '';
     let item: ListItem | null = header ?? null;
     if (!item) {
       for (let index = owners.length - 1; index >= 0; index--) {
         const candidate = owners[index];
         const column = candidate.markerTo - candidate.moveFrom + 1;
-        if ((!blank && candidate.to >= line.to) || (blank && whitespace.length >= column)) { item = candidate; break; }
+        if ((!blank && candidate.to >= to) || (blank && whitespace.length >= column)) { item = candidate; break; }
       }
     }
     const kind: Paragraph['kind'] = block?.literal ? 'literal' : header ? 'list' : blank ? 'empty' : 'text';
-    let last = block?.last ?? number;
-    if (header && !block?.literal && last > number && !explicitBreak(number)) {
-      blocks.set(number + 1, { last, literal: false });
-      last = number;
+    let last = block?.last ?? to;
+    if (header && !block?.literal && last > to && !explicitBreak(to)) {
+      blocks.set(to + 1, { last, literal: false });
+      last = to;
     }
     const indent = item ? ' '.repeat(item.markerTo - item.moveFrom + 1) : whitespace;
-    if (!block?.literal) {
-      for (let current = number; current <= last; current++) {
+    if (positions.size && !block?.literal) {
+      for (let current = to; current <= last && current < text.length; current = endOfLine(current + 1)) {
         if (!explicitBreak(current)) continue;
-        const continuation = doc.line(current + 1);
-        last = Math.max(last, current + 1, blocks.get(current + 1)?.last ?? current + 1);
+        const next = current + 1;
+        last = Math.max(last, blocks.get(next)?.last ?? endOfLine(next));
         const structuralColumn = item ? indent.length : 0;
         let prefix = 0; let column = 0;
-        while (prefix < continuation.text.length && column < structuralColumn) {
-          const character = continuation.text[prefix];
+        while (column < structuralColumn) {
+          const character = text[next + prefix];
           if (character !== ' ' && character !== '\t') break;
           const nextColumn = character === '\t' ? column + 4 - column % 4 : column + 1;
           if (nextColumn > structuralColumn) break;
           column = nextColumn;
           prefix++;
         }
-        lineBreaks.push({ from: doc.line(current).to, to: continuation.from + prefix });
+        lineBreaks.push({ from: current, to: next + prefix });
       }
     }
     // GFM 对缺少尾空格的空任务可能只生成普通列表；编辑正文起点仍须越过完整复选框。
     const emptyMarker = kind === 'list' && !item!.task
-      ? /^[ \t]+\[ \][ \t]*$/.exec(doc.sliceString(item!.markerTo, line.to)) : null;
+      ? /^[ \t]+\[ \][ \t]*$/.exec(text.slice(item!.markerTo, to)) : null;
     paragraphs.push({
-      from: line.from, to: doc.line(last).to,
-      contentFrom: kind === 'list' ? emptyMarker ? line.to : item!.contentFrom : line.from + whitespace.length,
+      from, to: last,
+      contentFrom: kind === 'list' ? emptyMarker ? to : item!.contentFrom : from + whitespace.length,
       kind, item, indent,
     });
     needsParagraph = false;
-    number = last + 1;
+    from = last + 1;
   }
   const result = { paragraphs, separators, lineBreaks };
   layouts.set(model, { breaks: softBreaks, layout: result });

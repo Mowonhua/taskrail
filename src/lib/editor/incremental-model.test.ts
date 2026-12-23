@@ -3,7 +3,7 @@ import { EditorState, type ChangeSpec } from '@codemirror/state';
 import { markdown } from '@codemirror/lang-markdown';
 import { ensureSyntaxTree } from '@codemirror/language';
 import { markdownExtensions, parseDocument, type DocumentModel } from '../markdown';
-import { tryMapTaskTextEdit } from './incremental-model';
+import { tryMapTaskCheck, tryMapTaskTextEdit } from './incremental-model';
 import { documentField } from './state';
 import * as markdownModel from '../markdown';
 
@@ -110,6 +110,19 @@ describe('不满足证明条件时一律完整解析', () => {
 
 
 describe('编辑器状态字段的受限分支', () => {
+  it('仅替换已有复选框内部字符时复用未改条目，保留父子关系与原模型', () => {
+    const text = '- [ ] 父项\n  - [ ] 子项\n  - 普通列表\n- [x] 末项';
+    const from = text.indexOf('[ ] 子项') + 1;
+    const { previous, transaction, nextText, nextTree } = edit(text, { from, to: from + 1, insert: 'x' });
+    const mapped = tryMapTaskCheck(previous, transaction.changes, nextText, nextTree)!;
+    expect(projection(mapped)).toEqual(projection(parseDocument(nextText)));
+    expect(mapped.items[0]).toBe(previous.items[0]);
+    expect(mapped.tasks[1]).toBe(mapped.items[1]);
+    expect(previous.tasks[1].task?.checked).toBe(false);
+    const invalid = edit(text, { from, to: from + 1, insert: '-' });
+    expect(tryMapTaskCheck(invalid.previous, invalid.transaction.changes, invalid.nextText, invalid.nextTree)).toBeNull();
+  });
+
   it('普通任务文字复用映射，Markdown结构变化仍调用完整投影', () => {
     const parse = vi.spyOn(markdownModel,'parseDocument');
     try {

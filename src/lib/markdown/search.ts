@@ -1,6 +1,7 @@
 import type { SyntaxNode } from '@lezer/common';
 import type { DocumentModel, DocumentPartition, DocumentSearchOptions, DocumentSearchResult, ListItem } from './types';
 import { archiveSections, type ArchiveSection } from './archive';
+import { itemsByFrom } from './parse';
 import { taskIsArchived } from './projection';
 
 interface TextRange { from: number; to: number }
@@ -35,18 +36,15 @@ function isCanvasFence(node: SyntaxNode, text: string): boolean {
   return !!info && text.slice(info.from, info.to).trim() === 'canvas';
 }
 
-function collectExcludedRanges(model: DocumentModel, from: number, to: number, extra: readonly TextRange[] = []): TextRange[] {
-  const excluded: TextRange[] = [...extra];
+const exclusionIndex = new WeakMap<DocumentModel, TextRange[]>();
+
+function excludedSyntax(model: DocumentModel): readonly TextRange[] {
+  const cached = exclusionIndex.get(model);
+  if (cached) return cached;
+  const excluded: TextRange[] = [];
   model.tree.iterate({
-    from,
-    to,
     enter(ref) {
-      if (ref.to <= from || ref.from >= to) return false;
-      if (STRIPPED_MARKS.has(ref.name)) {
-        excluded.push({ from: ref.from, to: ref.to });
-        return false;
-      }
-      if (isCanvasFence(ref.node, model.text)) {
+      if (STRIPPED_MARKS.has(ref.name) || (ref.name === 'FencedCode' && isCanvasFence(ref.node, model.text))) {
         excluded.push({ from: ref.from, to: ref.to });
         return false;
       }
@@ -61,12 +59,26 @@ function collectExcludedRanges(model: DocumentModel, from: number, to: number, e
       return undefined;
     },
   });
-  return mergeExclusions(excluded, from, to);
+  const ranges = mergeExclusions(excluded, 0, model.text.length);
+  exclusionIndex.set(model, ranges);
+  return ranges;
 }
 
 function extractCleanText(model: DocumentModel, from: number, to: number, extra: readonly TextRange[] = []): CleanText {
   if (from >= to) return { text: '', segments: [] };
-  const excluded = collectExcludedRanges(model, from, to, extra);
+  const syntax = excludedSyntax(model);
+  let low = 0;
+  let high = syntax.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (syntax[middle].to <= from) low = middle + 1;
+    else high = middle;
+  }
+  const excluded = [...extra];
+  for (let index = low; index < syntax.length && syntax[index].from < to; index++) excluded.push(syntax[index]);
+  if (!excluded.length) {
+    return { text: model.text.slice(from, to), segments: [{ cleanFrom: 0, cleanTo: to - from, sourceFrom: from, sourceTo: to }] };
+  }
   const segments: CleanSegment[] = [];
   let text = '';
   let position = from;
@@ -78,7 +90,7 @@ function extractCleanText(model: DocumentModel, from: number, to: number, extra:
     text += chunk;
     segments.push({ cleanFrom, cleanTo: text.length, sourceFrom: segFrom, sourceTo: segTo });
   };
-  for (const range of excluded) {
+  for (const range of mergeExclusions(excluded, from, to)) {
     appendSegment(position, range.from);
     position = Math.max(position, range.to);
   }
@@ -179,14 +191,20 @@ export function searchDocument(model: DocumentModel, query: string, options: Doc
       section: archiveSectionAt(heading.from),
     }));
   const headingByFrom = new Map(userHeadings.map(heading => [heading.from, heading]));
-  const itemByFrom = new Map(model.items.map(item => [item.from, item]));
+  const itemByFrom = itemsByFrom(model);
 
   const sectionHeading = (pos: number, partition: DocumentPartition, maxLevel?: number): string => {
     const section = partition === 'archive' ? archiveSectionAt(pos) : undefined;
     const floor = section?.headingTo ?? 0;
-    for (let index = userHeadings.length - 1; index >= 0; index--) {
+    let low = 0;
+    let high = userHeadings.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (userHeadings[middle].from < pos) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low - 1; index >= 0; index--) {
       const candidate = userHeadings[index];
-      if (candidate.from >= pos) continue;
       if (candidate.from < floor) break;
       if (section ? candidate.section !== section : Boolean(candidate.section)) continue;
       if (maxLevel !== undefined && candidate.level >= maxLevel) continue;

@@ -1,6 +1,6 @@
 import type { DocumentModel, ListItem, TextChange } from './types';
-import { afterLine, lineStart, parseDocument } from './parse';
-import { taskIsArchived, taskIsComplete } from './projection';
+import { afterLine, itemsByFrom, lineStart, parseDocument } from './parse';
+import { completedItems, taskIsArchived } from './projection';
 
 export interface ArchiveSection { from: number; headingTo: number; to: number }
 
@@ -202,6 +202,7 @@ function renderHeadingGroups(group: HeadingGroup, newline: string): TrackedText 
 }
 
 export function archiveSections(model: DocumentModel): ArchiveSection[] {
+  if (!model.headings.some(heading => heading.level === 1 && heading.text === '归档')) return [];
   const comments = new Set<number>();
   for (let node = model.tree.topNode.firstChild; node; node = node.nextSibling) {
     if (node.name === 'CommentBlock') comments.add(node.from);
@@ -278,6 +279,7 @@ function buildLayoutMaps(tracked: TrackedText, candidate: DocumentModel): { item
 }
 
 export function planArchiveLayout(model: DocumentModel, completedFrom: readonly number[] = []): ArchiveLayoutPlan | null {
+  if (!completedItems(model).size && !archiveSections(model).length) return null;
   const sorted = sortCompletedChildren(model, new Set(completedFrom));
   if (sorted.tracked.text !== model.text || sorted.reordered) {
     const next = sorted.tracked.text === model.text ? model : parseDocument(sorted.tracked.text);
@@ -314,7 +316,7 @@ export function planArchiveLayout(model: DocumentModel, completedFrom: readonly 
     };
   }
   const sections = archiveSections(model);
-  const byFrom = new Map(model.items.map(item => [item.from, item]));
+  const byFrom = itemsByFrom(model);
   const completed = model.tasks.filter(item => taskIsArchived(model, item)
     && (item.parentFrom === null || !taskIsArchived(model, byFrom.get(item.parentFrom)!)));
   if (!sections.length && !completed.length) return null;
@@ -355,30 +357,32 @@ export function planArchiveLayout(model: DocumentModel, completedFrom: readonly 
   const append = (left: TrackedText, right: TrackedText): TrackedText =>
     !left.text ? right : !right.text ? left : concatTracked(left, left.text.endsWith('\n') ? '' : newline, right);
   let active = withoutTracked(source, 0, model.text.length, [...sections, ...completed.filter(item => !inArchive(item)).map(range)]);
-  const activeGroups = headingGroups(active);
-  const restoredGroups = new Map<number, HeadingGroup>();
-  let unheadedRestored = plain('');
-  for (const item of restored) {
-    const body = withoutTracked(source, range(item).from, item.moveTo, completed.filter(child => child.from > item.from && child.to <= item.to).map(range));
-    const section = sections.find(section => item.from >= section.headingTo && item.to <= section.to)!;
-    const path = headingPath(model, item.moveFrom, section.headingTo);
-    const promoted = promoteTracked(body, item, model.text);
-    if (path.length) placeInHeadingGroup(activeGroups, path, promoted, model, false, restoredGroups);
-    else unheadedRestored = append(unheadedRestored, promoted);
-  }
-  const project = unheadedRestored.text ? activeGroups.children.find(child => child.heading!.level === 1) : undefined;
-  if (project) {
-    const leading = project.body.text.match(/^(?:[ \t]*\r?\n)*/)?.[0] ?? '';
-    const existing = sliceTracked(project.body, leading.length);
-    const separator = !existing.text ? '' : /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/.test(existing.text)
-      ? (unheadedRestored.text.endsWith('\n') ? '' : newline)
-      : blockSeparator(unheadedRestored.text, existing.text, newline);
-    project.body = concatTracked(leading, unheadedRestored, separator, existing);
-    project.changed = true;
-    active = renderHeadingGroups(activeGroups, newline);
-  } else {
-    const renderedActive = renderHeadingGroups(activeGroups, newline);
-    active = concatTracked(unheadedRestored, blockSeparator(unheadedRestored.text, renderedActive.text, newline), renderedActive);
+  if (restored.length) {
+    const activeGroups = headingGroups(active);
+    const restoredGroups = new Map<number, HeadingGroup>();
+    let unheadedRestored = plain('');
+    for (const item of restored) {
+      const body = withoutTracked(source, range(item).from, item.moveTo, completed.filter(child => child.from > item.from && child.to <= item.to).map(range));
+      const section = sections.find(section => item.from >= section.headingTo && item.to <= section.to)!;
+      const path = headingPath(model, item.moveFrom, section.headingTo);
+      const promoted = promoteTracked(body, item, model.text);
+      if (path.length) placeInHeadingGroup(activeGroups, path, promoted, model, false, restoredGroups);
+      else unheadedRestored = append(unheadedRestored, promoted);
+    }
+    const project = unheadedRestored.text ? activeGroups.children.find(child => child.heading!.level === 1) : undefined;
+    if (project) {
+      const leading = project.body.text.match(/^(?:[ \t]*\r?\n)*/)?.[0] ?? '';
+      const existing = sliceTracked(project.body, leading.length);
+      const separator = !existing.text ? '' : /^[ \t]*(?:[-*+]|\d+[.)])[ \t]/.test(existing.text)
+        ? (unheadedRestored.text.endsWith('\n') ? '' : newline)
+        : blockSeparator(unheadedRestored.text, existing.text, newline);
+      project.body = concatTracked(leading, unheadedRestored, separator, existing);
+      project.changed = true;
+      active = renderHeadingGroups(activeGroups, newline);
+    } else {
+      const renderedActive = renderHeadingGroups(activeGroups, newline);
+      active = concatTracked(unheadedRestored, blockSeparator(unheadedRestored.text, renderedActive.text, newline), renderedActive);
+    }
   }
   const archivedGroups = headingGroups(plain(''));
   for (const section of sections) {
@@ -446,6 +450,21 @@ function textDifference(source: string, result: string): TextChange[] {
 }
 
 function sortCompletedChildren(model: DocumentModel, recent: ReadonlySet<number>): { tracked: TrackedText; reordered: boolean } {
+  const completed = completedItems(model);
+  const rank = (item: ListItem) => {
+    if (!completed.has(item.from)) return 0;
+    return recent.has(item.from) ? 1 : 2;
+  };
+  // 已有顺序符合要求时，无需收集各级兄弟列表或为它们创建排序副本。
+  const lastRank = new Map<number, number>();
+  const needsSort = model.items.some(item => {
+    if (item.parentFrom === null) return false;
+    const current = rank(item);
+    if (current < (lastRank.get(item.listFrom) ?? 0)) return true;
+    if (current) lastRank.set(item.listFrom, current);
+    return false;
+  });
+  if (!needsSort) return { tracked: plain(model.text), reordered: false };
   const groups = new Map<number | null, Map<number, ListItem[]>>();
   const withinTask = new Map<number, boolean>();
   for (const item of model.items) {
@@ -454,8 +473,7 @@ function sortCompletedChildren(model: DocumentModel, recent: ReadonlySet<number>
     const siblings = lists.get(item.listFrom) ?? [];
     siblings.push(item); lists.set(item.listFrom, siblings); groups.set(item.parentFrom, lists);
   }
-  const byFrom = new Map(model.items.map(item => [item.from, item]));
-  const completed = (item: ListItem): boolean => taskIsComplete(model, item);
+  const byFrom = itemsByFrom(model);
   const orders = new Map<ListItem[], ListItem[]>();
   let reordered = false;
   for (const [parent, lists] of groups) {
@@ -464,8 +482,7 @@ function sortCompletedChildren(model: DocumentModel, recent: ReadonlySet<number>
     for (const siblings of lists.values()) {
       if (siblings.length < 2) continue;
       if (siblings.some(item => item.moveFrom < parentMoveFrom || !/^[ \t>]*$/.test(model.text.slice(item.moveFrom, item.from)))) continue;
-      const order = [...siblings].sort((a, b) =>
-        Number(completed(a)) - Number(completed(b)) || (completed(a) ? Number(recent.has(b.from)) - Number(recent.has(a.from)) : 0));
+      const order = [...siblings].sort((a, b) => rank(a) - rank(b));
       if (order.some((item, index) => item !== siblings[index])) {
         reordered = true;
         orders.set(siblings, order);

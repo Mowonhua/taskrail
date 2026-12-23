@@ -2,7 +2,7 @@ import type { EditorState } from '@codemirror/state';
 import type { TaskActivity } from '../assignments/types';
 import { localClient } from '../collaboration/client';
 import { getDocumentModel, getTaskAnchors, type TaskAnchor } from '../editor';
-import { parseDocument, searchDocument, searchTasks, type DocumentModel, type DocumentSearchResult } from '../markdown';
+import { parseDocument, searchDocument, taskIsArchived, type DocumentModel, type DocumentSearchResult } from '../markdown';
 import type { TopicPort, TopicSummary } from '../topics';
 import { ServiceTopics } from './service-topics';
 import { topicResourcePath } from './topic-transfer';
@@ -122,7 +122,7 @@ export function createTopicIndex(options: TopicIndexOptions) {
         if (generation !== indexGeneration) return;
         const state = sessionStateFor(topic.id);
         const snapshot = state
-          ? { text: state.doc.toString(), anchors: getTaskAnchors(state) }
+          ? { text: getDocumentModel(state).text, anchors: getTaskAnchors(state) }
           : await portFor(topic.id).read(topic.id);
         if (generation !== indexGeneration) return;
         const model = modelForTopic(topic.id, snapshot.text);
@@ -138,30 +138,33 @@ export function createTopicIndex(options: TopicIndexOptions) {
           const chain: DocumentModel['headings'] = [];
           let headingIndex = -1;
           const resourcePath = topicResourcePath(topicsDir(), topic.id);
-          for (const result of searchTasks(model, '', false)) {
-            while (headingIndex + 1 < model.headings.length && model.headings[headingIndex + 1].from < result.from) {
+          const ancestorTos: number[] = [];
+          for (const item of model.tasks) {
+            if (taskIsArchived(model, item)) continue;
+            while (ancestorTos.length && item.from >= ancestorTos.at(-1)!) ancestorTos.pop();
+            while (headingIndex + 1 < model.headings.length && model.headings[headingIndex + 1].from < item.from) {
               const heading = model.headings[++headingIndex];
               while (chain.length && chain.at(-1)!.level >= heading.level) chain.pop();
               if (heading.level > 1) chain.push(heading);
             }
-            const taskId = ids.get(result.from);
-            if (!taskId) continue;
-            allFound.push({
+            const taskId = ids.get(item.from);
+            if (taskId) allFound.push({
               taskId,
               locked: locked.has(taskId),
               projectId: topic.id,
               projectName: topic.name,
-              from: result.from,
-              title: result.title,
+              from: item.from,
+              title: model.text.slice(item.contentFrom, item.firstLineTo),
               section: chain.at(-1)?.text ?? '',
               checked: false,
               model,
-              item: result.item,
+              item,
               path: resourcePath,
-              depth: result.depth,
-              ancestorTos: result.ancestorTos,
+              depth: ancestorTos.length,
+              ancestorTos: [...ancestorTos],
               sectionChain: chain.map(({ from, text }) => ({ from, text })),
             });
+            ancestorTos.push(item.to);
           }
         }
       } catch { }

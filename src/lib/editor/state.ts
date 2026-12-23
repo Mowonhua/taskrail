@@ -4,7 +4,7 @@ import { invertedEffects } from '@codemirror/commands';
 import { Tree, type SyntaxNode } from '@lezer/common';
 import { archiveSections, parseDocument, type DocumentModel } from '../markdown';
 import type { EditorActions, EditorOptions, ViewMode } from './types';
-import { tryMapTaskTextEdit } from './incremental-model';
+import { tryMapTaskCheck, tryMapTaskTextEdit } from './incremental-model';
 
 export const modeFacet = Facet.define<ViewMode, ViewMode>({ combine: values => values[0] ?? 'todo' });
 export const sourceViewFacet = Facet.define<'todo' | 'archive', 'todo' | 'archive'>({ combine: values => values[0] ?? 'todo' });
@@ -84,7 +84,8 @@ function modelFor(state: EditorState, previous?: DocumentModel, changes?: Change
         && text.slice(from, to) === previous.text.slice(section.from, section.headingTo) ? [from] : [];
     });
     if (boundaries.length) {
-      const parsed = tree ?? parseDocument(text).tree;
+      const fallback = tree ? null : parseDocument(text);
+      const parsed = tree ?? fallback!.tree;
       const swallowed = boundaries.some(from => {
         for (let node: SyntaxNode | null = parsed.resolveInner(from, 1); node; node = node.parent) {
           if (node.from < from && (node.name === 'FencedCode' || node.name === 'MathBlock')) return true;
@@ -103,10 +104,11 @@ function modelFor(state: EditorState, previous?: DocumentModel, changes?: Change
         }
         return parseDocument(text, new Tree(parsed.type, children, positions, text.length));
       }
+      if (fallback) return fallback;
     }
   }
   if (tree && previous && changes) {
-    const mapped = tryMapTaskTextEdit(previous,changes,text,tree);
+    const mapped = tryMapTaskTextEdit(previous, changes, text, tree) ?? tryMapTaskCheck(previous, changes, text, tree);
     if (mapped) return mapped;
   }
   return parseDocument(text, tree ?? undefined);

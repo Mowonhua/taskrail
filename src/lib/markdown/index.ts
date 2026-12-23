@@ -1,5 +1,5 @@
 export type * from './types';
-export { parseDocument } from './parse';
+export { itemsByFrom, parseDocument } from './parse';
 export { taskToggleChanges, moveItemChanges, moveItemPosition, indentItemChanges } from './transactions';
 export { getHiddenRanges, searchTasks, foldKey, taskIsArchived, taskIsComplete, completedChildGroups } from './projection';
 export { searchDocument } from './search';

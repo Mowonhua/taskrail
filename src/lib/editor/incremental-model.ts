@@ -32,6 +32,28 @@ function unchangedContainers(model: DocumentModel, item: ListItem, changes: Chan
   }
   return previous === null && next === null;
 }
+
+export function tryMapTaskCheck(previous: DocumentModel, changes: ChangeSet, text: string, tree: Tree): DocumentModel | null {
+  if (text.length !== previous.text.length || tree.length !== text.length) return null;
+  const edits: TextChange[] = [];
+  changes.iterChanges((from, to, _start, _end, insert) => edits.push({ from, to, insert: insert.toString() }), true);
+  if (edits.length !== 1) return null;
+  const { from, to, insert } = edits[0];
+  if (to !== from + 1 || !/^[ xX]$/.test(insert)) return null;
+  const taskIndex = previous.tasks.findIndex(item => item.task!.from === from - 1);
+  if (taskIndex < 0) return null;
+  const item = previous.tasks[taskIndex];
+  const marker = tree.resolveInner(from, 1);
+  if (marker.name !== 'TaskMarker' || marker.from !== item.task!.from || marker.to !== item.task!.to
+    || !unchangedContainers(previous, item, changes, tree)) return null;
+  const updated = { ...item, task: { ...item.task!, checked: insert !== ' ' } };
+  const items = previous.items.slice();
+  const tasks = previous.tasks.slice();
+  items[items.indexOf(item)] = updated;
+  tasks[taskIndex] = updated;
+  return { text, tree, items, tasks, headings: previous.headings };
+}
+
 export function tryMapTaskTextEdit(previous: DocumentModel, changes: ChangeSet, nextText: string, nextTree: Tree): DocumentModel | null {
   if (changes.empty || changes.length !== previous.text.length || changes.newLength !== nextText.length || nextTree.length !== nextText.length) return null;
   const edits: TextChange[] = [];
@@ -45,7 +67,11 @@ export function tryMapTaskTextEdit(previous: DocumentModel, changes: ChangeSet, 
   if (!unchangedContainers(previous,target,changes,nextTree)) return null;
 
   const delta = nextText.length-previous.text.length;
-  const map = (position: number): number => changes.mapPos(position,1);
+  const map = (position: number): number => {
+    if (position < edit.from) return position;
+    if (position >= edit.to) return position + delta;
+    return changes.mapPos(position, 1);
+  };
   const items: ListItem[] = [];
   const tasks: ListItem[] = [];
   for (const item of previous.items) {

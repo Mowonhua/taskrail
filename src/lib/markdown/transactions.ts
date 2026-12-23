@@ -1,5 +1,5 @@
 import type { DocumentModel, ListItem, TextChange } from './types';
-import { lineStart } from './parse';
+import { itemsByFrom, lineStart } from './parse';
 
 function requireItem(model: DocumentModel, from: number): ListItem {
   const item = model.items.find(item => item.from === from);
@@ -14,7 +14,7 @@ export function taskToggleChanges(model: DocumentModel, itemFrom: number, comple
   const targets = item.task.checked === checked ? [] : [item];
   if (checked && completeGroup) targets.push(...descendants.filter(task => !task.task!.checked));
   if (!checked) {
-    const byFrom = new Map(model.items.map(entry => [entry.from, entry]));
+    const byFrom = itemsByFrom(model);
     let parent = item.parentFrom;
     while (parent !== null) {
       const ancestor = byFrom.get(parent)!;

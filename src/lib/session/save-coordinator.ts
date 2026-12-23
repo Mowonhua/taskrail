@@ -143,7 +143,7 @@ export class SaveCoordinator {
   }
 
   get hasLocalChanges(): boolean {
-    const current = this.readLocalSnapshot();
+    const current = this.options.getSnapshot?.() ?? this.readLocalSnapshot();
     return !this.matchesBaseline(current);
   }
 

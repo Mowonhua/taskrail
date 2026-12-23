@@ -6,10 +6,10 @@ import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } fr
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { tags } from '@lezer/highlight';
 import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
-import { archiveSections, completedChildGroups, foldKey, getHiddenRanges, markdownExtensions, moveItemChanges, moveItemPosition, taskIsArchived, taskIsComplete, taskToggleChanges, type DocumentModel } from '../markdown';
+import { archiveSections, completedChildGroups, foldKey, getHiddenRanges, itemsByFrom, markdownExtensions, moveItemChanges, moveItemPosition, taskIsArchived, taskToggleChanges, type DocumentModel } from '../markdown';
 import { actionsFacet, documentField, expandedCompletedGroupsField, foldHistory, foldsField, headingAddFacet, modeFacet, resourcesFacet, revalidateSoftBreaks, setExpandedCompletedGroups, setFolds, sourceViewFacet, softBreaksField, softBreakHistory } from './state';
 import { previewField, previewComposition, headingAddHover } from './preview';
-import { archiveLayoutSpec } from './archive-layout';
+import { archiveAfterEdit, archiveLayoutSpec } from './archive-layout';
 import { refreshSourceScope, sourceScopeExtension, sourceScopeField } from './source-scope';
 import { isSyncStreamUpdate, SyncStream, syncArrivalExtension } from './sync-stream';
 import { captureSourcePosition, restoreSourcePosition, setSourceReturn, sourcePositionHistory, sourceReturnField } from './source-position';
@@ -24,7 +24,7 @@ import { bracketCompletion, compositionBracketCompletion, matchingBrackets, pair
 import { clipboard } from '../clipboard';
 import { EditorContextMenu } from './context-menu';
 import { taskDelegationKeymap } from './task-menu';
-import { previewWindowField, previewWindowPlugin, setPreviewWindow } from './viewport';
+import { previewAround, previewWindowField, previewWindowPlugin, setPreviewWindow } from './viewport';
 import { revealViewport } from './reveal';
 import { CanvasEditor, canvasEditing, moveCanvasBlock } from './canvas';
 import { getTaskAnchors, mapTaskAnchors, mapTaskMarker, setTaskAnchors, taskAnchorsExtension, type TaskAnchor } from './task-anchors';
@@ -90,7 +90,7 @@ export class EditorController {
     this.view.dom.addEventListener('keydown', this.cancelPositionRestore, true);
   }
   get state(): EditorState { return this.view.state; }
-  get text(): string { return this.state.doc.toString(); }
+  get text(): string { return this.model.text; }
   get model(): DocumentModel { return getDocumentModel(this.state); }
   get taskAnchors(): readonly TaskAnchor[] { return getTaskAnchors(this.state); }
 
@@ -135,12 +135,7 @@ export class EditorController {
       EditorState.transactionFilter.of(transaction => {
         if (!transaction.docChanged || transaction.annotation(Transaction.remote) || transaction.isUserEvent('undo')
           || transaction.isUserEvent('redo') || transaction.state.facet(modeFacet) === 'source') return transaction;
-        const before = transaction.startState.field(documentField);
-        const after = transaction.state.field(documentField);
-        const checked = new Set(after.tasks.filter(item => taskIsComplete(after, item)).map(item => item.from));
-        const completedFrom = before.tasks.filter(item => !taskIsComplete(before, item))
-          .map(item => transaction.changes.mapPos(item.from, 1)).filter(from => checked.has(from));
-        const layout = archiveLayoutSpec(transaction.state, completedFrom);
+        const layout = archiveAfterEdit(transaction);
         return layout ? [transaction, layout] : transaction;
       }),
       // Android 由系统维护选字手柄与操作菜单；桌面选区绘制会隐藏原生选区，导致长按菜单消失。
@@ -169,7 +164,7 @@ export class EditorController {
         if (update.docChanged && isSyncStreamUpdate(update)) return;
         if (update.docChanged) {
           this.stream.interrupt();
-          this.options.onChange(update.state.doc.toString());
+          this.options.onChange(getDocumentModel(update.state).text);
         }
         else if (update.state.field(expandedCompletedGroupsField) !== update.startState.field(expandedCompletedGroupsField)
           || update.state.field(foldsField) !== update.startState.field(foldsField)) this.options.onUIChange?.();
@@ -215,7 +210,7 @@ export class EditorController {
       effects: [
         this.mode.reconfigure(this.modeExtensions(mode, enteringSource ? origin : mode as 'todo' | 'archive')),
         setSourceReturn.of(enteringSource ? current : returning ? target : null),
-        setPreviewWindow.of({ from: Math.max(0, target.anchor - 3000), to: Math.min(this.state.doc.length, target.anchor + 3000) }),
+        setPreviewWindow.of(previewAround(target.anchor, target.anchor, this.state.doc.length)),
       ],
       selection: returning ? { anchor: Math.min(target.cursor, this.state.doc.length) } : undefined,
       annotations: Transaction.addToHistory.of(false),
@@ -295,11 +290,11 @@ export class EditorController {
   }
   getUIState(): ProjectView {
     const model = this.state.field(documentField);
-    const folded = [...this.state.field(foldsField)].flatMap(from => { const item = model.items.find(item => item.from === from); const key = item ? foldKey(model, item) : ''; return key ? [key] : []; });
+    const folded = [...this.state.field(foldsField)].flatMap(from => { const item = itemsByFrom(model).get(from); const key = item ? foldKey(model, item) : ''; return key ? [key] : []; });
     const mode = this.state.facet(modeFacet);
     const sourceReturn = this.state.field(sourceReturnField);
     const expandedCompletedGroups = [...this.state.field(expandedCompletedGroupsField)].flatMap(from => {
-      const item = model.items.find(item => item.from === from); const key = item ? foldKey(model, item) : ''; return key ? [key] : [];
+      const item = itemsByFrom(model).get(from); const key = item ? foldKey(model, item) : ''; return key ? [key] : [];
     });
     return { mode, cursor: this.state.selection.main.head, scrollTop: this.view.scrollDOM.scrollTop, folded,
       ...(expandedCompletedGroups.length ? { expandedCompletedGroups } : {}),
@@ -315,7 +310,7 @@ export class EditorController {
     const keys = new Set(ui.folded.filter(Boolean));
     const folded = keys.size ? model.items.filter(item => keys.has(foldKey(model, item))).map(item => item.from) : [];
     const groupKeys = new Set(ui.expandedCompletedGroups ?? []);
-    const expandedGroups = model.items.filter(item => groupKeys.has(foldKey(model, item))).map(item => item.from);
+    const expandedGroups = groupKeys.size ? model.items.filter(item => groupKeys.has(foldKey(model, item))).map(item => item.from) : [];
     const sourceReturn = ui.sourceReturn ? { ...ui.sourceReturn, cursor: Math.min(ui.sourceReturn.cursor, this.state.doc.length), anchor: Math.min(ui.sourceReturn.anchor, this.state.doc.length) } : null;
     this.view.dispatch({ selection: { anchor: Math.max(0, Math.min(ui.cursor, this.state.doc.length)) }, effects: [this.mode.reconfigure(this.modeExtensions(ui.mode, ui.sourceView ?? (ui.mode === 'archive' ? 'archive' : 'todo'))), setFolds.of(folded), setExpandedCompletedGroups.of(expandedGroups), setSourceReturn.of(ui.mode === 'source' ? sourceReturn : null)], annotations: Transaction.addToHistory.of(false) });
     if (restoreScroll) this.restoreScrollTop(ui.scrollTop);
@@ -352,11 +347,11 @@ export class EditorController {
     this.positionGeneration++;
     const anchor = Math.max(0, Math.min(pos, this.state.doc.length));
     const model = this.state.field(documentField);
-    const folds = [...this.state.field(foldsField)].filter(from => { const item = model.items.find(item => item.from === from); return !item || anchor <= item.firstLineTo || anchor > item.to; });
+    const folds = [...this.state.field(foldsField)].filter(from => { const item = itemsByFrom(model).get(from); return !item || anchor <= item.firstLineTo || anchor > item.to; });
     const expandedGroups = new Set(this.state.field(expandedCompletedGroupsField));
     for (const group of completedChildGroups(model)) if (anchor >= group.from && anchor < group.to) expandedGroups.add(group.parentFrom!);
     const window = this.state.field(previewWindowField);
-    const viewportEffect = anchor < window.from || anchor > window.to ? [setPreviewWindow.of({ from: Math.max(0, anchor - 3000), to: Math.min(this.state.doc.length, anchor + 3000) })] : [];
+    const viewportEffect = anchor < window.from || anchor > window.to ? [setPreviewWindow.of(previewAround(anchor, anchor, this.state.doc.length))] : [];
     this.view.dispatch({ selection: { anchor }, effects: [setFolds.of(folds), setExpandedCompletedGroups.of([...expandedGroups]), ...viewportEffect, EditorView.scrollIntoView(anchor, { y: 'center' })], annotations: Transaction.addToHistory.of(false) });
     this.view.focus();
   }
@@ -443,7 +438,7 @@ export class EditorController {
       const completing = group || !item.task.checked;
       const expanded = new Set<number>();
       if (!completing) {
-        const byFrom = new Map(model.items.map(entry => [entry.from, entry]));
+        const byFrom = itemsByFrom(model);
         for (let ancestor: number | null = item.from; ancestor !== null; ancestor = byFrom.get(ancestor)!.parentFrom) expanded.add(ancestor);
       }
       const effects = expanded.size ? setFolds.of([...this.state.field(foldsField)].filter(from => !expanded.has(from)).map(from => mapping.mapPos(from, 1))) : undefined;
@@ -498,7 +493,7 @@ export class EditorController {
   private moveTo(from: number, boundary: number | null): void {
     if (this.state.facet(modeFacet) !== 'todo') return;
     const model = this.state.field(documentField);
-    const item = model.items.find(item => item.from === from);
+    const item = itemsByFrom(model).get(from);
     if (!item) return;
     try {
       const changes = this.state.changes(moveItemChanges(model, from, boundary));

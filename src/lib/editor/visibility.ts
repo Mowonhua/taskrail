@@ -28,7 +28,9 @@ export function hiddenContentRanges(state: EditorState): readonly HiddenContentR
   const cached = visibilityCache.get(model);
   if (cached?.mode === mode && cached.folds === folds && cached.expandedGroups === expandedGroups) return cached.ranges;
   const separators = paragraphLayout(state).separators;
-  const absorbSeparator = (to: number): number => separators.find(range => range.from === to - 1)?.to ?? to;
+  const separatorEnds = new Map<number, number>();
+  for (const separator of separators) separatorEnds.set(separator.from + 1, separator.to);
+  const absorbSeparator = (to: number): number => separatorEnds.get(to) ?? to;
   const ranges: HiddenContentRange[] = getHiddenRanges(model,mode)
     .map(range => ({ from: range.from, to: mode === 'todo' ? absorbSeparator(range.to) : range.to, kind: mode === 'todo' ? 'completed' : 'filtered', itemFrom: range.parentFrom, count: range.count }));
   for (const item of model.items) {

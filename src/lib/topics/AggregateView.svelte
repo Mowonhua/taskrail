@@ -19,6 +19,16 @@
 
   let { index, topics, native, editable, resolveRemoteResource, onToggleTask, onLocate }: Props = $props();
 
+  const resultsByTopic = $derived.by(() => {
+    const grouped = new Map<string, AggregateResult[]>();
+    for (const result of index.aggregateResults) {
+      const group = grouped.get(result.projectId);
+      if (group) group.push(result);
+      else grouped.set(result.projectId, [result]);
+    }
+    return grouped;
+  });
+
   /** Svelte 只管理挂载点；内容由正文共享渲染器生成，更新时整体替换只读 DOM。 */
   function taskTitle(node: HTMLElement, result: AggregateResult): { update: (next: AggregateResult) => void } {
     const update = (next: AggregateResult): void => {
@@ -34,9 +44,12 @@
   function aggregateGuides(rows: AggregateResult[], index: number): AggregateGuide[] {
     const result = rows[index];
     const chain = result.sectionChain;
-    const continuesBelow = (within: number): boolean => rows.some((row, at) => at > index && row.from < within);
-    const continuesHeading = (from: number): boolean => rows.some((row, at) => at > index && row.sectionChain.some(heading => heading.from === from));
-    const guides: AggregateGuide[] = chain.map((heading, level) => ({ level, continues: continuesHeading(heading.from), drop: false }));
+    // 主题内按原文顺序展示，同一章节和子树的行连续。
+    const next = rows[index + 1];
+    const continuesBelow = (within: number): boolean => !!next && next.from < within;
+    const guides: AggregateGuide[] = chain.map((heading, level) => ({
+      level, continues: next?.sectionChain[level]?.from === heading.from, drop: false,
+    }));
     const base = Math.max(chain.length, 1);
     for (let level = 1; level <= result.depth; level++) guides.push({ level: base + level - 1, continues: continuesBelow(result.ancestorTos[level - 1]), drop: false });
     if (continuesBelow(result.item.to)) guides.push({ level: base + result.depth, continues: true, drop: true });
@@ -56,7 +69,7 @@
 
 <section class="workspace-list aggregate"><h1>{$t("全部待办")}<span>{index.aggregateResults.length}</span></h1>
   {#each topics as topic}
-    {@const topicResults = index.aggregateResults.filter(result => result.projectId === topic.id)}
+    {@const topicResults = resultsByTopic.get(topic.id) ?? []}
     {@const limit = index.aggregateLimits[topic.id] ?? 100}
     {@const visibleResults = topicResults.slice(0, limit)}
     {#if topicResults.length}

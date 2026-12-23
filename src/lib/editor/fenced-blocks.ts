@@ -1,6 +1,6 @@
 import type { EditorState, TransactionSpec } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import type { DocumentModel } from '../markdown';
+import { itemsByFrom, type DocumentModel } from '../markdown';
 import { documentField, modeFacet } from './state';
 import { draftFencedBlocksField } from './fenced-block-state';
 import { paragraphLayout } from './paragraphs';
@@ -48,8 +48,13 @@ export function fencedBlocks(state: EditorState): readonly FencedBlock[] {
   const cached = blockCache.get(model);
   if (cached) return cached;
   const result: FencedBlock[] = [];
-  const items = new Map(model.items.map(item => [item.from, item]));
+  if (!model.text.includes('```') && !model.text.includes('~~~') && !model.text.includes('$$')) {
+    blockCache.set(model, result);
+    return result;
+  }
+  const items = itemsByFrom(model);
   model.tree.iterate({ enter(ref) {
+    if (ref.name === 'Paragraph' || ref.name === 'Task') return false;
     if (ref.name !== 'FencedCode' && ref.name !== 'MathBlock') return;
     const { doc } = state;
     const first = doc.lineAt(ref.from), last = doc.lineAt(ref.to);

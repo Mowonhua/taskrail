@@ -19,7 +19,7 @@ import { serializeProjectIcon, type ProjectIcon as IconReference } from '../proj
 import { resolveDocumentResource } from '../resource-paths';
 import type { TopicDocument, TopicPort, TopicSummary } from '../topics';
 import { topicErrorCode } from '../topics/errors';
-import { countWords } from '../word-count';
+import { createWordCounter } from '../word-count';
 import { migrateTopicCopy } from './migrate-topic';
 import { recoveryDraftDiffers, SaveCoordinator, type PersistedSnapshot } from './save-coordinator';
 import { canWrite, disconnected, ServiceTopics } from './service-topics';
@@ -152,6 +152,7 @@ export function createTopicSessions(options: TopicSessionsOptions) {
     void version;
     return native && options.screen === 'project' && active?.saver.isPersisted ? active : null;
   });
+  const countWords = createWordCounter();
   const characterCount = $derived(countWords(pageText));
   const counts = $derived.by(() => {
     void version;
@@ -658,7 +659,7 @@ export function createTopicSessions(options: TopicSessionsOptions) {
       snapshot,
       getSnapshot: () => {
         const state = current.state;
-        return { text: state.doc.toString(), anchors: getTaskAnchors(state) };
+        return { text: getDocumentModel(state).text, anchors: getTaskAnchors(state) };
       },
       preserveRecovery,
       canReload: () => !options.backupBusy && !options.writebackBlocked

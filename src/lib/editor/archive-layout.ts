@@ -1,8 +1,24 @@
-import { EditorSelection, type EditorState, type TransactionSpec } from '@codemirror/state';
-import { planArchiveLayout, type ListItem } from '../markdown';
+import { EditorSelection, type EditorState, type Transaction, type TransactionSpec } from '@codemirror/state';
+import { itemsByFrom, planArchiveLayout, type ListItem } from '../markdown';
+import { completedItems } from '../markdown/projection';
 import { documentField, expandedCompletedGroupsField, foldsField, setExpandedCompletedGroups, setFolds } from './state';
 import { setSourceReturn, sourceReturnField } from './source-position';
 import { mapTaskAnchors, setTaskAnchors, taskAnchorsField } from './task-anchors';
+
+export function archiveAfterEdit(transaction: Transaction): TransactionSpec | null {
+  const before = transaction.startState.field(documentField);
+  const after = completedItems(transaction.state.field(documentField));
+  const newlyCompleted: number[] = [];
+  if (after.size) {
+    const previous = completedItems(before);
+    for (const task of before.tasks) {
+      if (previous.has(task.from)) continue;
+      const from = transaction.changes.mapPos(task.from, 1);
+      if (after.has(from)) newlyCompleted.push(from);
+    }
+  }
+  return archiveLayoutSpec(transaction.state, newlyCompleted);
+}
 
 export function archiveLayoutSpec(state: EditorState, completedFrom: readonly number[] = []): TransactionSpec | null {
   const before = state.field(documentField);
@@ -10,7 +26,7 @@ export function archiveLayoutSpec(state: EditorState, completedFrom: readonly nu
   if (!plan && !completedFrom.length) return null;
   const changes = state.changes(plan?.changes ?? []);
   const after = plan?.model ?? before;
-  const afterByFrom = new Map(after.items.map(item => [item.from, item]));
+  const afterByFrom = itemsByFrom(after);
   const matches = new Map<number, ListItem>();
   if (plan) {
     for (const [oldFrom, newFrom] of plan.itemMap) {
@@ -35,7 +51,7 @@ export function archiveLayoutSpec(state: EditorState, completedFrom: readonly nu
   const sourceReturn = state.field(sourceReturnField, false);
   const folds = new Set([...state.field(foldsField)].flatMap(from => matches.has(from) ? [matches.get(from)!.from] : []));
   const expandedGroups = new Set([...state.field(expandedCompletedGroupsField)].flatMap(from => matches.has(from) ? [matches.get(from)!.from] : []));
-  const byFrom = new Map(before.items.map(item => [item.from, item]));
+  const byFrom = itemsByFrom(before);
   for (const from of completedFrom) {
     const parent = byFrom.get(from)?.parentFrom;
     if (parent !== null && parent !== undefined && matches.has(parent)) expandedGroups.delete(matches.get(parent)!.from);

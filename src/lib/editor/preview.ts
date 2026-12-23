@@ -4,7 +4,7 @@ import { StateEffect, StateField, Transaction, type EditorState, type Range } fr
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import katex from 'katex';
-import { completedChildGroups, getHiddenRanges, type DocumentModel, type ListItem } from '../markdown';
+import { completedChildGroups, getHiddenRanges, itemsByFrom, type DocumentModel, type ListItem } from '../markdown';
 import { hiddenContentRanges } from './visibility';
 import { actionsFacet, documentField, expandedCompletedGroupsField, foldsField, headingAddFacet, modeFacet, resourcesFacet } from './state';
 import { previewWindowField } from './viewport';
@@ -578,7 +578,7 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
   const merged: PreviewStructure['hidden'] = cached?.hidden ?? [];
   if (!cached) {
     for (const range of hiddenContentRanges(state)) {
-      const parent = range.itemFrom === null ? undefined : model.items.find(item => item.from === range.itemFrom);
+      const parent = range.itemFrom === null ? undefined : itemsByFrom(model).get(range.itemFrom);
       const widget = range.kind === 'completed-group' && parent ? new CompletedGroupWidget(parent, range.count, false)
         : range.kind === 'fold' && parent && !(rows?.mountComments && parent.task) ? new FoldedContentWidget(parent)
         : range.itemFrom !== null && range.count ? new NoteWidget(translate('已完成 {count} 项', { count: range.count })) : undefined;
@@ -610,7 +610,7 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
   if (!cached) {
     for (const group of completedChildGroups(model)) {
       if (!expandedGroups.has(group.parentFrom!) || overlapsHidden(group.from, group.from + 1)) continue;
-      const parent = model.items.find(item => item.from === group.parentFrom)!;
+      const parent = itemsByFrom(model).get(group.parentFrom!)!;
       ranges.push(Decoration.widget({ widget: new CompletedGroupWidget(parent, group.count, true), block: true, side: -1 }).range(group.from));
     }
     const orderedCounters = new Map<number, number>();
@@ -865,7 +865,10 @@ function buildPreview(state: EditorState, composing = false): DecorationSet {
       }
       return;
     }
-    for (let child = node.firstChild; child && child.from <= window.to; child = child.nextSibling) if (child.to >= window.from) visit(child, contained || node.name === 'ListItem' || node.name === 'Blockquote');
+    const first = node.from < window.from ? node.childAfter(window.from - 1) : node.firstChild;
+    for (let child = first; child && child.from <= window.to; child = child.nextSibling) {
+      visit(child, contained || node.name === 'ListItem' || node.name === 'Blockquote');
+    }
   };
   visit(model.tree.topNode, false);
   for (const separator of paragraphs.separators) {
@@ -896,11 +899,15 @@ export const previewComposition = EditorView.domEventHandlers({
   },
 });
 
+const previewAtoms = new WeakMap<EditorState, DecorationSet>();
+
 export const previewField = StateField.define<DecorationSet>({
   create: buildPreview,
   update: (value, transaction) => transaction.docChanged || transaction.selection || transaction.effects.length || transaction.reconfigured
     ? buildPreview(transaction.state, transaction.isUserEvent('input.type.compose')) : value,
   provide: field => [EditorView.decorations.from(field), EditorView.atomicRanges.of(view => {
+    const cached = previewAtoms.get(view.state);
+    if (cached) return cached;
     const atoms: Range<Decoration>[] = [];
     const cursor = view.state.field(field).iter();
     while (cursor.value) {
@@ -911,6 +918,8 @@ export const previewField = StateField.define<DecorationSet>({
     if (view.state.facet(modeFacet) !== 'source') {
       for (const lineBreak of paragraphLayout(view.state).lineBreaks) atoms.push(Decoration.replace({}).range(lineBreak.from, lineBreak.to));
     }
-    return Decoration.set(atoms, true);
+    const result = Decoration.set(atoms, true);
+    previewAtoms.set(view.state, result);
+    return result;
   })],
 });

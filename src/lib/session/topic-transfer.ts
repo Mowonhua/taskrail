@@ -8,8 +8,8 @@ import type { CanvasAssetPort } from '../canvas/types';
 import { canvasAssetsFromText } from '../canvas/model';
 import { exportBundle, importBundle, MAX_CANVAS_BUNDLE_BYTES } from '../canvas/bundle';
 import { documentPathKey } from '../resource-paths';
-import { markdownExtensions, parseDocument, taskIsComplete, taskToggleChanges } from '../markdown';
-import { archiveLayoutSpec } from '../editor/archive-layout';
+import { markdownExtensions, parseDocument, taskToggleChanges } from '../markdown';
+import { archiveAfterEdit } from '../editor/archive-layout';
 import { documentField, expandedCompletedGroupsField, foldsField, modeFacet, sourceViewFacet } from '../editor/state';
 import { createTaskAnchors, getTaskAnchors, taskAnchorsExtension, type TaskAnchor } from '../editor/task-anchors';
 import type { TopicDocument, TopicPort, TopicSummary } from '../topics';
@@ -339,19 +339,13 @@ export function toggleTaskInState(
     userEvent: 'input.complete',
     filter: false,
   });
-  const after = toggled.state.field(documentField);
-  const checked = new Set(after.tasks.filter(item => taskIsComplete(after, item)).map(item => item.from));
-  const completedFrom = before.tasks
-    .filter(item => !taskIsComplete(before, item))
-    .map(item => toggled.changes.mapPos(item.from, 1))
-    .filter(from => checked.has(from));
-  const layout = archiveLayoutSpec(toggled.state, completedFrom);
+  const layout = archiveAfterEdit(toggled);
   const finalState = layout
     ? toggled.state.update({ ...layout, annotations: isolateHistory.of('full'), filter: false }).state
     : toggled.state;
   return {
     state: finalState,
-    text: finalState.doc.toString(),
+    text: finalState.field(documentField).text,
     anchors: getTaskAnchors(finalState),
   };
 }

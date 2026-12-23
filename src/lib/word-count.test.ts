@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { countWords } from './word-count';
+import { countWords, createWordCounter } from './word-count';
 
 describe('字数统计', () => {
+  it('跨行增删、合并词、拆分组合 emoji 和切换正文时保持全量统计结果', () => {
+    const count = createWordCounter();
+    for (const text of ['\nabc\ndef\n👨‍👩‍👧‍👦', '\nabcdef\n👨‍👩‍👧‍👦', '\nabcdef\n👨\n👩‍👧‍👦',
+      '开头\nabcdef\n👨\n👩‍👧‍👦', '开头\nabc-def\n👨\n👩‍👧‍👦', '开头\n', '开头', '开头', '', '新主题']) {
+      expect(count(text)).toBe(countWords(text));
+    }
+  });
+
   it('汉字逐字计数，忽略中英文标点与空白', () => {
     expect(countWords('你好，世界！')).toBe(4);
     expect(countWords('Hello, world!')).toBe(2);

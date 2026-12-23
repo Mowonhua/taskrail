@@ -4,6 +4,17 @@ import type { DocumentModel, ListItem } from './types';
 import { markdownExtensions } from './syntax';
 const sharedParser = parser.configure(markdownExtensions);
 
+const itemIndexes = new WeakMap<DocumentModel, ReadonlyMap<number, ListItem>>();
+
+export function itemsByFrom(model: DocumentModel): ReadonlyMap<number, ListItem> {
+  const cached = itemIndexes.get(model);
+  if (cached) return cached;
+  const index = new Map<number, ListItem>();
+  for (const item of model.items) index.set(item.from, item);
+  itemIndexes.set(model, index);
+  return index;
+}
+
 export function lineStart(text: string, position: number): number { return text.lastIndexOf('\n', position - 1) + 1; }
 export function lineEnd(text: string, position: number): number {
   const lf = text.indexOf('\n', position);
@@ -20,10 +31,12 @@ export function parseDocument(text: string, tree?: Tree): DocumentModel {
   const listLast = new Map<number, ListItem>();
   syntax.iterate({
     enter(node) {
+      if (node.name === 'Task' || node.name === 'Paragraph' || node.name === 'FencedCode') return false;
       if (node.name === 'ListItem') {
-        const list = node.node.parent!;
-        const marker = node.node.getChild('ListMark')!;
-        const taskMarker = node.node.getChild('Task')?.getChild('TaskMarker');
+        const entry = node.node;
+        const list = entry.parent!;
+        const marker = entry.getChild('ListMark')!;
+        const taskMarker = entry.getChild('Task')?.getChild('TaskMarker');
         const content = taskMarker?.to ?? marker.to;
         const firstLineTo = lineEnd(text, node.from);
         let contentFrom = content;
@@ -46,6 +59,7 @@ export function parseDocument(text: string, tree?: Tree): DocumentModel {
         const start = marks[0]?.from === node.from ? marks[0].to : node.from;
         const end = marks.at(-1)?.from !== node.from ? marks.at(-1)?.from ?? node.to : node.to;
         model.headings.push({ from: node.from, to: node.to, level: Number(node.name.at(-1)), text: text.slice(start, end).trim() });
+        return false;
       }
     },
     leave(node) { if (node.name === 'ListItem') parents.pop(); },
