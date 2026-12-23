@@ -365,11 +365,39 @@
     return outlineEntries(model, topicSessions.previewMode, getHiddenRanges(model, topicSessions.mode));
   });
 
+  let previousEditorView: { id: string; mode: ViewMode } | undefined;
   $effect(() => {
-    if (screen !== 'project' || !topicSessions.active || reducedMotion || selectedTheme.monochrome) return;
-    void topicSessions.mode;
-    const enter = editorHost.animate?.([{ opacity: 0.58 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
-    return () => enter?.cancel();
+    const id = topicSessions.active?.topic.id;
+    const mode = topicSessions.mode;
+    const previous = previousEditorView;
+    previousEditorView = id ? { id, mode } : undefined;
+    if (!id || screen !== 'project' || reducedMotion || selectedTheme.monochrome) return;
+    if (!previous || previous.id === id) {
+      if (previous?.mode === mode) return;
+      const enter = editorHost.animate?.([{ opacity: 0.58 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' });
+      return () => enter?.cancel();
+    }
+
+    // 只在正文切换时读取列表顺序，保存后重新排序不应打断过渡。
+    const direction = untrack(() => {
+      const topics = topicSessions.availableTopics;
+      const from = topics.findIndex(topic => topic.id === previous.id);
+      const to = topics.findIndex(topic => topic.id === id);
+      return from < 0 || to < 0 ? 0 : Math.sign(to - from);
+    });
+    const timing = { duration: 210, easing: 'cubic-bezier(.2,.8,.2,1)' };
+    const body = topicSessions.editor?.view.dom.animate?.([
+      { opacity: 0.32, transform: `translateY(${direction * 10}px)` },
+      { opacity: 1, transform: 'none' },
+    ], timing);
+    const title = appShell.querySelector('.crumb-project span')?.animate?.([
+      { opacity: 0.5, transform: `translateY(${direction * 4}px)` },
+      { opacity: 1, transform: 'none' },
+    ], timing);
+    return () => {
+      body?.cancel();
+      title?.cancel();
+    };
   });
 
   $effect(() => {
