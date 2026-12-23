@@ -59,21 +59,32 @@ function node<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Record<s
   return element;
 }
 
-function fillColor(value: unknown): string {
-  return typeof value === 'string' && /^(?:#[a-f\d]{3,8}|rgba?\([\d.,%\s]+\))$/i.test(value) ? value : 'none';
+function paintColor(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const color = value.trim();
+  return /^(?:transparent|#[a-f\d]{3,4}|#[a-f\d]{6}(?:[a-f\d]{2})?|rgba?\([\d.,%\s]+\))$/i.test(color) ? color : fallback;
 }
 
 function draw(element: Record<string, unknown>, images: Map<string, SVGImageElement[]>): SVGGElement {
   const width = Number(element.width), height = Number(element.height), angle = (Number(element.angle) || 0) * 180 / Math.PI;
-  const group = node('g', { 'data-element': String(element.id), transform: `translate(${element.x} ${element.y}) rotate(${angle} ${width / 2} ${height / 2})`,
-    opacity: Math.min(100, Math.max(0, Number(element.opacity ?? 100))) / 100, stroke: 'currentColor', 'stroke-width': Number(element.strokeWidth) || 1, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', fill: fillColor(element.backgroundColor) });
+  const stroke = paintColor(element.strokeColor, 'currentColor');
+  const group = node('g', {
+    'data-element': String(element.id),
+    transform: `translate(${element.x} ${element.y}) rotate(${angle} ${width / 2} ${height / 2})`,
+    opacity: Math.min(100, Math.max(0, Number(element.opacity ?? 100))) / 100,
+    stroke,
+    'stroke-width': Number(element.strokeWidth) || 1,
+    'stroke-linejoin': 'round',
+    'stroke-linecap': 'round',
+    fill: paintColor(element.backgroundColor, 'none'),
+  });
   if (element.strokeStyle === 'dashed') group.setAttribute('stroke-dasharray', '8 5');
   if (element.strokeStyle === 'dotted') group.setAttribute('stroke-dasharray', '1 5');
   if (element.type === 'text') {
     const size = Number(element.fontSize) || 20;
     const align = element.textAlign === 'center' ? 'middle' : element.textAlign === 'right' ? 'end' : 'start';
     const text = node('text', { x: align === 'middle' ? width / 2 : align === 'end' ? width : 0, y: size, 'font-size': size,
-      'font-family': 'var(--document-font)', 'text-anchor': align, fill: 'currentColor', stroke: 'none' });
+      'font-family': 'var(--document-font)', 'text-anchor': align, fill: stroke, stroke: 'none' });
     for (const [index, line] of String(element.text ?? '').split('\n').entries()) {
       const span = node('tspan', { x: text.getAttribute('x')!, dy: index ? size * (Number(element.lineHeight) || 1.25) : 0 });
       span.textContent = line; text.append(span);

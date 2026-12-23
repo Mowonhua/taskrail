@@ -6,6 +6,25 @@ const asset = { id: 'a'.repeat(64), path: `.assets/${'a'.repeat(64)}.png`, mimeT
 const shape = (id: string, type: string, x = 0) => ({ id, type, x, y: 0, width: 100, height: 80 });
 
 describe('画布内容预览', () => {
+  it('按元素保留线条、图形描边和文字颜色，填充色独立生效', () => {
+    const preview = createCanvasThumbnail({ ...createCanvasDocument(), elements: [
+      { ...shape('arrow', 'arrow'), points: [[0, 0], [100, 80]], endArrowhead: 'arrow', strokeColor: '#e03131' },
+      { ...shape('box', 'rectangle'), strokeColor: '#1971c2', backgroundColor: '#ffec99' },
+      { ...shape('label', 'text'), text: '标题', strokeColor: '#2f9e44' },
+      { ...shape('outline', 'ellipse'), strokeColor: 'transparent' },
+      { ...shape('invalid', 'line'), strokeColor: 'url(#paint)' },
+    ] });
+    const svg = preview.element;
+    expect(svg.querySelector('[data-element="arrow"]')?.getAttribute('stroke')).toBe('#e03131');
+    const box = svg.querySelector('[data-element="box"]');
+    expect(box?.getAttribute('stroke')).toBe('#1971c2');
+    expect(box?.getAttribute('fill')).toBe('#ffec99');
+    expect(svg.querySelector('text')?.getAttribute('fill')).toBe('#2f9e44');
+    expect(svg.querySelector('[data-element="outline"]')?.getAttribute('stroke')).toBe('transparent');
+    expect(svg.querySelector('[data-element="invalid"]')?.getAttribute('stroke')).toBe('currentColor');
+    preview.dispose();
+  });
+
   it('呈现真实文字与线条路径，忽略已删除内容，转义不可信文字', () => {
     const scene = { ...createCanvasDocument(), elements: [
       { ...shape('text', 'text'), text: '<script>标题</script>\n下一步', fontSize: 20, lineHeight: 1.25 },
