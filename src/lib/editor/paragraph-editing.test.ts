@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest';
 import { EditorController } from './index';
 import { paragraphAt, paragraphLayout } from './paragraphs';
 import { previewField } from './preview';
+import { foldsField } from './state';
 
 Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 Range.prototype.getBoundingClientRect = () => new DOMRect();
@@ -28,6 +29,33 @@ it('预览新增任务本身是新段落，源码自动补一行分隔', () => {
   instance.focusAt('- [ ] A\n\n'.length); key('Backspace');
   expect(instance.text).toBe('- [ ] A\n\n- [ ] B');
   expect(lineCount()).toBe(2);
+});
+
+it.each([
+  { title: '- [ ] 父任务', body: '\n  正文\n  - [ ] 子任务', next: '', prefix: '- [ ] ' },
+  { title: '- [ ] ', body: '\n  - [ ] 子任务', next: '\n- [ ] 同级', prefix: '- [ ] ' },
+  { title: '- [ ] 父任务\n  - [ ] 子任务', body: '\n    - [ ] 孙任务', next: '\n  - [ ] 同级', prefix: '  - [ ] ' },
+])('折叠任务标题末尾按 Enter 在整棵子树后新建同级任务：$title', ({ title, body, next, prefix }) => {
+  const source = title + body + next;
+  editor(source);
+  const index = instance.model.tasks.findIndex(task => task.firstLineTo === title.length);
+  const from = instance.model.tasks[index].from;
+  const parent = instance.taskAnchors[index];
+  const child = instance.taskAnchors[index + 1];
+  instance.focusAt(title.length);
+  instance.toggleFold(from);
+  expect(instance.state.field(foldsField).has(from)).toBe(true);
+  key('Enter');
+  const beforeCaret = title + body + '\n\n' + prefix;
+  expect(instance.text).toBe(beforeCaret + (next ? '\n' + next : ''));
+  expect(instance.state.selection.main.head).toBe(beforeCaret.length);
+  expect(instance.state.field(foldsField).has(from)).toBe(true);
+  expect(instance.taskAnchors[index].id).toBe(parent.id);
+  expect(instance.taskAnchors[index + 1]).toMatchObject({ id: child.id, parentId: parent.id });
+  expect(instance.taskAnchors[index + 2].parentId).toBe(parent.parentId);
+  instance.undo();
+  expect(instance.text).toBe(source);
+  expect(instance.state.selection.main.head).toBe(title.length);
 });
 
 it.each(['Backspace', 'Delete'])('%s 删除空段落并连带合并分隔，撤销恢复全部源文和光标', keyName => {

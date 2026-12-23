@@ -73,12 +73,19 @@ function enter(view: EditorView, layout: ParagraphLayout, first: number, last: n
     const raw = state.doc.sliceString(paragraph.from, paragraph.to);
     const empty = !state.doc.sliceString(paragraph.contentFrom, paragraph.to).trim()
       || /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+\[ \][ \t]*$/.test(raw);
-    if (empty) {
+    const atFoldEnd = item.task && selection.empty && selection.head === item.firstLineTo
+      && hiddenContentRanges(state).some(range => range.kind === 'fold' && range.itemFrom === item.from);
+    if (empty && !atFoldEnd) {
       const indent = state.doc.sliceString(line.from, item.markerFrom);
       return submit(view, replaceParagraphs(state, first, last, [indent], indent.length, 'input'));
     }
     const marker = state.doc.sliceString(item.markerFrom, item.markerTo).replace(/\d+/, digits => String(Number(digits) + 1));
     prefix = state.doc.sliceString(line.from, item.markerFrom) + marker + (item.task ? ' [ ] ' : ' ');
+    if (atFoldEnd) {
+      const subtreeEnd = paragraphAt(layout, item.to);
+      if (subtreeEnd < first) return protect(view);
+      return submit(view, replaceParagraphs(state, subtreeEnd + 1, subtreeEnd, [prefix], prefix.length, 'input'));
+    }
   }
   return submit(view, replaceParagraphs(state, first, last, [left, prefix + right], left.length + 2 + prefix.length, 'input'));
 }
