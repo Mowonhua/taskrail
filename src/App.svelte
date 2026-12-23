@@ -115,6 +115,7 @@
   let drawerPanel = $state<HTMLElement>();
   let drawerHeld = $state(false);
   let drawerProgress = $state<number | null>(null);
+  let drawerRelease = $state<string>();
   const draggingDrawer = $derived(drawerProgress !== null);
   const renderSidebar = $derived(sidebar || drawerHeld || draggingDrawer);
   let sidebarView = $state<'nav' | 'outline'>('nav');
@@ -938,27 +939,32 @@
     if (!mobile) return;
     return registerDrawerGestures({
       panel: () => drawerPanel,
-      setProgress: progress => drawerProgress = progress,
+      setProgress(progress, releaseMotion) {
+        drawerProgress = progress;
+        drawerRelease = releaseMotion;
+      },
       isOpen: () => sidebar,
-      blocked: () => !booted || !!dialog || !!canvasSession || menuOpen || topicIndex.searchOpen || !!crumbMenu || updateInstalling || topicSessions.topicActionBusy || backupBusy,
+      blocked: () => !booted || !!dialog || !!canvasSession || menuOpen || topicIndex.searchOpen || !!crumbMenu
+        || !!topicMenu || suppressFocusPress !== null || updateInstalling || topicSessions.topicActionBusy || backupBusy,
       setOpen: open => open ? expandSidebar() : closeSidebar(),
     });
   });
 
   $effect(() => {
     if (!mobile) return;
-    if (sidebar || draggingDrawer) {
+    if (draggingDrawer) {
       drawerHeld = true;
       return;
     }
-    // 关闭时仅保留正在滑出的面板，反向拖动或重新展开会取消本次卸载。
-    const transitions = drawerPanel?.getAnimations().filter(animation => animation instanceof CSSTransition);
-    if (!transitions?.length) {
-      drawerHeld = false;
-      return;
-    }
+    const open = sidebar;
+    const transition = drawerPanel?.getAnimations().find(animation =>
+      animation instanceof CSSTransition && animation.transitionProperty === 'transform');
+    // 浏览器在过渡启动时已记录松手速度，后续点击开合使用默认曲线。
+    drawerRelease = undefined;
+    drawerHeld = open || !!transition;
+    if (open || !transition) return;
     let cancelled = false;
-    void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
+    void Promise.allSettled([transition.finished]).then(() => {
       if (!cancelled) drawerHeld = false;
     });
     return () => { cancelled = true; };
@@ -1265,7 +1271,7 @@
 
 <svelte:window onkeydown={keydown} onpointerdowncapture={event => { suppressFocusPress = null; dismissPopovers(event); }} onmousedowncapture={suppressDismissFocus} onclick={dismissPopovers} />
 
-<div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={compact} inert={updateInstalling || canvasClosing || cardTransitioning || topicSessions.topicActionBusy || backupBusy || !!canvasSession}>
+<div class="app-shell" bind:this={appShell} class:booted class:sidebar-hidden={!sidebar || cardMode} class:card-mode={cardMode} class:card-transitioning={cardTransitioning} class:desktop-window={desktop} class:mobile-app={compact} style:--drawer-release={drawerRelease} inert={updateInstalling || canvasClosing || cardTransitioning || topicSessions.topicActionBusy || backupBusy || !!canvasSession}>
 
   {#if compact && renderSidebar}
     <button class="drawer-scrim" class:dragging={draggingDrawer} style:opacity={drawerProgress}
@@ -1337,7 +1343,8 @@
     </div>
   {/if}
 
-  <main class="main-pane">
+  <main class="main-pane" class:dragging={draggingDrawer}
+    style:transform={drawerProgress === null || reducedMotion ? null : `translate3d(calc(var(--drawer-drift) * ${drawerProgress}),0,0)`}>
     {#if cardMode}
       <div class="card-drag-region" data-tauri-drag-region={desktop ? true : undefined} aria-hidden="true"></div>
     {/if}

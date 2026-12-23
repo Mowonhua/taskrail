@@ -715,15 +715,22 @@ body:has(.desktop-window.card-mode) .modal-backdrop{padding-top:24px}
 /* 移动布局只改变导航与输入控件，不覆盖主题的视觉参数。软键盘高度来自 visualViewport。 */
 :root.mobile-platform *{scrollbar-width:none;scrollbar-gutter:auto}
 :root.mobile-platform *::-webkit-scrollbar{display:none;width:0;height:0}
-.mobile-app{height:var(--mobile-height,100dvh);grid-template-columns:0 minmax(0,1fr);padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);--topbar-height:52px}
-.mobile-app .sidebar{position:fixed;left:0;top:env(safe-area-inset-top);bottom:env(safe-area-inset-bottom);height:auto;width:min(300px,85vw);z-index:31;background:var(--surface);padding-top:12px}
+.mobile-app{height:var(--mobile-height,100dvh);grid-template-columns:0 minmax(0,1fr);padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);--topbar-height:52px;--drawer-width:min(300px,85vw)}
+.mobile-app .sidebar{position:fixed;left:0;top:env(safe-area-inset-top);bottom:env(safe-area-inset-bottom);height:auto;width:var(--drawer-width);z-index:31;background:var(--surface);padding-top:12px}
 .drawer-scrim{position:fixed;inset:0;z-index:30;background:var(--backdrop)}
 .mobile-platform .drawer-scrim{animation:none}
 .mobile-platform .sidebar-hidden .sidebar{transform:translate3d(-100%,0,0)}
 .mobile-platform .sidebar-hidden .drawer-scrim{opacity:0}
 @media (prefers-reduced-motion: no-preference) {
-  .mobile-platform .sidebar:not(.dragging){transition:transform 210ms cubic-bezier(.2,.8,.2,1)}
-  .mobile-platform .drawer-scrim:not(.dragging){transition:opacity 210ms cubic-bezier(.2,.8,.2,1)}
+  .mobile-platform .app-shell{
+    --drawer-drift:calc(var(--drawer-width) * .14);
+    --drawer-duration:340ms;
+    --drawer-motion:var(--drawer-release,var(--drawer-duration) cubic-bezier(.32,.72,0,1));
+  }
+  .mobile-platform .sidebar-hidden{--drawer-duration:240ms}
+  .mobile-platform .app-shell:not(.sidebar-hidden) .main-pane{transform:translate3d(var(--drawer-drift),0,0)}
+  .mobile-platform :is(.sidebar,.main-pane):not(.dragging){transition:transform var(--drawer-motion)}
+  .mobile-platform .drawer-scrim:not(.dragging){transition:opacity var(--drawer-motion)}
   @starting-style {
     .mobile-platform .sidebar{transform:translate3d(-100%,0,0)}
     .mobile-platform .drawer-scrim{opacity:0}
