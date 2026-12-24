@@ -1,5 +1,5 @@
 {
-  "version": "0.11.0",
+  "version": "0.11.1",
   "identifier": "app.taskrail.mobile",
   "app": {
     "windows": [{ "label": "main", "title": "Taskrail", "fullscreen": false, "visible": true, "transparent": false, "decorations": true }]
